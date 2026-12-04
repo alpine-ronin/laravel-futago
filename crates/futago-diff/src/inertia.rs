@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{html::inertia_page_from_html, model::CapturedResponse};
 
@@ -6,10 +6,33 @@ pub(crate) fn page(response: &CapturedResponse) -> Option<Value> {
     if is_inertia_response(response)
         && let Ok(page) = serde_json::from_slice(&response.body)
     {
-        return Some(page);
+        return Some(project_page(page));
     }
 
-    inertia_page_from_html(&response.body)
+    inertia_page_from_html(&response.body).map(project_page)
+}
+
+fn project_page(page: Value) -> Value {
+    let Some(object) = page.as_object() else {
+        return page;
+    };
+    let (Some(component), Some(props), Some(url)) = (
+        object.get("component").cloned(),
+        object.get("props").cloned(),
+        object.get("url").cloned(),
+    ) else {
+        return page;
+    };
+    let mut props = props;
+    if let Some(props) = props.as_object_mut() {
+        props.remove("head");
+    }
+
+    json!({
+        "component": component,
+        "props": props,
+        "url": url,
+    })
 }
 
 pub(crate) fn is_inertia_response(response: &CapturedResponse) -> bool {

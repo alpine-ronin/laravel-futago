@@ -1,0 +1,39 @@
+diff --git a/app/Http/Middleware/FutagoUserHeader.php b/app/Http/Middleware/FutagoUserHeader.php
+new file mode 100644
+--- /dev/null
++++ b/app/Http/Middleware/FutagoUserHeader.php
+@@ -0,0 +1,22 @@
++<?php
++
++namespace App\Http\Middleware;
++
++use Closure;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\Auth;
++use Symfony\Component\HttpFoundation\Response;
++
++class FutagoUserHeader
++{
++    public function handle(Request $request, Closure $next): Response
++    {
++        $userId = $request->header('X-Futago-User');
++
++        if (app()->environment('local') && is_string($userId) && ctype_digit($userId) && (int) $userId > 0) {
++            Auth::onceUsingId((int) $userId);
++        }
++
++        return $next($request);
++    }
++}
+\ No newline at end of file
+diff --git a/bootstrap/app.php b/bootstrap/app.php
+--- a/bootstrap/app.php
++++ b/bootstrap/app.php
+@@ -20,0 +21,5 @@
++        $middleware->web(\App\Http\Middleware\FutagoUserHeader::class);
++        $middleware->prependToPriorityList(
++            \Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests::class,
++            \App\Http\Middleware\FutagoUserHeader::class,
++        );
+--
+1.100.0

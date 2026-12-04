@@ -1,19 +1,19 @@
 ---
-description: Laravel for Rust (laravel-rust 0.1.4) traps and canonical patterns
+description: Laravel for Rust (laravel-rust 0.2.0) traps and canonical patterns
 globs: **/*.rs,**/Cargo.toml
 alwaysApply: false
 ---
 
-# Laravel for Rust (0.1.4)
+# Laravel for Rust (0.2.0)
 
 <!-- Generated from skills/laravel-rust-traps by scripts/gen_rules.py: edit the skill, not this file. -->
 
-These rules apply to code using Laravel for Rust (the `laravel-rust` crate, imported as `laravel`), version 0.1.4. It looks like PHP Laravel and is not: no facades, no global helpers, no string column names, no `up`/`down`, no lazy relations.
+These rules apply to code using Laravel for Rust (the `laravel-rust` crate, imported as `laravel`), version 0.2.0. It looks like PHP Laravel and is not: no facades, no global helpers, no string column names, no `up`/`down`, no lazy relations.
 
 ## Always
 
 - Run `cargo check` (and `cargo test` when tests exist) after every edit; fix every error and warning, an unused future is a bug.
-- Never invent a name. Check the crate's docs (`~/.cargo/registry/src/*/laravel-rust-0.1.4/docs/`) or source before using an API you are not sure of.
+- Never invent a name. Check the crate's docs (`~/.cargo/registry/src/*/laravel-rust-0.2.0/docs/`) or source before using an API you are not sure of.
 - Write `laravel::Result<T>`: `Result` is not in `laravel::prelude`.
 - When the `laravel-rust-traps` skill is installed (`.claude/skills/laravel-rust-traps/`), read its domain file before writing that kind of code.
 
@@ -21,7 +21,7 @@ These rules apply to code using Laravel for Rust (the `laravel-rust` crate, impo
 
 | # | Wrong (PHP or other-framework reflex) | Right |
 |---|---|---|
-| 1 | `impl Migration { up / down }`, `Schema::create`, files in `migrations/` or `src/` | `database/migrations/<ts>_<name>.rs` with `pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()>`, registered with `.with_migrations(laravel::db::migrations!("database/migrations"))`. Other files never run, silently. |
+| 1 | `impl Migration { up / down }`, `Schema::create`, files in `migrations/` or `src/` | `database/migrations/<ts>_<name>.rs` with `pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()>`, registered with `laravel::db::migrations!(fn migrations = "database/migrations");` at module level + `.with_migrations(migrations())`. Other files never run, silently. |
 | 2 | `#[derive(Model)]`, `#[derive(Clone, Debug, Serialize, sqlx::FromRow)]` on a model | `#[laravel::model::model]` alone; it derives `Clone`, `Debug`, `Serialize`. |
 | 3 | `Validator::make`, `"required\|max:255"`, `FormRequest`, validating by hand | `#[laravel::input(fills = Post)] #[validate(anyone)] struct StorePost { #[validate(required, max_length(255))] title: String }`, taken as `Valid(form): Valid<StorePost>` (last argument). |
 | 4 | `Post::where("col", v)`, `Post::create(&[("title", v)])`, `self.has_many::<Book>(..)` | `Post::query().filter(Post::col.eq(v))`, `create!(Post { title }).await?`, relation fields `#[has_many] books: HasMany<Book>`. |
@@ -38,7 +38,7 @@ nothing (`return Err(laravel::abort(403))` or `laravel::abort!(403)`); a new mig
 
 ## Canonical patterns
 
-Each block compiles against laravel-rust 0.1.4.
+Each block compiles against laravel-rust 0.2.0.
 
 ### There is no `Model` derive, and `#[model]` already derives `Clone`, `Debug`, `Serialize`
 

@@ -6,6 +6,7 @@ REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 LEGACY_DIR="$REPO_ROOT/apps/legacy"
 PINGCRM_REPOSITORY=https://github.com/inertiajs/pingcrm.git
 PINGCRM_COMMIT=59c77d0
+PATCH_FILE="$REPO_ROOT/patches/pingcrm-local-auth.patch"
 
 if ! command -v npm >/dev/null 2>&1 && [[ -r "$HOME/.nvm/nvm.sh" ]]; then
     # shellcheck disable=SC1091
@@ -52,6 +53,11 @@ else
 fi
 
 git -C "$LEGACY_DIR" checkout --detach "$PINGCRM_COMMIT"
+
+if ! git -C "$LEGACY_DIR" apply --unidiff-zero --reverse --check "$PATCH_FILE" >/dev/null 2>&1; then
+    git -C "$LEGACY_DIR" apply --unidiff-zero --check "$PATCH_FILE"
+    git -C "$LEGACY_DIR" apply --unidiff-zero "$PATCH_FILE"
+fi
 
 if [[ ! -f "$LEGACY_DIR/.env" ]]; then
     if [[ ! -f "$LEGACY_DIR/.env.example" ]]; then

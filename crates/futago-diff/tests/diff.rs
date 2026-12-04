@@ -78,10 +78,10 @@ fn only_allowlisted_headers_are_compared_case_insensitively() {
 #[test]
 fn inertia_page_ignores_version_but_compares_component_props_and_url() {
     let legacy = inertia_response(
-        r#"{"component":"Contacts/Index","props":{"count":3},"url":"/contacts","version":"old"}"#,
+        r#"{"component":"Contacts/Index","props":{"count":3,"head":[]},"url":"/contacts","version":"old","clearHistory":false,"encryptHistory":false}"#,
     );
     let next = inertia_response(
-        r#"{"version":"new","url":"/contacts","props":{"count":3},"component":"Contacts/Index"}"#,
+        r#"{"version":"new","url":"/contacts","props":{"head":[{"tag":"title","children":"Contacts"}],"count":3},"component":"Contacts/Index","sharedProps":{"name":"Futago"}}"#,
     );
     let outcome = Differ::default().compare(&legacy, &next);
     assert!(outcome.matched);
@@ -93,6 +93,38 @@ fn inertia_page_ignores_version_but_compares_component_props_and_url() {
     let outcome = Differ::default().compare(&legacy, &changed);
     assert!(!outcome.matched);
     assert_eq!(outcome.differences[0].path, "/props/count");
+
+    let changed_component = inertia_response(
+        r#"{"component":"Other/Index","props":{"count":3},"url":"/contacts","version":"new"}"#,
+    );
+    let outcome = Differ::default().compare(&legacy, &changed_component);
+    assert_eq!(outcome.differences[0].path, "/component");
+
+    let changed_url = inertia_response(
+        r#"{"component":"Contacts/Index","props":{"count":3},"url":"/other","version":"new"}"#,
+    );
+    let outcome = Differ::default().compare(&legacy, &changed_url);
+    assert_eq!(outcome.differences[0].path, "/url");
+}
+
+#[test]
+fn inertia_projection_ignores_framework_metadata_but_keeps_application_props() {
+    let legacy = inertia_response(
+        r#"{"component":"Dashboard/Index","props":{"errors":{},"auth":{"user":{"id":1}},"head":[]},"url":"/","version":"php","clearHistory":false,"encryptHistory":false}"#,
+    );
+    let next = inertia_response(
+        r#"{"component":"Dashboard/Index","props":{"head":[{"tag":"title","children":"Dashboard"}],"auth":{"user":{"id":1}},"errors":{}},"url":"/","version":"rust","sharedProps":{"name":"Laravel"}}"#,
+    );
+
+    assert!(Differ::default().compare(&legacy, &next).matched);
+
+    let changed = inertia_response(
+        r#"{"component":"Dashboard/Index","props":{"head":[],"auth":{"user":{"id":2}},"errors":{}},"url":"/","version":"rust"}"#,
+    );
+    let outcome = Differ::default().compare(&legacy, &changed);
+
+    assert!(!outcome.matched);
+    assert_eq!(outcome.differences[0].path, "/props/auth/user/id");
 }
 
 #[test]
