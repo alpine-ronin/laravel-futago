@@ -1,6 +1,6 @@
 # Futago
 
-Futago est un spike pour vérifier progressivement la parité entre une application Laravel PHP et son portage Laravel Rust : le proxy prévu servira PHP en mode `shadow` et comparera en arrière-plan les réponses Rust. Les Phases 0 à 2 ont préparé l'environnement, implémenté `futago-diff` et installé Ping CRM avec son graphe phpgraph; le proxy et la planification de migration restent à faire.
+Futago est un spike pour vérifier progressivement la parité entre une application Laravel PHP et son portage Laravel Rust : le proxy prévu servira PHP en mode `shadow` et comparera en arrière-plan les réponses Rust. Les Phases 0 à 3 ont préparé l'environnement, implémenté `futago-diff`, installé Ping CRM et ajouté `futago-graph` avec `futago plan`; le proxy reste à faire.
 
 ## État du spike
 
@@ -9,7 +9,7 @@ Futago est un spike pour vérifier progressivement la parité entre une applicat
 | 0 — Environnement | Terminée : outils, workspace Rust, PostgreSQL et image PHP vérifiés |
 | 1 — `futago-diff` | Terminée : comparateur de réponses JSON/Inertia/HTML et tests unitaires/propriétés |
 | 2 — Ping CRM et phpgraph | Terminée : Ping CRM épinglée, opérationnelle sur Postgres, graphe généré et schéma documenté |
-| 3 — Graphe et `futago plan` | À faire |
+| 3 — Graphe et `futago plan` | Terminée : graphe phpgraph lu et routes ordonnées avec score explicable |
 | 4 — Proxy shadow | À faire |
 | 5–7 — Laravel Rust, CLI et démo | À faire |
 
@@ -89,6 +89,18 @@ Le résultat est ignoré avec le checkout imbriqué de Ping CRM. Le fichier [`do
 
 Après l'initialisation, l'interface est disponible à <http://localhost:8000>; le compte de démonstration semé par Ping CRM est `johndoe@example.com` / `secret`.
 
+## Ordre de migration : `futago plan`
+
+Depuis la racine du dépôt, afficher l'ordre calculé à partir du graphe phpgraph :
+
+```sh
+cargo run -p futago-cli -- plan
+```
+
+La commande lit `apps/legacy/phpgraph-out/graph.json`. Si le fichier est absent ou plus ancien que le dernier fichier PHP détecté sous `apps/legacy`, elle lance `phpgraph build apps/legacy -o apps/legacy/phpgraph-out` avant de calculer le plan. Chaque route affiche son handler, les méthodes atteignables par les arêtes `calls`, les modèles touchés, les dépendances, le score et les raisons de classement en écriture.
+
+Le score est volontairement explicable : nombre de cibles de dépendances non-modèles distinctes + deux points par modèle touché. Les routes autres que `GET`/`HEAD` sont classées comme écritures et placées après toutes les routes en lecture; des noms de méthodes d'écriture reconnus constituent un signal supplémentaire. Cette détection est heuristique : les méthodes appelées ne sont suivies que lorsque phpgraph fournit un nœud de méthode, et les écritures cachées derrière des appels non résolus ou inconnus peuvent ne pas être détectées. L'ordre observé pour Ping CRM et le détail des heuristiques sont consignés dans [`FINDINGS.md`](FINDINGS.md).
+
 ## Vérifications Rust
 
 Le toolchain est épinglé à Rust `1.100.0` avec Clippy et rustfmt. À la racine du dépôt :
@@ -103,7 +115,7 @@ cargo test --workspace
 ## Limites actuelles
 
 - `apps/legacy` contient le checkout Ping CRM ignoré par le dépôt; `apps/next` n'est pas encore générée.
-- Le proxy, le diff, le graphe, `futago plan` et les rapports ne sont pas encore implémentés.
+- Le proxy, les rapports et les autres commandes CLI restent à faire; `futago-diff`, `futago-graph` et `futago plan` sont disponibles.
 - La conception du spike ne réplique que `GET` et `HEAD` par défaut. Les écritures (`POST`, `PUT`, `PATCH`, `DELETE`) devront rester hors du shadow pour éviter les doubles effets de bord.
 - Le scénario de démo en une commande sera défini après l'implémentation du proxy et des applications.
 

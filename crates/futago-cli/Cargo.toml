@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 autobins = false
 
+[dependencies]
+anyhow = "1"
+futago-graph = { path = "../futago-graph" }
+
 [[bin]]
 name = "futago"
 path = "src/main.rs"

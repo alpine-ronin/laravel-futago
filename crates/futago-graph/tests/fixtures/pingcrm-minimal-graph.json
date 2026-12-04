@@ -1,0 +1,244 @@
+{
+  "version": 2,
+  "meta": {
+    "root": "/home/tnchben/workspace/alpine-ronin/futago/apps/legacy",
+    "generatedAt": "2026-12-04T12:45:55+00:00",
+    "fingerprint": "1a0da6c42a71fbe71e4ce2e04245a192",
+    "phpgraph": {
+      "version": "2.5.0",
+      "builder": "b214497e2d092dfad6801ad64201cc82"
+    },
+    "summary": {
+      "filesParsed": 44
+    }
+  },
+  "nodes": [
+    {
+      "id": "route:routes/web.php#GET /contacts",
+      "label": "GET /contacts",
+      "kind": "route",
+      "file": "routes/web.php",
+      "line": 104,
+      "alias": "contacts"
+    },
+    {
+      "id": "App\\Http\\Controllers\\ContactsController::index",
+      "label": "ContactsController::index()",
+      "kind": "method",
+      "file": "app/Http/Controllers/ContactsController.php",
+      "line": 16
+    },
+    {
+      "id": "route:routes/web.php#GET /contacts/{contact}/edit",
+      "label": "GET /contacts/{contact}/edit",
+      "kind": "route",
+      "file": "routes/web.php",
+      "line": 116,
+      "alias": "contacts.edit"
+    },
+    {
+      "id": "App\\Http\\Controllers\\ContactsController::edit",
+      "label": "ContactsController::edit()",
+      "kind": "method",
+      "file": "app/Http/Controllers/ContactsController.php",
+      "line": 71
+    },
+    {
+      "id": "route:routes/web.php#GET /contacts/create",
+      "label": "GET /contacts/create",
+      "kind": "route",
+      "file": "routes/web.php",
+      "line": 108,
+      "alias": "contacts.create"
+    },
+    {
+      "id": "App\\Http\\Controllers\\ContactsController::create",
+      "label": "ContactsController::create()",
+      "kind": "method",
+      "file": "app/Http/Controllers/ContactsController.php",
+      "line": 37
+    },
+    {
+      "id": "route:routes/web.php#POST /contacts",
+      "label": "POST /contacts",
+      "kind": "route",
+      "file": "routes/web.php",
+      "line": 112,
+      "alias": "contacts.store"
+    },
+    {
+      "id": "App\\Http\\Controllers\\ContactsController::store",
+      "label": "ContactsController::store()",
+      "kind": "method",
+      "file": "app/Http/Controllers/ContactsController.php",
+      "line": 49
+    },
+    {
+      "id": "route:routes/web.php#POST /login",
+      "label": "POST /login",
+      "kind": "route",
+      "file": "routes/web.php",
+      "line": 29,
+      "alias": "login.store"
+    },
+    {
+      "id": "App\\Http\\Controllers\\Auth\\AuthenticatedSessionController::store",
+      "label": "AuthenticatedSessionController::store()",
+      "kind": "method",
+      "file": "app/Http/Controllers/Auth/AuthenticatedSessionController.php",
+      "line": 27
+    },
+    {
+      "id": "App\\Http\\Requests\\Auth\\LoginRequest::authenticate",
+      "label": "LoginRequest::authenticate()",
+      "kind": "method",
+      "file": "app/Http/Requests/Auth/LoginRequest.php",
+      "line": 39
+    },
+    {
+      "id": "App\\Http\\Requests\\Auth\\LoginRequest::ensureIsNotRateLimited",
+      "label": "LoginRequest::ensureIsNotRateLimited()",
+      "kind": "method",
+      "file": "app/Http/Requests/Auth/LoginRequest.php",
+      "line": 60
+    },
+    {
+      "id": "App\\Http\\Requests\\Auth\\LoginRequest::throttleKey",
+      "label": "LoginRequest::throttleKey()",
+      "kind": "method",
+      "file": "app/Http/Requests/Auth/LoginRequest.php",
+      "line": 81
+    },
+    {
+      "id": "Inertia\\Response",
+      "label": "Response",
+      "kind": "external",
+      "file": null,
+      "line": null
+    },
+    {
+      "id": "App\\Models\\Contact",
+      "label": "Contact",
+      "kind": "class",
+      "file": "app/Models/Contact.php",
+      "line": 10
+    },
+    {
+      "id": "App\\Models\\Account",
+      "label": "Account",
+      "kind": "class",
+      "file": "app/Models/Account.php",
+      "line": 8
+    }
+  ],
+  "edges": [
+    {
+      "source": "route:routes/web.php#GET /contacts",
+      "target": "App\\Http\\Controllers\\ContactsController::index",
+      "relation": "handled_by",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "App\\Http\\Controllers\\ContactsController::index",
+      "target": "Inertia\\Response",
+      "relation": "references",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "route:routes/web.php#GET /contacts/{contact}/edit",
+      "target": "App\\Http\\Controllers\\ContactsController::edit",
+      "relation": "handled_by",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "App\\Http\\Controllers\\ContactsController::edit",
+      "target": "Inertia\\Response",
+      "relation": "references",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "App\\Http\\Controllers\\ContactsController::edit",
+      "target": "App\\Models\\Contact",
+      "relation": "references",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "App\\Http\\Controllers\\ContactsController::edit",
+      "target": "App\\Models\\Account::organizations",
+      "relation": "calls",
+      "confidence": "AMBIGUOUS",
+      "lines": "88"
+    },
+    {
+      "source": "route:routes/web.php#GET /contacts/create",
+      "target": "App\\Http\\Controllers\\ContactsController::create",
+      "relation": "handled_by",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "App\\Http\\Controllers\\ContactsController::create",
+      "target": "App\\Models\\Account::organizations",
+      "relation": "calls",
+      "confidence": "AMBIGUOUS",
+      "lines": "40"
+    },
+    {
+      "source": "route:routes/web.php#POST /contacts",
+      "target": "App\\Http\\Controllers\\ContactsController::store",
+      "relation": "handled_by",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "App\\Http\\Controllers\\ContactsController::store",
+      "target": "Illuminate\\Http\\RedirectResponse",
+      "relation": "references",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "route:routes/web.php#POST /login",
+      "target": "App\\Http\\Controllers\\Auth\\AuthenticatedSessionController::store",
+      "relation": "handled_by",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "App\\Http\\Controllers\\Auth\\AuthenticatedSessionController::store",
+      "target": "App\\Http\\Requests\\Auth\\LoginRequest::authenticate",
+      "relation": "calls",
+      "confidence": "INFERRED",
+      "lines": "29"
+    },
+    {
+      "source": "App\\Http\\Controllers\\Auth\\AuthenticatedSessionController::store",
+      "target": "App\\Http\\Requests\\Auth\\LoginRequest",
+      "relation": "references",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "App\\Http\\Requests\\Auth\\LoginRequest::authenticate",
+      "target": "App\\Http\\Requests\\Auth\\LoginRequest::ensureIsNotRateLimited",
+      "relation": "calls",
+      "confidence": "INFERRED",
+      "lines": "41"
+    },
+    {
+      "source": "App\\Http\\Requests\\Auth\\LoginRequest::authenticate",
+      "target": "App\\Http\\Requests\\Auth\\LoginRequest::throttleKey",
+      "relation": "calls",
+      "confidence": "INFERRED",
+      "lines": "44,51"
+    },
+    {
+      "source": "App\\Http\\Requests\\Auth\\LoginRequest::authenticate",
+      "target": "Illuminate\\Support\\Facades\\RateLimiter",
+      "relation": "references",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "App\\Http\\Requests\\Auth\\LoginRequest::ensureIsNotRateLimited",
+      "target": "App\\Http\\Requests\\Auth\\LoginRequest::throttleKey",
+      "relation": "calls",
+      "confidence": "INFERRED",
+      "lines": "62,68"
+    }
+  ]
+}
