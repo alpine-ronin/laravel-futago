@@ -1,0 +1,6 @@
+/target/
+*.sqlite
+*.sqlite3
+graph.json
+.env
+.idea/
