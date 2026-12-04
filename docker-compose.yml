@@ -1,0 +1,42 @@
+name: futago
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: pingcrm
+      POSTGRES_USER: ${POSTGRES_USER:-pingcrm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pingcrm}
+    ports:
+      - "${FUTAGO_PG_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  legacy:
+    profiles: ["legacy"]
+    build:
+      context: ./docker/legacy
+      dockerfile: Dockerfile
+      network: host
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_DATABASE: pingcrm
+      DB_USERNAME: ${POSTGRES_USER:-pingcrm}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-pingcrm}
+    volumes:
+      - ./apps/legacy:/var/www/html
+    ports:
+      - "8000:8000"
+
+volumes:
+  postgres-data:
