@@ -1,0 +1,11 @@
+{
+    "mcpServers": {
+        "phpgraph": {
+            "command": "/home/tnchben/.local/bin/phpgraph",
+            "args": [
+                "serve",
+                "/home/tnchben/workspace/alpine-ronin/futago/apps/legacy"
+            ]
+        }
+    }
+}

@@ -19,6 +19,7 @@ services:
 
   legacy:
     profiles: ["legacy"]
+    user: "${FUTAGO_UID:-1000}:${FUTAGO_GID:-1000}"
     build:
       context: ./docker/legacy
       dockerfile: Dockerfile
@@ -33,6 +34,7 @@ services:
       DB_DATABASE: pingcrm
       DB_USERNAME: ${POSTGRES_USER:-pingcrm}
       DB_PASSWORD: ${POSTGRES_PASSWORD:-pingcrm}
+      COMPOSER_HOME: /tmp/composer
     volumes:
       - ./apps/legacy:/var/www/html
     ports:

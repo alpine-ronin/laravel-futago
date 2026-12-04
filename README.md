@@ -1,6 +1,6 @@
 # Futago
 
-Futago est un spike pour vérifier progressivement la parité entre une application Laravel PHP et son portage Laravel Rust : le proxy prévu servira PHP en mode `shadow` et comparera en arrière-plan les réponses Rust. La Phase 0 prépare uniquement l'environnement et le workspace; aucune logique produit n'est encore implémentée.
+Futago est un spike pour vérifier progressivement la parité entre une application Laravel PHP et son portage Laravel Rust : le proxy prévu servira PHP en mode `shadow` et comparera en arrière-plan les réponses Rust. Les Phases 0 à 2 ont préparé l'environnement, implémenté `futago-diff` et installé Ping CRM avec son graphe phpgraph; le proxy et la planification de migration restent à faire.
 
 ## État du spike
 
@@ -8,7 +8,7 @@ Futago est un spike pour vérifier progressivement la parité entre une applicat
 |---|---|
 | 0 — Environnement | Terminée : outils, workspace Rust, PostgreSQL et image PHP vérifiés |
 | 1 — `futago-diff` | Terminée : comparateur de réponses JSON/Inertia/HTML et tests unitaires/propriétés |
-| 2 — Ping CRM et phpgraph | À faire |
+| 2 — Ping CRM et phpgraph | Terminée : Ping CRM épinglée, opérationnelle sur Postgres, graphe généré et schéma documenté |
 | 3 — Graphe et `futago plan` | À faire |
 | 4 — Proxy shadow | À faire |
 | 5–7 — Laravel Rust, CLI et démo | À faire |
@@ -22,7 +22,7 @@ Futago est un spike pour vérifier progressivement la parité entre une applicat
 | Git | `2.34.1` |
 | Laravel CLI | `0.5.0` |
 | Node.js / npm | `v26.14.0` (LTS Lithium) / `11.21.3`, Node installé avec nvm |
-| PHP / Composer | `8.3.37` / `2.10.3`, dans l'image Docker `legacy` (`pdo_pgsql` activé) |
+| PHP / Composer | `8.3.37` / `2.10.3`, dans l'image Docker `legacy` (`pdo_pgsql`, `gd`, `exif` activés) |
 | phpgraph | `2.5.0` |
 | Kekkai | `0.1.0` |
 | bento-mcp | `0.1.4`, vérifié pour `laravel-rust` `0.1.4` |
@@ -58,7 +58,36 @@ docker compose exec -T postgres sh -c 'pg_isready -U "$POSTGRES_USER" -d "$POSTG
 
 Le résultat attendu est `accepting connections`. PostgreSQL utilise un volume nommé; le port hôte par défaut est `5432` et peut être changé dans `.env` avec `FUTAGO_PG_PORT`. L'utilisateur, le mot de passe et la base par défaut sont `pingcrm`; `POSTGRES_USER` et `POSTGRES_PASSWORD` peuvent également être définis dans `.env` pour le développement local.
 
-Le service `legacy` est derrière le profil `legacy` et monte `apps/legacy` sur `/var/www/html`. Il ne peut pas servir Ping CRM avant son clonage en Phase 2. Le build utilise le réseau hôte pour les commandes `apt` : le réseau BuildKit isolé de l'environnement de développement ne résolvait pas `deb.debian.org`.
+Le service `legacy` est derrière le profil `legacy` et monte `apps/legacy` sur `/var/www/html`. Le build utilise le réseau hôte pour les commandes `apt` : le réseau BuildKit isolé de l'environnement de développement ne résolvait pas `deb.debian.org`.
+
+## Legacy : Ping CRM et phpgraph
+
+À la racine du dépôt, initialiser Ping CRM et démarrer son service :
+
+```sh
+scripts/setup-legacy.sh
+```
+
+Le script clone `inertiajs/pingcrm` au commit `59c77d038f47758417119c28d840025caa9aac6d` dans `apps/legacy`, configure l'accès à Postgres, installe Composer/npm, génère la clé Laravel, migre et peuple la base, construit les assets Vite, puis démarre `legacy` sur <http://localhost:8000>. Le script charge nvm depuis `~/.nvm/nvm.sh` si npm n'est pas déjà dans le `PATH`.
+
+> **Attention :** la commande `migrate:fresh --seed` réinitialise toutes les tables de la base `pingcrm`. Utiliser cette commande uniquement avec la base locale dédiée au spike.
+
+La base partagée est accessible depuis le conteneur PHP sous le nom d'hôte `postgres`. Le lancement de Postgres et son contrôle restent disponibles séparément :
+
+```sh
+docker compose up -d postgres
+docker compose exec -T postgres sh -c 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Pour régénérer le graphe :
+
+```sh
+phpgraph build apps/legacy -o apps/legacy/phpgraph-out
+```
+
+Le résultat est ignoré avec le checkout imbriqué de Ping CRM. Le fichier [`docs/phpgraph-graph-schema.md`](docs/phpgraph-graph-schema.md) décrit le schéma `graph.json` observé. La configuration MCP Claude générée est dans `.mcp.json`; elle contient les chemins absolus de cette machine et doit être régénérée avec `phpgraph mcp-config claude -p apps/legacy` après un déplacement ou un nouveau clone du dépôt.
+
+Après l'initialisation, l'interface est disponible à <http://localhost:8000>; le compte de démonstration semé par Ping CRM est `johndoe@example.com` / `secret`.
 
 ## Vérifications Rust
 
@@ -73,7 +102,7 @@ cargo test --workspace
 
 ## Limites actuelles
 
-- `apps/legacy` et `apps/next` ne contiennent pas encore d'applications; aucune route, migration ou donnée Ping CRM n'est incluse.
+- `apps/legacy` contient le checkout Ping CRM ignoré par le dépôt; `apps/next` n'est pas encore générée.
 - Le proxy, le diff, le graphe, `futago plan` et les rapports ne sont pas encore implémentés.
 - La conception du spike ne réplique que `GET` et `HEAD` par défaut. Les écritures (`POST`, `PUT`, `PATCH`, `DELETE`) devront rester hors du shadow pour éviter les doubles effets de bord.
 - Le scénario de démo en une commande sera défini après l'implémentation du proxy et des applications.
