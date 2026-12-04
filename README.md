@@ -1,6 +1,6 @@
 # Futago
 
-Futago est un spike pour vérifier progressivement la parité entre une application Laravel PHP et son portage Laravel Rust : le proxy prévu servira PHP en mode `shadow` et comparera en arrière-plan les réponses Rust. Les Phases 0 à 3 ont préparé l'environnement, implémenté `futago-diff`, installé Ping CRM et ajouté `futago-graph` avec `futago plan`; le proxy reste à faire.
+Futago est un spike pour vérifier progressivement la parité entre une application Laravel PHP et son portage Laravel Rust : le proxy sert PHP en mode `shadow` et compare en arrière-plan les réponses Rust. Les Phases 0 à 4 ont préparé l'environnement, implémenté `futago-diff`, installé Ping CRM, ajouté `futago-graph` avec `futago plan` et construit le proxy shadow.
 
 ## État du spike
 
@@ -10,7 +10,7 @@ Futago est un spike pour vérifier progressivement la parité entre une applicat
 | 1 — `futago-diff` | Terminée : comparateur de réponses JSON/Inertia/HTML et tests unitaires/propriétés |
 | 2 — Ping CRM et phpgraph | Terminée : Ping CRM épinglée, opérationnelle sur Postgres, graphe généré et schéma documenté |
 | 3 — Graphe et `futago plan` | Terminée : graphe phpgraph lu et routes ordonnées avec score explicable |
-| 4 — Proxy shadow | À faire |
+| 4 — Proxy shadow | Terminée : routage legacy/Rust, comparaison shadow bornée, SQLite, health et métriques |
 | 5–7 — Laravel Rust, CLI et démo | À faire |
 
 ## Prérequis observés
@@ -101,6 +101,22 @@ La commande lit `apps/legacy/phpgraph-out/graph.json`. Si le fichier est absent 
 
 Le score est volontairement explicable : nombre de cibles de dépendances non-modèles distinctes + deux points par modèle touché. Les routes autres que `GET`/`HEAD` sont classées comme écritures et placées après toutes les routes en lecture; des noms de méthodes d'écriture reconnus constituent un signal supplémentaire. Cette détection est heuristique : les méthodes appelées ne sont suivies que lorsque phpgraph fournit un nœud de méthode, et les écritures cachées derrière des appels non résolus ou inconnus peuvent ne pas être détectées. L'ordre observé pour Ping CRM et le détail des heuristiques sont consignés dans [`FINDINGS.md`](FINDINGS.md).
 
+## Proxy : modes legacy, shadow et rust
+
+La configuration initiale est dans [`futago.toml`](futago.toml). Démarrer d'abord Ping CRM, puis lancer le proxy à la racine du dépôt :
+
+```sh
+cargo run -p futago-proxy
+```
+
+Par défaut, le proxy écoute sur `127.0.0.1:8081`, lit `futago.toml` et stocke les comparaisons dans `.futago/comparisons.sqlite`. `FUTAGO_BIND` change l'adresse d'écoute et `FUTAGO_CONFIG` le fichier de configuration. Le fichier est relu toutes les 500 ms; une configuration invalide est journalisée et la dernière configuration valide reste active.
+
+Les routes non déclarées et toutes les méthodes autres que `GET`/`HEAD` sont servies uniquement par PHP. Une route `shadow` renvoie la réponse PHP au client, puis rejoue la requête (cookies et en-têtes compris) vers Rust sur un canal borné; si le canal est plein, la copie est abandonnée et comptée sans attendre. Une route `rust` déclarée sert la réponse Rust, sans basculer les méthodes d'écriture vers Rust.
+
+Les endpoints locaux `GET /_futago/health` (état de SQLite) et `GET /_futago/metrics` (Prometheus) ne sont pas transmis aux upstreams. Les résultats détaillés sont enregistrés dans `comparisons`; `route_stats` conserve les compteurs, la série consécutive et l'état `ready`. Les compteurs de copies abandonnées sont visibles immédiatement dans les métriques et écrits périodiquement dans SQLite.
+
+Les routes initiales shadow sont `GET /` et `GET /login`, les premières du plan approuvé. `apps/next` n'est pas encore générée : le proxy et ses faux upstreams sont couverts par des tests d'intégration, mais aucune comparaison réelle PHP/Rust ni mesure de trafic n'a encore été effectuée.
+
 ## Vérifications Rust
 
 Le toolchain est épinglé à Rust `1.100.0` avec Clippy et rustfmt. À la racine du dépôt :
@@ -115,8 +131,8 @@ cargo test --workspace
 ## Limites actuelles
 
 - `apps/legacy` contient le checkout Ping CRM ignoré par le dépôt; `apps/next` n'est pas encore générée.
-- Le proxy, les rapports et les autres commandes CLI restent à faire; `futago-diff`, `futago-graph` et `futago plan` sont disponibles.
-- La conception du spike ne réplique que `GET` et `HEAD` par défaut. Les écritures (`POST`, `PUT`, `PATCH`, `DELETE`) devront rester hors du shadow pour éviter les doubles effets de bord.
+- `apps/next`, les rapports et les autres commandes CLI restent à faire; `futago-diff`, `futago-graph`, `futago plan` et le proxy sont disponibles.
+- Le proxy ne réplique que `GET` et `HEAD`; les écritures (`POST`, `PUT`, `PATCH`, `DELETE`) restent toujours sur PHP pour éviter les doubles effets de bord.
 - Le scénario de démo en une commande sera défini après l'implémentation du proxy et des applications.
 
 Les notes et mesures seront ajoutées dans [`FINDINGS.md`](FINDINGS.md) au fil des phases.

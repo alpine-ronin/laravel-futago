@@ -1,4 +1,5 @@
 /target/
+/.futago/
 *.sqlite
 *.sqlite3
 graph.json

@@ -1,6 +1,6 @@
 # Findings du spike Futago
 
-Les Phases 0 à 3 ont validé l'environnement, implémenté le diff, installé Ping CRM avec son graphe phpgraph et calculé un premier ordre de migration. Aucune comparaison de parité PHP/Rust, cohabitation de sessions ou mesure de trafic n'a encore été observée.
+Les Phases 0 à 4 ont validé l'environnement, implémenté le diff et le plan de migration, installé Ping CRM avec son graphe phpgraph, puis construit le proxy shadow. Aucune comparaison réelle entre Ping CRM et Laravel Rust, cohabitation de sessions ou mesure de trafic n'a encore été observée.
 
 ## Résumé des outils
 
@@ -62,6 +62,16 @@ Les Phases 0 à 3 ont validé l'environnement, implémenté le diff, installé P
 | 27 | `POST /login` | 11 | oui |
 
 - Cet ordre n'a pas encore été comparé à la difficulté réelle de portage; `GET /contacts` apparaît au rang 6 et `GET /contacts/{contact}/edit` au rang 12. Cette comparaison devra être faite après les portages, sans présenter le score comme une mesure de temps ou de complexité validée.
+
+## Phase 4 — Proxy shadow
+
+- `futago-proxy` expose un serveur Axum, un client Reqwest et une configuration TOML validée. `futago.toml` contient les upstreams, la capacité du canal, le timeout Rust, le seuil de readiness, les routes initiales `GET /` et `GET /login` et la configuration du diff. Le processus relit le fichier toutes les 500 ms; une erreur de parsing garde la dernière valeur valide. L'état de mode est partagé avec les requêtes, donc les changements prennent effet sans redémarrage.
+- Les patrons `METHOD /path/{param}` exigent une correspondance exacte du verbe, du nombre de segments et des segments littéraux; `{param}` capture un segment non vide. Une route non déclarée passe en `legacy`; les méthodes autres que `GET`/`HEAD` passent à PHP même si une route leur demande `shadow` ou `rust`.
+- En `shadow`, Futago bufferise les corps, attend la réponse PHP pour le client, puis tente un `try_send` vers un canal borné. Le worker rejoue le verbe, le chemin/query, les en-têtes non hop-by-hop et les cookies vers Rust, avec timeout configurable. La saturation incrémente le compteur `dropped` et n'attend pas de place dans le canal.
+- SQLite est séparé de la base Ping CRM dans `.futago/comparisons.sqlite`. `comparisons` garde la route, l'horodatage Unix en ms, le résultat, les différences JSON, le type de corps et les latences; `route_stats` garde total, matchs, écarts, série consécutive, `ready` et copies abandonnées. Les différences d'upstream Rust (erreur ou timeout) sont enregistrées comme écarts `upstream:next`. Le compteur `dropped` est disponible immédiatement en mémoire et réconcilié périodiquement dans SQLite.
+- `GET /_futago/health` vérifie SQLite; `GET /_futago/metrics` expose les compteurs, la série de matchs, `ready` et `dropped` au format Prometheus. Les journaux du proxy/worker utilisent `tracing`.
+- Vérification via faux upstreams Axum locaux : modes et fallback, HEAD, bascule de mode à chaud, réponse PHP en shadow, cookies, résultats match/mismatch, seuil `ready`, timeout Rust, saturation du canal, santé et métriques. Ces tests vérifient le proxy, pas la parité réelle des deux applications.
+- Limite connue : les requêtes et réponses sont bufferisées intégralement en mémoire, sans plafond configuré; aucun test de charge, aucune mesure latence/mémoire sous trafic réel et aucun résultat de parité Ping CRM/Laravel Rust n'existent encore. `apps/next` et les commandes CLI `report`/`diff` restent pour les phases suivantes.
 
 ## Écarts PHP/Rust rencontrés
 

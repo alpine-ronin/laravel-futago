@@ -1,0 +1,22 @@
+[upstreams]
+legacy = "http://127.0.0.1:8000"
+next = "http://127.0.0.1:8080"
+
+[shadow]
+channel_capacity = 1000
+next_timeout_ms = 2000
+ready_threshold = 200
+
+[[routes]]
+pattern = "GET /"
+mode = "shadow"
+
+[[routes]]
+pattern = "GET /login"
+mode = "shadow"
+
+[diff]
+ignore_headers_except = ["content-type", "x-inertia", "x-inertia-location", "location"]
+ignore_json_pointers = ["/version", "/props/**/updated_at", "/props/**/created_at"]
+float_tolerance = 0.0001
+array_order_sensitive = true
