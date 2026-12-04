@@ -8,6 +8,12 @@ La Phase 0 valide l'environnement uniquement. Aucun écart PHP/Rust, ordre de mi
 - **Kekkai `0.1.0`** : maintient des périmètres déclarés dans `.kekkai/`, avec hooks et contrôles pour bloquer les modifications hors périmètre. L'initialisation et l'activation dans le dépôt sont différées jusqu'à la Phase 5.
 - **laravel-bento / `bento-mcp` `0.1.4`** : kit en lecture seule fondé sur la version verrouillée de `laravel-rust`; la version cible déclarée dans `KIT_VERSION.md` est `0.1.4`. Les outils documentés incluent `laravel_rust_version`, `lookup_symbol`, `list_module`, `search_docs` et `check_traps`.
 
+## Phase 1 — futago-diff
+
+- Implémenté un diff strict de statut, d'en-têtes allowlistés et de corps JSON/Inertia; les pointeurs JSON ignorés supportent `*` et `**`, les flottants ont une tolérance configurable, les dates RFC 3339 sont comparées par instant UTC et les tableaux peuvent être configurés comme non ordonnés.
+- Le fallback HTML retire les balises CSRF et réduit les espaces; les divergences HTML sont signalées comme mode dégradé. Les réponses JSON invalides retombent sur une comparaison textuelle stricte en octets.
+- Les tests unitaires, d'intégration et de propriétés couvrent les comportements et cas limites ci-dessus. Aucune réponse issue d'applications Laravel réelles n'a encore été comparée; aucun écart de parité observé n'est consigné à ce stade.
+
 ## Écarts PHP/Rust rencontrés
 
 À compléter après les comparaisons de réponses en shadow : dates, valeurs nulles, pagination, casse, ordre et sérialisation.

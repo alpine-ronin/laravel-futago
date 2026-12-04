@@ -7,7 +7,7 @@ Futago est un spike pour vérifier progressivement la parité entre une applicat
 | Phase | État |
 |---|---|
 | 0 — Environnement | Terminée : outils, workspace Rust, PostgreSQL et image PHP vérifiés |
-| 1 — `futago-diff` | À faire |
+| 1 — `futago-diff` | Terminée : comparateur de réponses JSON/Inertia/HTML et tests unitaires/propriétés |
 | 2 — Ping CRM et phpgraph | À faire |
 | 3 — Graphe et `futago plan` | À faire |
 | 4 — Proxy shadow | À faire |
