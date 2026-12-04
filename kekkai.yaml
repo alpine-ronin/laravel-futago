@@ -1,0 +1,42 @@
+# Kekkai: https://github.com/alpine-ronin/kekkai
+
+# Named sets of paths the agent can put in its scope (one per bounded context, for instance).
+zones:
+  # catalog: ['src/Catalog/', 'tests/Catalog/']
+  # shared: ['src/Shared/']
+
+# Edits the user must approve, whatever the scope.
+protected:
+  - .kekkai/
+  - kekkai.yaml
+  - .git/
+  - composer.json
+  - composer.lock
+  - '.env*'
+  - 'config/packages/prod/'
+  - 'migrations/'
+  - '.github/'
+
+# Edits allowed whatever the scope.
+always-allowed:
+  - CHANGELOG.md
+
+# Edit with no scope declared: allow, ask or deny.
+without-scope: ask
+
+# Edit outside the declared scope: ask (the user decides) or deny (the agent must widen the scope or stay inside).
+outside-scope: deny
+
+# May the agent widen its own scope (with a reason shown to the reviewer)?
+allow-widen: true
+
+# Run on the changed files by `kekkai check` and before the agent stops. A failing check sends the agent back to work.
+# $KEKKAI_CHANGED_FILES holds the changed files, one per line.
+checks:
+  # - name: architecture
+  #   run: phpgraph check
+  # - name: tests
+  #   run: vendor/bin/phpunit
+  #   timeout: 600
+  #   retry: 1         # send the agent back once more if it still fails (0 to 5, default 0)
+  #   on: [stop, ci]   # [ci]: only in `kekkai check`, not when the agent stops

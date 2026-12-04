@@ -1,11 +1,27 @@
 {
-    "mcpServers": {
-        "phpgraph": {
-            "command": "/home/tnchben/.local/bin/phpgraph",
-            "args": [
-                "serve",
-                "/home/tnchben/workspace/alpine-ronin/futago/apps/legacy"
-            ]
-        }
+  "mcpServers": {
+    "phpgraph": {
+      "command": "/home/tnchben/.local/bin/phpgraph",
+      "args": [
+        "serve",
+        "/home/tnchben/workspace/alpine-ronin/futago/apps/legacy"
+      ]
+    },
+    "kekkai": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "kekkai serve"
+      ]
+    },
+    "bento": {
+      "type": "stdio",
+      "command": "bento-mcp",
+      "args": [
+        "--project",
+        "apps/next"
+      ],
+      "env": {}
     }
+  }
 }

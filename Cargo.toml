@@ -5,6 +5,7 @@ members = [
     "crates/futago-proxy",
     "crates/futago-cli",
 ]
+exclude = ["apps/next"]
 resolver = "3"
 
 [workspace.package]
