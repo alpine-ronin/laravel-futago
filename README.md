@@ -178,4 +178,4 @@ cargo test --workspace
 - Le proxy ne réplique que `GET` et `HEAD`; les écritures (`POST`, `PUT`, `PATCH`, `DELETE`) restent toujours sur PHP pour éviter les doubles effets de bord.
 - Le scénario reproductible complet en moins de cinq minutes, l'obtention de `ready` et le basculement final en `rust` restent à valider en Phase 7.
 
-Les notes et mesures seront ajoutées dans [`FINDINGS.md`](FINDINGS.md) au fil des phases.
+Les mesures exploratoires, leurs limites et les écarts observés sont consignés dans [`FINDINGS.md`](FINDINGS.md). L'échantillon Phase 6 reste trop faible pour conclure sur les performances.
