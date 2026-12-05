@@ -4,7 +4,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -14,6 +14,7 @@ use axum::{
     http::{Request, Response},
 };
 use futago_proxy::{ProxyConfig, ProxyService};
+use futures_util::stream;
 use tokio::{
     net::TcpListener,
     sync::{Notify, Semaphore, watch},
@@ -78,6 +79,34 @@ async fn upstream_response(
         gate.block().await;
     }
 
+    match request.uri().path() {
+        "/slow" => time::sleep(SLOW_UPSTREAM).await,
+        "/large" => return text_response("x".repeat(LARGE_BODY)),
+        "/stream" => {
+            let gate = state.gate.clone();
+            let chunks = stream::unfold(0_u8, move |step| {
+                let gate = gate.clone();
+                async move {
+                    match step {
+                        0 => Some((Ok::<_, std::io::Error>("first;"), 1)),
+                        1 => {
+                            if let Some(gate) = gate {
+                                gate.block().await;
+                            }
+                            Some((Ok("second"), 2))
+                        }
+                        _ => None,
+                    }
+                }
+            });
+            return Response::builder()
+                .header("content-type", "text/plain")
+                .body(Body::from_stream(chunks))
+                .expect("build streamed upstream response");
+        }
+        _ => {}
+    }
+
     let body = if request.uri().path() == "/different" {
         state.name.to_owned()
     } else {
@@ -90,6 +119,14 @@ async fn upstream_response(
                 .unwrap_or("<missing>")
         )
     };
+    text_response(body)
+}
+
+const SLOW_UPSTREAM: Duration = Duration::from_millis(400);
+const LARGE_BODY: usize = 1_000;
+const BODY_CAP: usize = 256;
+
+fn text_response(body: String) -> Response<Body> {
     Response::builder()
         .header("content-type", "text/plain")
         .body(Body::from(body))
@@ -111,6 +148,7 @@ next = "{next_url}"
 
 [shadow]
 channel_capacity = {channel_capacity}
+max_body_bytes = {BODY_CAP}
 next_timeout_ms = {next_timeout_ms}
 ready_threshold = 2
 
@@ -125,9 +163,22 @@ mode = "shadow"
 [[routes]]
 pattern = "GET /blocked"
 mode = "shadow"
+
+[[routes]]
+pattern = "GET /slow"
+mode = "shadow"
+
+[[routes]]
+pattern = "GET /large"
+mode = "shadow"
 "#
     );
-    let config = ProxyConfig::from_toml(&config_text).expect("valid shadow config");
+    let (proxy, service, proxy_task) = start_proxy(&config_text).await;
+    (proxy, service, vec![legacy_task, next_task, proxy_task])
+}
+
+async fn start_proxy(config_text: &str) -> (String, ProxyService, JoinHandle<()>) {
+    let config = ProxyConfig::from_toml(config_text).expect("valid shadow config");
     let (_sender, receiver) = watch::channel(Arc::new(config));
     let service = ProxyService::new(receiver, "sqlite::memory:")
         .await
@@ -141,11 +192,7 @@ mode = "shadow"
             .expect("proxy serves requests");
     });
 
-    (
-        format!("http://{address}"),
-        service,
-        vec![legacy_task, next_task, proxy_task],
-    )
+    (format!("http://{address}"), service, proxy_task)
 }
 
 async fn legacy_response(proxy: &str, path: &str) -> String {
@@ -236,7 +283,7 @@ async fn shadow_timeout_is_recorded_without_changing_the_legacy_response() {
 }
 
 #[tokio::test]
-async fn saturated_shadow_queue_drops_mirrors_without_delaying_the_client() {
+async fn busy_comparison_slots_drop_mirrors_without_delaying_the_client() {
     let gate = Arc::new(Gate::new(true));
     let (proxy, service, tasks) = start_service(1, 5_000, Some(Arc::clone(&gate))).await;
 
@@ -246,11 +293,7 @@ async fn saturated_shadow_queue_drops_mirrors_without_delaying_the_client() {
     );
     time::timeout(Duration::from_secs(2), gate.entered.notified())
         .await
-        .expect("worker has started the first mirror");
-    assert_eq!(
-        legacy_response(&proxy, "/blocked").await,
-        "cookie:session=example"
-    );
+        .expect("the first mirror holds the only comparison slot");
 
     let response = time::timeout(
         Duration::from_secs(1),
@@ -318,4 +361,135 @@ async fn health_and_metrics_endpoints_report_database_and_shadow_state() {
     assert!(metrics.contains("futago_shadow_ready{route=\"GET /equal\"} 0"));
 
     stop_servers(tasks);
+}
+
+#[tokio::test]
+async fn concurrent_comparisons_run_in_parallel_and_keep_an_exact_streak() {
+    let (proxy, service, tasks) = start_service(16, 5_000, None).await;
+    let started = Instant::now();
+
+    let clients: Vec<_> = (0..10)
+        .map(|_| {
+            let proxy = proxy.clone();
+            tokio::spawn(async move { legacy_response(&proxy, "/slow").await })
+        })
+        .collect();
+    for client in clients {
+        assert_eq!(client.await.expect("client task"), "cookie:session=example");
+    }
+    let stats = service
+        .wait_for_route_comparisons("GET /slow", 10, Duration::from_secs(5))
+        .await
+        .expect("all comparisons persisted");
+
+    // One worker would need 10 x 400 ms for the Rust side alone.
+    assert!(
+        started.elapsed() < SLOW_UPSTREAM * 3,
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(stats.total, 10);
+    assert_eq!(stats.matched, 10);
+    assert_eq!(stats.consecutive_matches, 10);
+    assert!(stats.ready);
+    assert_eq!(service.dropped_for("GET /slow"), 0);
+
+    stop_servers(tasks);
+}
+
+#[tokio::test]
+async fn legacy_and_rust_requests_are_sent_together() {
+    let (proxy, service, tasks) = start_service(4, 5_000, None).await;
+    let started = Instant::now();
+
+    assert_eq!(
+        legacy_response(&proxy, "/slow").await,
+        "cookie:session=example"
+    );
+    service
+        .wait_for_route_comparisons("GET /slow", 1, Duration::from_secs(5))
+        .await
+        .expect("comparison persisted");
+
+    // Sending Rust after PHP answered would take at least 2 x 400 ms.
+    assert!(
+        started.elapsed() < SLOW_UPSTREAM * 3 / 2,
+        "{:?}",
+        started.elapsed()
+    );
+
+    stop_servers(tasks);
+}
+
+#[tokio::test]
+async fn oversize_bodies_are_passed_through_and_counted_without_a_comparison() {
+    let (proxy, service, tasks) = start_service(4, 1_000, None).await;
+    let client = reqwest::Client::new();
+
+    let large_request = client
+        .get(format!("{proxy}/equal"))
+        .header("cookie", "session=example")
+        .body(vec![b'x'; BODY_CAP + 1])
+        .send()
+        .await
+        .expect("oversize request reaches legacy");
+    assert_eq!(
+        large_request.text().await.expect("legacy body"),
+        "cookie:session=example"
+    );
+    let large_response = client
+        .get(format!("{proxy}/large"))
+        .send()
+        .await
+        .expect("oversize response reaches client")
+        .text()
+        .await
+        .expect("full legacy body");
+    assert_eq!(large_response.len(), LARGE_BODY);
+
+    assert_eq!(service.oversize_for("GET /equal"), 1);
+    assert_eq!(service.oversize_for("GET /large"), 1);
+    assert!(service.route_stats("GET /equal").await.unwrap().is_none());
+    assert!(service.route_stats("GET /large").await.unwrap().is_none());
+    let metrics = client
+        .get(format!("{proxy}/_futago/metrics"))
+        .send()
+        .await
+        .expect("metrics response")
+        .text()
+        .await
+        .expect("metrics body");
+    assert!(metrics.contains("futago_shadow_oversize_total{route=\"GET /large\"} 1"));
+
+    stop_servers(tasks);
+}
+
+#[tokio::test]
+async fn pass_through_responses_stream_before_the_upstream_finishes() {
+    let gate = Arc::new(Gate::new(false));
+    let (upstream, upstream_task) = start_upstream("legacy", Some(Arc::clone(&gate))).await;
+    let (proxy, _service, proxy_task) = start_proxy(&format!(
+        r#"
+[upstreams]
+legacy = "{upstream}"
+next = "{upstream}"
+"#
+    ))
+    .await;
+
+    let mut response = reqwest::get(format!("{proxy}/stream"))
+        .await
+        .expect("streamed response headers");
+    let first = time::timeout(Duration::from_secs(2), response.chunk())
+        .await
+        .expect("first chunk arrives while the upstream is still open")
+        .expect("read first chunk")
+        .expect("first chunk present");
+    assert_eq!(&first[..], b"first;");
+
+    gate.release.add_permits(1);
+    let rest = response.text().await.expect("rest of the stream");
+    assert_eq!(rest, "second");
+
+    stop_servers(vec![upstream_task, proxy_task]);
 }

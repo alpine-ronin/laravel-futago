@@ -49,7 +49,23 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
 - Done when: tests prove N comparisons run in parallel with a correct streak, an oversize body is not shadowed and is
   counted, pass-through responses stream; an `oha` run of 30 s at 50 rps on `GET /` drops nothing and is reported in
   `FINDINGS.md`.
-- Handoff:
+- Handoff (2026-12-05, done, not committed):
+  - Done in `crates/futago-proxy`: `proxy.rs` sends PHP and Rust together (`shadow_request`, `send_next`,
+    `finish_comparison`), a semaphore of `shadow.channel_capacity` slots replaces the mpsc worker (read at startup),
+    `legacy`/`rust` stream both ways (`forward`), `buffer_up_to` caps shadow bodies at the new `shadow.max_body_bytes`
+    (default 1 MiB) and counts `futago_shadow_oversize_total` (memory only); `store.rs` computes streak and `ready` in
+    one upsert. Fixed: Rust got PHP's response body as its request body. Deps: reqwest `stream`, `futures-util`.
+  - Tests: 5 new (parallel streak, sent together, oversize request/response, streaming, store streak reset); the
+    saturation test now expects a drop as soon as the single slot is busy.
+  - Measured: `oha -z 30s -q 50` on `GET /` (release proxy, Rust on 8092): 1500/1500 `200`, 1500 comparisons,
+    `dropped=0`, 6 mismatches where Rust answered `401` (identity header missing). Details in `FINDINGS.md`.
+  - Open: those 401s look like the proxy reading the `file` session while PHP rewrites it (no lock, `Ok(None)` not
+    logged); not reproduced in a 10 s rerun. Fix belongs with identity: `flock` shared read + log the empty case.
+    Oversize counts are not persisted; slot count needs a restart to change.
+  - Run notes: `cargo` is in `~/.cargo/bin` (`source ~/.cargo/env`); oha too. Ping CRM runs in Docker on 8000; 8080 is
+    another project's container, so the run used a scratch copy of `futago.toml` pointing `next` to 8092.
+  - Next: Step 3, starting from `php artisan route:list --json` in the legacy container and `RoutePattern` in
+    `crates/futago-proxy/src/routing.rs`.
 
 ## Step 3: Route table and Inertia version from the source
 - Goal: `futago routes sync` builds the `[[routes]]` table from `php artisan route:list --json` (all `legacy` by

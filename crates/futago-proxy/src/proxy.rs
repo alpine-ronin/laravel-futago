@@ -1,23 +1,26 @@
 use std::{
     collections::{HashMap, HashSet},
+    error::Error as StdError,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
     Json, Router,
-    body::{Body, to_bytes},
+    body::{Body, Bytes},
     extract::State,
     http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode},
     response::IntoResponse,
     routing::{any, get},
 };
 use futago_diff::{CapturedResponse, Differ};
+use futures_util::{Stream, StreamExt, stream};
 use reqwest::Client;
 use serde_json::json;
 use thiserror::Error;
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
     task::JoinHandle,
     time,
 };
@@ -33,38 +36,43 @@ use crate::{
 struct ProxyState {
     config: watch::Receiver<Arc<ProxyConfig>>,
     client: Client,
-    shadow_sender: mpsc::Sender<ShadowRequest>,
+    shadow_slots: Arc<Semaphore>,
+    progress: watch::Sender<u64>,
     metrics: Arc<ProxyMetrics>,
     store: ComparisonStore,
     identity: Option<Arc<IdentityResolver>>,
 }
 
-struct ShadowRequest {
-    route: String,
-    method: Method,
-    path_and_query: String,
-    headers: HeaderMap,
-    body: Vec<u8>,
-    legacy: CapturedResponse,
+type BoxError = Box<dyn StdError + Send + Sync>;
+type BodyStream = Pin<Box<dyn Stream<Item = Result<Bytes, BoxError>> + Send>>;
+
+enum Buffered {
+    Complete(Bytes),
+    /// The cap was exceeded: the chunks already read followed by the rest of the stream.
+    Oversize(BodyStream),
 }
 
 #[derive(Default)]
 struct ProxyMetrics {
-    dropped: Mutex<HashMap<String, u64>>,
+    dropped: RouteCounter,
+    oversize: RouteCounter,
 }
 
-impl ProxyMetrics {
-    fn record_dropped(&self, route: &str) {
-        let mut dropped = self
-            .dropped
+#[derive(Default)]
+struct RouteCounter(Mutex<HashMap<String, u64>>);
+
+impl RouteCounter {
+    fn increment(&self, route: &str) {
+        let mut counts = self
+            .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let count = dropped.entry(route.to_owned()).or_default();
+        let count = counts.entry(route.to_owned()).or_default();
         *count = count.saturating_add(1);
     }
 
-    fn dropped_for(&self, route: &str) -> u64 {
-        self.dropped
+    fn get(&self, route: &str) -> u64 {
+        self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(route)
@@ -72,8 +80,8 @@ impl ProxyMetrics {
             .unwrap_or_default()
     }
 
-    fn dropped_snapshot(&self) -> HashMap<String, u64> {
-        self.dropped
+    fn snapshot(&self) -> HashMap<String, u64> {
+        self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
@@ -104,7 +112,7 @@ pub struct ProxyService {
 }
 
 impl ProxyService {
-    /// Starts a proxy and its bounded shadow worker.
+    /// Starts a proxy with bounded concurrent shadow comparisons.
     pub async fn new(
         config: watch::Receiver<Arc<ProxyConfig>>,
         database_url: &str,
@@ -121,21 +129,11 @@ impl ProxyService {
         let initial_config = config.borrow().clone();
         let store = ComparisonStore::open(database_url).await?;
         let metrics = Arc::new(ProxyMetrics::default());
-        let (shadow_sender, shadow_receiver) =
-            mpsc::channel(initial_config.shadow.channel_capacity);
         let (progress, _) = watch::channel(0_u64);
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("reqwest client builds with default TLS settings");
-        let worker = tokio::spawn(run_shadow_worker(
-            shadow_receiver,
-            config.clone(),
-            client.clone(),
-            store.clone(),
-            Arc::clone(&metrics),
-            progress.clone(),
-        ));
         let drop_flusher = tokio::spawn(flush_dropped_counts(store.clone(), Arc::clone(&metrics)));
         let router = Router::new()
             .route("/_futago/health", get(health))
@@ -144,7 +142,8 @@ impl ProxyService {
             .with_state(ProxyState {
                 config,
                 client,
-                shadow_sender,
+                shadow_slots: Arc::new(Semaphore::new(initial_config.shadow.channel_capacity)),
+                progress: progress.clone(),
                 metrics: Arc::clone(&metrics),
                 store: store.clone(),
                 identity: identity.map(Arc::new),
@@ -155,7 +154,7 @@ impl ProxyService {
             store,
             metrics,
             progress,
-            background_tasks: vec![worker, drop_flusher],
+            background_tasks: vec![drop_flusher],
         })
     }
 
@@ -167,7 +166,13 @@ impl ProxyService {
     /// Returns the in-memory drop count for one route.
     #[must_use]
     pub fn dropped_for(&self, route: &str) -> u64 {
-        self.metrics.dropped_for(route)
+        self.metrics.dropped.get(route)
+    }
+
+    /// Returns how many requests of one route were not shadowed because a body exceeded the cap.
+    #[must_use]
+    pub fn oversize_for(&self, route: &str) -> u64 {
+        self.metrics.oversize.get(route)
     }
 
     /// Waits until a route has persisted at least `count` comparisons.
@@ -244,14 +249,16 @@ async fn metrics_endpoint(State(state): State<ProxyState>) -> Response<Body> {
         .into_iter()
         .map(|stats| (stats.route.clone(), stats))
         .collect();
-    let dropped = state.metrics.dropped_snapshot();
-    let mut routes: Vec<String> = stats_by_route.keys().cloned().collect();
-    routes.extend(
-        dropped
-            .keys()
-            .filter(|route| !stats_by_route.contains_key(*route))
-            .cloned(),
-    );
+    let dropped = state.metrics.dropped.snapshot();
+    let oversize = state.metrics.oversize.snapshot();
+    let mut routes: Vec<String> = stats_by_route
+        .keys()
+        .chain(dropped.keys())
+        .chain(oversize.keys())
+        .cloned()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
     routes.sort();
 
     let mut output = String::from(
@@ -263,6 +270,8 @@ async fn metrics_endpoint(State(state): State<ProxyState>) -> Response<Body> {
          # TYPE futago_shadow_mismatches_total counter\n\
          # HELP futago_shadow_dropped_total Mirror requests dropped by the bounded queue.\n\
          # TYPE futago_shadow_dropped_total counter\n\
+         # HELP futago_shadow_oversize_total Requests not shadowed because a body exceeded the cap.\n\
+         # TYPE futago_shadow_oversize_total counter\n\
          # HELP futago_shadow_consecutive_matches Current consecutive match streak.\n\
          # TYPE futago_shadow_consecutive_matches gauge\n\
          # HELP futago_shadow_ready Whether a route meets its readiness threshold.\n\
@@ -280,12 +289,14 @@ async fn metrics_endpoint(State(state): State<ProxyState>) -> Response<Body> {
             .copied()
             .unwrap_or_else(|| route_stats.map_or(0, |stats| stats.dropped))
             .max(route_stats.map_or(0, |stats| stats.dropped));
+        let oversize_count = oversize.get(&route).copied().unwrap_or_default();
         let ready = route_stats.is_some_and(|stats| stats.ready);
         output.push_str(&format!(
             "futago_shadow_comparisons_total{{route=\"{label}\"}} {total}\n\
              futago_shadow_matches_total{{route=\"{label}\"}} {matched}\n\
              futago_shadow_mismatches_total{{route=\"{label}\"}} {mismatched}\n\
              futago_shadow_dropped_total{{route=\"{label}\"}} {dropped_count}\n\
+             futago_shadow_oversize_total{{route=\"{label}\"}} {oversize_count}\n\
              futago_shadow_consecutive_matches{{route=\"{label}\"}} {consecutive_matches}\n\
              futago_shadow_ready{{route=\"{label}\"}} {}\n",
             u8::from(ready)
@@ -325,19 +336,7 @@ async fn proxy_request(State(state): State<ProxyState>, request: Request<Body>) 
     } else {
         None
     };
-    let upstream = match mode {
-        RouteMode::Rust => &config.upstreams.next,
-        RouteMode::Legacy | RouteMode::Shadow => &config.upstreams.legacy,
-    };
-    let target = format!("{}{}", upstream.trim_end_matches('/'), path_and_query);
     let (parts, body) = request.into_parts();
-    let body = match to_bytes(body, usize::MAX).await {
-        Ok(body) => body,
-        Err(error) => {
-            warn!(%error, "could not read incoming request body");
-            return (StatusCode::BAD_REQUEST, "invalid request body").into_response();
-        }
-    };
     let mut request_headers = filter_hop_by_hop_headers(&parts.headers);
     request_headers.remove(IDENTITY_HEADER);
     if let Some(identity) = &state.identity {
@@ -348,133 +347,282 @@ async fn proxy_request(State(state): State<ProxyState>, request: Request<Body>) 
             request_headers.insert(IDENTITY_HEADER, value);
         }
     }
+
+    if let Some(route) = shadow_route {
+        match Arc::clone(&state.shadow_slots).try_acquire_owned() {
+            Ok(permit) => {
+                let mirror = Mirror {
+                    route,
+                    method,
+                    path_and_query,
+                    headers: request_headers,
+                };
+                return shadow_request(&state, config, mirror, body, permit).await;
+            }
+            Err(_) => {
+                state.metrics.dropped.increment(&route);
+                warn!(
+                    route,
+                    "shadow request dropped because all comparison slots are busy"
+                );
+            }
+        }
+    }
+
+    let upstream = match mode {
+        RouteMode::Rust => &config.upstreams.next,
+        RouteMode::Legacy | RouteMode::Shadow => &config.upstreams.legacy,
+    };
+    forward(
+        &state.client,
+        method,
+        upstream_url(upstream, &path_and_query),
+        request_headers,
+        reqwest::Body::wrap_stream(body.into_data_stream()),
+    )
+    .await
+}
+
+struct Mirror {
+    route: String,
+    method: Method,
+    path_and_query: String,
+    headers: HeaderMap,
+}
+
+/// Sends the request to PHP and Rust at the same time and answers with PHP's response; the
+/// comparison finishes in the background while it holds `permit`.
+async fn shadow_request(
+    state: &ProxyState,
+    config: Arc<ProxyConfig>,
+    mirror: Mirror,
+    body: Body,
+    permit: OwnedSemaphorePermit,
+) -> Response<Body> {
+    let legacy_target = upstream_url(&config.upstreams.legacy, &mirror.path_and_query);
+    let limit = config.shadow.max_body_bytes;
+    let request_body = match buffer_up_to(body.into_data_stream(), limit).await {
+        Ok(Buffered::Complete(body)) => body,
+        Ok(Buffered::Oversize(stream)) => {
+            drop(permit);
+            state.metrics.oversize.increment(&mirror.route);
+            debug!(route = mirror.route, "request body over the shadow cap");
+            return forward(
+                &state.client,
+                mirror.method,
+                legacy_target,
+                mirror.headers,
+                reqwest::Body::wrap_stream(stream),
+            )
+            .await;
+        }
+        Err(error) => {
+            warn!(%error, "could not read incoming request body");
+            return (StatusCode::BAD_REQUEST, "invalid request body").into_response();
+        }
+    };
+
     let started = Instant::now();
-    let upstream_response = match state
+    let next = tokio::spawn(send_next(
+        state.client.clone(),
+        mirror.method.clone(),
+        upstream_url(&config.upstreams.next, &mirror.path_and_query),
+        mirror.headers.clone(),
+        request_body.clone(),
+        Duration::from_millis(config.shadow.next_timeout_ms),
+        started,
+    ));
+    let legacy = match state
         .client
-        .request(method.clone(), target)
-        .headers(request_headers.clone())
-        .body(body.clone())
+        .request(mirror.method, legacy_target)
+        .headers(mirror.headers)
+        .body(request_body)
         .send()
         .await
     {
         Ok(response) => response,
         Err(error) => {
+            next.abort();
             error!(%error, "upstream request failed");
             return (StatusCode::BAD_GATEWAY, "upstream request failed").into_response();
         }
     };
-
-    let status = upstream_response.status();
-    let headers = filter_hop_by_hop_headers(upstream_response.headers());
-    let body = match upstream_response.bytes().await {
-        Ok(body) => body,
+    let status = legacy.status();
+    let headers = filter_hop_by_hop_headers(legacy.headers());
+    let legacy_body = match buffer_up_to(Box::pin(legacy.bytes_stream()), limit).await {
+        Ok(Buffered::Complete(body)) => body,
+        Ok(Buffered::Oversize(stream)) => {
+            next.abort();
+            state.metrics.oversize.increment(&mirror.route);
+            debug!(
+                route = mirror.route,
+                "legacy response body over the shadow cap"
+            );
+            return client_response(status, headers, Body::from_stream(stream));
+        }
         Err(error) => {
+            next.abort();
             error!(%error, "could not read upstream response body");
             return (StatusCode::BAD_GATEWAY, "upstream response failed").into_response();
         }
     };
 
-    if let Some(route) = shadow_route {
-        let legacy = CapturedResponse::new(
-            status.as_u16(),
-            captured_headers(&headers),
-            body.to_vec(),
-            started.elapsed(),
-        );
-        let shadow_request = ShadowRequest {
-            route: route.clone(),
-            method,
-            path_and_query,
-            headers: request_headers,
-            body: body.to_vec(),
-            legacy,
-        };
-        if let Err(error) = state.shadow_sender.try_send(shadow_request) {
-            let request = match error {
-                mpsc::error::TrySendError::Full(request)
-                | mpsc::error::TrySendError::Closed(request) => request,
-            };
-            state.metrics.record_dropped(&route);
-            warn!(
-                route,
-                "shadow request dropped because the bounded queue is unavailable"
-            );
-            drop(request);
+    let legacy = CapturedResponse::new(
+        status.as_u16(),
+        captured_headers(&headers),
+        legacy_body.to_vec(),
+        started.elapsed(),
+    );
+    tokio::spawn(finish_comparison(
+        state.store.clone(),
+        state.progress.clone(),
+        config,
+        mirror.route,
+        legacy,
+        next,
+        permit,
+    ));
+    client_response(status, headers, Body::from(legacy_body))
+}
+
+type NextResult = (Result<CapturedResponse, String>, Duration);
+
+async fn send_next(
+    client: Client,
+    method: Method,
+    target: String,
+    headers: HeaderMap,
+    body: Bytes,
+    timeout: Duration,
+    started: Instant,
+) -> NextResult {
+    let result = time::timeout(timeout, async {
+        let response = client
+            .request(method, target)
+            .headers(headers)
+            .body(body)
+            .send()
+            .await?;
+        capture_response(response, started.elapsed()).await
+    })
+    .await;
+    let result = match result {
+        Ok(Ok(next)) => Ok(next),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err("timeout".to_owned()),
+    };
+    (result, started.elapsed())
+}
+
+async fn finish_comparison(
+    store: ComparisonStore,
+    progress: watch::Sender<u64>,
+    config: Arc<ProxyConfig>,
+    route: String,
+    legacy: CapturedResponse,
+    next: JoinHandle<NextResult>,
+    _permit: OwnedSemaphorePermit,
+) {
+    let (next_result, next_latency) = next
+        .await
+        .unwrap_or_else(|error| (Err(error.to_string()), Duration::ZERO));
+    let outcome = match next_result {
+        Ok(next) => Differ::new(config.diff.clone())
+            .expect("validated diff configuration")
+            .compare(&legacy, &next),
+        Err(error) => upstream_failure(json!({ "error": error })),
+    };
+    let legacy_latency_ms = legacy.latency.as_secs_f64() * 1_000.0;
+    let next_latency_ms = next_latency.as_secs_f64() * 1_000.0;
+    if let Err(error) = store
+        .record_comparison(
+            &route,
+            &outcome,
+            legacy_latency_ms,
+            next_latency_ms,
+            config.shadow.ready_threshold,
+        )
+        .await
+    {
+        error!(route, %error, "could not persist shadow comparison");
+        return;
+    }
+    debug!(
+        route,
+        matched = outcome.matched,
+        legacy_latency_ms,
+        next_latency_ms,
+        "shadow comparison completed"
+    );
+    progress.send_modify(|count| *count = count.saturating_add(1));
+}
+
+async fn forward(
+    client: &Client,
+    method: Method,
+    target: String,
+    headers: HeaderMap,
+    body: reqwest::Body,
+) -> Response<Body> {
+    match client
+        .request(method, target)
+        .headers(headers)
+        .body(body)
+        .send()
+        .await
+    {
+        Ok(response) => {
+            let status = response.status();
+            let headers = filter_hop_by_hop_headers(response.headers());
+            client_response(status, headers, Body::from_stream(response.bytes_stream()))
+        }
+        Err(error) => {
+            error!(%error, "upstream request failed");
+            (StatusCode::BAD_GATEWAY, "upstream request failed").into_response()
         }
     }
+}
 
-    let mut response = Response::new(Body::from(body));
+fn client_response(status: StatusCode, headers: HeaderMap, body: Body) -> Response<Body> {
+    let mut response = Response::new(body);
     *response.status_mut() = status;
     *response.headers_mut() = headers;
     response
 }
 
-async fn run_shadow_worker(
-    mut receiver: mpsc::Receiver<ShadowRequest>,
-    config_receiver: watch::Receiver<Arc<ProxyConfig>>,
-    client: Client,
-    store: ComparisonStore,
-    _metrics: Arc<ProxyMetrics>,
-    progress: watch::Sender<u64>,
-) {
-    while let Some(request) = receiver.recv().await {
-        let config = config_receiver.borrow().clone();
-        let target = format!(
-            "{}{}",
-            config.upstreams.next.trim_end_matches('/'),
-            request.path_and_query
-        );
-        let started = Instant::now();
-        let next_result = time::timeout(
-            Duration::from_millis(config.shadow.next_timeout_ms),
-            async {
-                let response = client
-                    .request(request.method, target)
-                    .headers(request.headers)
-                    .body(request.body)
-                    .send()
-                    .await?;
-                capture_response(response, started.elapsed()).await
-            },
-        )
-        .await;
-        let next_latency = started.elapsed();
-        let outcome = match next_result {
-            Ok(Ok(next)) => Differ::new(config.diff.clone())
-                .expect("validated diff configuration")
-                .compare(&request.legacy, &next),
-            Ok(Err(error)) => upstream_failure(json!({"error": error.to_string()})),
-            Err(_) => upstream_failure(json!({"error": "timeout"})),
-        };
-        if let Err(error) = store
-            .record_comparison(
-                &request.route,
-                &outcome,
-                request.legacy.latency.as_secs_f64() * 1_000.0,
-                next_latency.as_secs_f64() * 1_000.0,
-                config.shadow.ready_threshold,
-            )
-            .await
-        {
-            error!(route = request.route, %error, "could not persist shadow comparison");
-            continue;
+fn upstream_url(base: &str, path_and_query: &str) -> String {
+    format!("{}{}", base.trim_end_matches('/'), path_and_query)
+}
+
+async fn buffer_up_to<S, E>(mut body: S, limit: usize) -> Result<Buffered, E>
+where
+    S: Stream<Item = Result<Bytes, E>> + Send + Unpin + 'static,
+    E: Into<BoxError> + 'static,
+{
+    let mut chunks = Vec::new();
+    let mut size = 0_usize;
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk?;
+        size = size.saturating_add(chunk.len());
+        chunks.push(chunk);
+        if size > limit {
+            let read = stream::iter(chunks.into_iter().map(Ok));
+            let rest = body.map(|chunk| chunk.map_err(Into::into));
+            return Ok(Buffered::Oversize(Box::pin(read.chain(rest))));
         }
-        debug!(
-            route = request.route,
-            matched = outcome.matched,
-            legacy_latency_ms = request.legacy.latency.as_secs_f64() * 1_000.0,
-            next_latency_ms = next_latency.as_secs_f64() * 1_000.0,
-            "shadow comparison completed"
-        );
-        progress.send_modify(|count| *count = count.saturating_add(1));
     }
+    Ok(Buffered::Complete(match chunks.len() {
+        0 => Bytes::new(),
+        1 => chunks.remove(0),
+        _ => Bytes::from(chunks.concat()),
+    }))
 }
 
 async fn flush_dropped_counts(store: ComparisonStore, metrics: Arc<ProxyMetrics>) {
     let mut interval = time::interval(Duration::from_secs(1));
     loop {
         interval.tick().await;
-        if let Err(error) = store.persist_dropped(&metrics.dropped_snapshot()).await {
+        if let Err(error) = store.persist_dropped(&metrics.dropped.snapshot()).await {
             error!(%error, "could not persist dropped shadow counts");
         }
     }

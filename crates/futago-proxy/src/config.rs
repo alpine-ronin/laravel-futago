@@ -42,8 +42,10 @@ pub struct Upstreams {
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default)]
 pub struct ShadowConfig {
-    /// Maximum queued shadow requests before new mirrors are dropped.
+    /// Maximum shadow comparisons in flight before new mirrors are dropped; read at startup only.
     pub channel_capacity: usize,
+    /// Largest request or legacy response body buffered for a comparison; bigger ones pass through.
+    pub max_body_bytes: usize,
     /// Maximum duration allowed for a Rust upstream request.
     pub next_timeout_ms: u64,
     /// Consecutive matches required for a route to become ready.
@@ -54,6 +56,7 @@ impl Default for ShadowConfig {
     fn default() -> Self {
         Self {
             channel_capacity: 1_000,
+            max_body_bytes: 1_048_576,
             next_timeout_ms: 2_000,
             ready_threshold: 200,
         }
@@ -111,6 +114,9 @@ pub enum ConfigError {
     /// Shadow queue capacity must be positive.
     #[error("shadow.channel_capacity must be greater than zero")]
     EmptyShadowQueue,
+    /// Shadow body cap must be positive.
+    #[error("shadow.max_body_bytes must be greater than zero")]
+    EmptyMaxBody,
     /// Rust upstream timeout must be positive.
     #[error("shadow.next_timeout_ms must be greater than zero")]
     EmptyNextTimeout,
@@ -160,6 +166,9 @@ impl ProxyConfig {
         validate_upstream("upstreams.next", &raw.upstreams.next)?;
         if raw.shadow.channel_capacity == 0 {
             return Err(ConfigError::EmptyShadowQueue);
+        }
+        if raw.shadow.max_body_bytes == 0 {
+            return Err(ConfigError::EmptyMaxBody);
         }
         if raw.shadow.next_timeout_ms == 0 {
             return Err(ConfigError::EmptyNextTimeout);

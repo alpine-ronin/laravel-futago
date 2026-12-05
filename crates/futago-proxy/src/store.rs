@@ -158,22 +158,8 @@ impl ComparisonStore {
             .as_millis()
             .try_into()
             .unwrap_or(i64::MAX);
-        let mut transaction = self.pool.begin().await?;
-        let previous_streak = sqlx::query_scalar::<_, i64>(
-            "SELECT consecutive_matches FROM route_stats WHERE route = ?1",
-        )
-        .bind(route)
-        .fetch_optional(&mut *transaction)
-        .await?
-        .unwrap_or_default();
-        let consecutive_matches = if outcome.matched {
-            previous_streak.saturating_add(1)
-        } else {
-            0
-        };
         let threshold = i64::try_from(ready_threshold).unwrap_or(i64::MAX);
-        let ready = i64::from(consecutive_matches >= threshold);
-
+        let mut transaction = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO comparisons (
                 route, recorded_at_ms, matched, differences_json, body_kind,
@@ -189,22 +175,24 @@ impl ComparisonStore {
         .bind(next_latency_ms)
         .execute(&mut *transaction)
         .await?;
+        // The streak is computed from the stored row in the same statement, so concurrent
+        // comparisons cannot overwrite each other's increments.
         sqlx::query(
             "INSERT INTO route_stats (
                 route, total, matched, mismatched, consecutive_matches, ready
-            ) VALUES (?1, 1, ?2, ?3, ?4, ?5)
+            ) VALUES (?1, 1, ?2, 1 - ?2, ?2, ?2 >= ?3)
             ON CONFLICT(route) DO UPDATE SET
                 total = total + 1,
                 matched = matched + excluded.matched,
                 mismatched = mismatched + excluded.mismatched,
-                consecutive_matches = excluded.consecutive_matches,
-                ready = excluded.ready",
+                consecutive_matches = CASE WHEN excluded.matched = 1
+                    THEN consecutive_matches + 1 ELSE 0 END,
+                ready = (CASE WHEN excluded.matched = 1
+                    THEN consecutive_matches + 1 ELSE 0 END) >= ?3",
         )
         .bind(route)
         .bind(i64::from(outcome.matched))
-        .bind(i64::from(!outcome.matched))
-        .bind(consecutive_matches)
-        .bind(ready)
+        .bind(threshold)
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
@@ -358,6 +346,35 @@ mod tests {
     use futago_diff::{BodyKind, DiffOutcome};
 
     use super::ComparisonStore;
+
+    #[tokio::test]
+    async fn streak_counts_consecutive_matches_and_resets_on_a_mismatch() {
+        let store = ComparisonStore::open("sqlite::memory:")
+            .await
+            .expect("open in-memory store");
+        let mut streaks = Vec::new();
+        for matched in [true, true, false, true] {
+            let outcome = DiffOutcome {
+                matched,
+                differences: Vec::new(),
+                body_kind: BodyKind::Empty,
+            };
+            store
+                .record_comparison("GET /", &outcome, 1.0, 1.0, 2)
+                .await
+                .expect("record comparison");
+            let stats = store
+                .route_stats("GET /")
+                .await
+                .expect("query stats")
+                .expect("route has stats");
+            streaks.push((stats.consecutive_matches, stats.ready));
+        }
+
+        assert_eq!(streaks, [(1, false), (2, true), (0, false), (1, false)]);
+        let stats = store.route_stats("GET /").await.unwrap().unwrap();
+        assert_eq!((stats.total, stats.matched, stats.mismatched), (4, 3, 1));
+    }
 
     #[tokio::test]
     async fn latency_percentiles_use_nearest_rank_for_each_upstream() {

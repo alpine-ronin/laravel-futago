@@ -127,6 +127,17 @@ Le shim `X-Futago-User` est remplacé (Step 1 du plan) par une identité signée
 - Le proxy suivait les redirections (client `reqwest` par défaut) : `POST /login` renvoyait la page suivie en `200` au lieu du `302` et de son `Set-Cookie`. Le client ne suit plus les redirections; un test le couvre.
 - `php artisan serve` ne transmet à ses workers que `$passthroughVariables` et les variables de `.env` : un secret passé par Docker Compose n'atteint pas l'application. Le secret est donc écrit dans `apps/legacy/.env`.
 - Limites : seul le driver `file` avec sérialisation PHP et des ids entiers est lu; la configuration `[identity]` n'est pas rechargée à chaud; le secret partagé est lu des variables d'environnement par le proxy et Rust.
+- Sous charge (Step 2), 6 comparaisons sur 1500 ont reçu `401` de Rust alors que PHP servait le même utilisateur en `200`. Hypothèse non confirmée : le driver `file` réécrit la session à chaque requête et le proxy la lit sans verrou; une lecture vide ou partielle donne « invité » sans journal, donc aucun header signé. Une relance de 10 s (498 comparaisons) n'a pas reproduit l'écart. Piste : lire la session sous verrou partagé (`flock`) et journaliser le cas « session vide ».
+
+## Step 2 — Durcissement du proxy
+
+- En `shadow`, la requête part vers PHP et Rust en même temps (moins de décalage de données) et chaque comparaison tourne dans sa propre tâche. Un sémaphore de `shadow.channel_capacity` places remplace le canal et le worker unique; une copie sans place libre est abandonnée et comptée.
+- La série consécutive et `ready` sont calculés dans un seul `UPSERT` SQLite à partir de la ligne stockée, et non plus lus puis réécrits.
+- `shadow.max_body_bytes` (1 Mio par défaut) plafonne le corps de requête et la réponse PHP bufferisés; au-delà, la réponse est transmise en streaming sans comparaison et `futago_shadow_oversize_total` augmente. Ce compteur n'est pas persisté dans SQLite.
+- Les modes `legacy` et `rust` transmettent requête et réponse en streaming.
+- Bug corrigé : la copie Rust recevait le corps de la *réponse* PHP comme corps de requête; sans effet sur les `GET`/`HEAD` actuels.
+- Tests : 10 comparaisons concurrentes avec un Rust lent de 400 ms finissent en moins de 1,2 s avec une série exacte de 10; une requête unique compare en moins de 600 ms (PHP et Rust lents de 400 ms); corps de requête et de réponse trop gros non comparés et comptés; premier chunk d'une réponse `legacy` reçu avant la fin de l'upstream; série remise à zéro par un écart.
+- Mesure réelle (2026-12-05, proxy `--release`, Ping CRM sur 8000, Rust sur 8092, un utilisateur connecté) : `oha -z 30s -q 50` sur `GET /` : 1500 réponses `200`, 50,06 req/s, latence client p50/p95/p99 `22,4/82,1/129,5 ms`; 1500 comparaisons enregistrées, `dropped=0`, `oversize=0`, 1494 correspondances et 6 écarts `401` de Rust (voir « Cohabitation des sessions »).
 
 ## API Laravel Rust manquantes ou instables
 
@@ -134,7 +145,7 @@ L'API `Middleware::version` documentée permet de fixer la version Inertia envoy
 
 ## Mesures observées : latences et mémoire
 
-Aucun test de charge ni mesure mémoire n'a été pris. En Phase 6, les six comparaisons initiales ont affiché legacy p50/p95 `18.6/27.9 ms` et Rust `6.6/53.1 ms`, avec deux écarts HTML. En Phase 7, les 200 comparaisons séquentielles ont affiché legacy `18.0/23.5 ms` et Rust `4.1/6.1 ms`. Les deux séries sont des mesures locales de scénario, pas des benchmarks et n'autorisent aucune conclusion de performance.
+Aucune mesure mémoire n'a été prise; la seule mesure de charge est celle du Step 2 (`oha`, 30 s à 50 req/s, voir plus haut). En Phase 6, les six comparaisons initiales ont affiché legacy p50/p95 `18.6/27.9 ms` et Rust `6.6/53.1 ms`, avec deux écarts HTML. En Phase 7, les 200 comparaisons séquentielles ont affiché legacy `18.0/23.5 ms` et Rust `4.1/6.1 ms`. Les deux séries sont des mesures locales de scénario, pas des benchmarks et n'autorisent aucune conclusion de performance.
 
 ## Notes d'environnement
 
