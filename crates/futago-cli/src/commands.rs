@@ -1,0 +1,647 @@
+use std::{
+    collections::HashMap,
+    env, fs,
+    io::{IsTerminal, Write},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, bail, ensure};
+use futago_diff::BodyKind;
+use futago_proxy::{
+    ComparisonStore, LatencyPercentiles, ProxyConfig, RouteMode, RouteStats, StoredComparison,
+};
+use toml_edit::{DocumentMut, Item, value};
+
+const DEFAULT_CONFIG_FILE: &str = "futago.toml";
+const COMPARISON_DATABASE: &str = ".futago/comparisons.sqlite";
+
+pub(crate) enum Command {
+    Help(Option<String>),
+    Plan,
+    Report,
+    Diff {
+        route: String,
+        last: usize,
+    },
+    SetMode {
+        pattern: String,
+        mode: RouteMode,
+        force: bool,
+    },
+}
+
+pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
+    let mut args = args.into_iter();
+    let Some(command) = args.next() else {
+        return Ok(Command::Help(None));
+    };
+
+    match command.as_str() {
+        "--help" | "-h" => {
+            ensure!(args.next().is_none(), "unexpected argument after help");
+            Ok(Command::Help(None))
+        }
+        "plan" => match args.next() {
+            None => Ok(Command::Plan),
+            Some(argument) if argument == "--help" || argument == "-h" => {
+                ensure!(args.next().is_none(), "unexpected argument after help");
+                Ok(Command::Help(Some("plan".to_owned())))
+            }
+            Some(argument) => {
+                bail!("unexpected argument `{argument}`\n\nUsage: futago plan [--help]")
+            }
+        },
+        "report" => match args.next() {
+            None => Ok(Command::Report),
+            Some(argument) if argument == "--help" || argument == "-h" => {
+                ensure!(args.next().is_none(), "unexpected argument after help");
+                Ok(Command::Help(Some("report".to_owned())))
+            }
+            Some(argument) => {
+                bail!("unexpected argument `{argument}`\n\nUsage: futago report [--help]")
+            }
+        },
+        "diff" => parse_diff_args(&mut args),
+        "set-mode" => parse_set_mode_args(&mut args),
+        command => bail!("unknown command `{command}`\n\nRun `futago --help` for usage."),
+    }
+}
+
+fn parse_diff_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
+    let Some(route) = args.next() else {
+        bail!("missing route\n\nUsage: futago diff <route> [--last N]");
+    };
+    if route == "--help" || route == "-h" {
+        ensure!(args.next().is_none(), "unexpected argument after help");
+        return Ok(Command::Help(Some("diff".to_owned())));
+    }
+
+    let last = match args.next() {
+        None => 5,
+        Some(flag) if flag == "--last" => {
+            let value = args
+                .next()
+                .context("missing count after `--last`; expected a positive integer")?;
+            let count = value
+                .parse::<usize>()
+                .context("`--last` must be a positive integer")?;
+            ensure!(count > 0, "`--last` must be greater than zero");
+            count
+        }
+        Some(argument) => {
+            bail!("unexpected argument `{argument}`\n\nUsage: futago diff <route> [--last N]")
+        }
+    };
+    ensure!(
+        args.next().is_none(),
+        "unexpected extra argument\n\nUsage: futago diff <route> [--last N]"
+    );
+    Ok(Command::Diff { route, last })
+}
+
+fn parse_set_mode_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
+    let Some(pattern) = args.next() else {
+        bail!("missing route pattern\n\nUsage: futago set-mode <pattern> <mode> [--force]");
+    };
+    if pattern == "--help" || pattern == "-h" {
+        ensure!(args.next().is_none(), "unexpected argument after help");
+        return Ok(Command::Help(Some("set-mode".to_owned())));
+    }
+    let mode_text = args
+        .next()
+        .context("missing mode\n\nUsage: futago set-mode <pattern> <mode> [--force]")?;
+    let mode = parse_mode(&mode_text)?;
+    let force = match args.next().as_deref() {
+        None => false,
+        Some("--force") => true,
+        Some(argument) => {
+            bail!(
+                "unexpected argument `{argument}`\n\nUsage: futago set-mode <pattern> <mode> [--force]"
+            )
+        }
+    };
+    ensure!(
+        args.next().is_none(),
+        "unexpected extra argument\n\nUsage: futago set-mode <pattern> <mode> [--force]"
+    );
+    Ok(Command::SetMode {
+        pattern,
+        mode,
+        force,
+    })
+}
+
+fn parse_mode(mode: &str) -> anyhow::Result<RouteMode> {
+    match mode {
+        "legacy" => Ok(RouteMode::Legacy),
+        "shadow" => Ok(RouteMode::Shadow),
+        "rust" => Ok(RouteMode::Rust),
+        _ => bail!("invalid mode `{mode}`; expected `legacy`, `shadow`, or `rust`"),
+    }
+}
+
+pub(crate) fn print_help(command: Option<&str>) {
+    match command {
+        Some("plan") => println!(
+            "Usage: futago plan [--help]\n\nLoads apps/legacy/phpgraph-out/graph.json, refreshing it with phpgraph when missing or older than PHP source files."
+        ),
+        Some("report") => println!(
+            "Usage: futago report [--help]\n\nShows comparison counts, parity, readiness, dropped mirrors, and nearest-rank p50/p95 latencies by route."
+        ),
+        Some("diff") => println!(
+            "Usage: futago diff <route> [--last N]\n\nShows the newest differences for a configured route (default: 5)."
+        ),
+        Some("set-mode") => println!(
+            "Usage: futago set-mode <pattern> <mode> [--force]\n\nUpdates a configured route mode while preserving TOML comments. Switching to `rust` requires the route to be ready unless --force is given."
+        ),
+        _ => println!(
+            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  report    Show shadow comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  --help    Show this help"
+        ),
+    }
+}
+
+pub(crate) async fn run_report() -> anyhow::Result<()> {
+    let root = env::current_dir().context("could not determine the current directory")?;
+    let config = load_config(&config_path())?;
+    let store = open_store(&root).await?;
+    let stats = store.all_route_stats().await?;
+    let stats_by_route: HashMap<String, RouteStats> = stats
+        .into_iter()
+        .map(|stats| (stats.route.clone(), stats))
+        .collect();
+
+    let mut routes: Vec<String> = config
+        .routes
+        .iter()
+        .map(|route| route.pattern.clone())
+        .collect();
+    routes.extend(stats_by_route.keys().cloned());
+    routes.sort();
+    routes.dedup();
+
+    let mut rows = Vec::with_capacity(routes.len());
+    for route in routes {
+        let route_stats = stats_by_route
+            .get(&route)
+            .cloned()
+            .unwrap_or_else(|| empty_stats(&route));
+        let mode = config
+            .routes
+            .iter()
+            .find(|configured| configured.pattern == route)
+            .map_or(RouteMode::Legacy, |configured| configured.mode);
+        rows.push(ReportRow {
+            route: route.clone(),
+            mode,
+            stats: route_stats,
+            latency: store.latency_percentiles(&route).await?,
+        });
+    }
+
+    print!("{}", format_report(&rows));
+    Ok(())
+}
+
+pub(crate) async fn run_diff(route: &str, last: usize) -> anyhow::Result<()> {
+    let root = env::current_dir().context("could not determine the current directory")?;
+    let store = open_store(&root).await?;
+    let comparisons = store.recent_comparisons(route, last).await?;
+    print!("{}", format_diff(route, &comparisons, color_enabled()));
+    Ok(())
+}
+
+pub(crate) async fn run_set_mode(
+    pattern: &str,
+    mode: RouteMode,
+    force: bool,
+) -> anyhow::Result<()> {
+    let path = config_path();
+    let input = fs::read_to_string(&path)
+        .with_context(|| format!("could not read config at {}", path.display()))?;
+    let config = ProxyConfig::from_toml(&input)
+        .with_context(|| format!("invalid config at {}", path.display()))?;
+    let route = config
+        .routes
+        .iter()
+        .find(|route| route.pattern == pattern)
+        .with_context(|| format!("route `{pattern}` is not declared in {}", path.display()))?;
+    let current_mode = route.mode;
+    if current_mode == mode {
+        println!("Route `{pattern}` is already in {} mode.", mode_name(mode));
+        return Ok(());
+    }
+
+    if mode == RouteMode::Rust && !force {
+        let root = env::current_dir().context("could not determine the current directory")?;
+        let store = open_store(&root).await?;
+        let ready = store
+            .route_stats(pattern)
+            .await?
+            .is_some_and(|stats| stats.ready);
+        require_ready_for_rust(mode, force, ready)?;
+    }
+
+    let updated = update_mode_in_toml(&input, pattern, mode)?;
+    write_config_atomically(&path, updated.as_bytes())?;
+    println!(
+        "Changed route `{pattern}` from {} to {}.",
+        mode_name(current_mode),
+        mode_name(mode)
+    );
+    Ok(())
+}
+
+fn config_path() -> PathBuf {
+    env::var_os("FUTAGO_CONFIG").map_or_else(|| PathBuf::from(DEFAULT_CONFIG_FILE), PathBuf::from)
+}
+
+fn load_config(path: &Path) -> anyhow::Result<ProxyConfig> {
+    ProxyConfig::from_path(path).with_context(|| format!("could not load {}", path.display()))
+}
+
+async fn open_store(root: &Path) -> anyhow::Result<ComparisonStore> {
+    fs::create_dir_all(root.join(".futago")).context("could not create .futago data directory")?;
+    ComparisonStore::open(&format!("sqlite://{COMPARISON_DATABASE}"))
+        .await
+        .context("could not open proxy comparison database")
+}
+
+fn empty_stats(route: &str) -> RouteStats {
+    RouteStats {
+        route: route.to_owned(),
+        total: 0,
+        matched: 0,
+        mismatched: 0,
+        consecutive_matches: 0,
+        dropped: 0,
+        ready: false,
+    }
+}
+
+fn require_ready_for_rust(mode: RouteMode, force: bool, ready: bool) -> anyhow::Result<()> {
+    ensure!(
+        mode != RouteMode::Rust || force || ready,
+        "route is not ready; collect enough consecutive matching comparisons or use --force"
+    );
+    Ok(())
+}
+
+fn update_mode_in_toml(input: &str, pattern: &str, mode: RouteMode) -> anyhow::Result<String> {
+    let mut document = input
+        .parse::<DocumentMut>()
+        .context("could not parse Futago TOML for editing")?;
+    let routes = document
+        .get_mut("routes")
+        .and_then(Item::as_array_of_tables_mut)
+        .context("configuration has no [[routes]] entries")?;
+    let route = routes
+        .iter_mut()
+        .find(|route| route.get("pattern").and_then(Item::as_str) == Some(pattern))
+        .with_context(|| format!("route `{pattern}` is not declared"))?;
+    let mode_decoration = route
+        .get("mode")
+        .and_then(Item::as_value)
+        .map(|current| current.decor().clone());
+    let mut updated_mode = value(mode_name(mode));
+    if let (Some(decoration), Some(updated_value)) = (mode_decoration, updated_mode.as_value_mut())
+    {
+        *updated_value.decor_mut() = decoration;
+    }
+    route["mode"] = updated_mode;
+
+    let updated = document.to_string();
+    ProxyConfig::from_toml(&updated).context("updated configuration failed validation")?;
+    Ok(updated)
+}
+
+fn write_config_atomically(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .context("config path has no file name")?
+        .to_string_lossy();
+    let temporary_path = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
+    let result = (|| -> anyhow::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary_path)
+            .with_context(|| format!("could not create {}", temporary_path.display()))?;
+        if let Ok(metadata) = fs::metadata(path) {
+            file.set_permissions(metadata.permissions())
+                .with_context(|| {
+                    format!("could not preserve permissions for {}", path.display())
+                })?;
+        }
+        file.write_all(contents)
+            .with_context(|| format!("could not write {}", temporary_path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("could not sync {}", temporary_path.display()))?;
+        fs::rename(&temporary_path, path)
+            .with_context(|| format!("could not replace {}", path.display()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary_path);
+    }
+    result
+}
+
+fn mode_name(mode: RouteMode) -> &'static str {
+    match mode {
+        RouteMode::Legacy => "legacy",
+        RouteMode::Shadow => "shadow",
+        RouteMode::Rust => "rust",
+    }
+}
+
+struct ReportRow {
+    route: String,
+    mode: RouteMode,
+    stats: RouteStats,
+    latency: Option<LatencyPercentiles>,
+}
+
+fn format_report(rows: &[ReportRow]) -> String {
+    let mut output = format!(
+        "{:<36} {:<7} {:>8} {:>8} {:>8} {:>18} {:>18} {:>5} {:>7}\n",
+        "ROUTE",
+        "MODE",
+        "REQUESTS",
+        "PARITY",
+        "STREAK",
+        "LEGACY p50/p95",
+        "RUST p50/p95",
+        "READY",
+        "DROPPED"
+    );
+    for row in rows {
+        let parity = if row.stats.total == 0 {
+            "-".to_owned()
+        } else {
+            format!(
+                "{:.1}%",
+                row.stats.matched as f64 * 100.0 / row.stats.total as f64
+            )
+        };
+        let (legacy_latency, next_latency) = row.latency.map_or_else(
+            || ("-".to_owned(), "-".to_owned()),
+            |latency| {
+                (
+                    format!(
+                        "{:.1}/{:.1} ms",
+                        latency.legacy_p50_ms, latency.legacy_p95_ms
+                    ),
+                    format!("{:.1}/{:.1} ms", latency.next_p50_ms, latency.next_p95_ms),
+                )
+            },
+        );
+        output.push_str(&format!(
+            "{:<36} {:<7} {:>8} {:>8} {:>8} {:>18} {:>18} {:>5} {:>7}\n",
+            row.route,
+            mode_name(row.mode),
+            row.stats.total,
+            parity,
+            row.stats.consecutive_matches,
+            legacy_latency,
+            next_latency,
+            if row.stats.ready { "yes" } else { "no" },
+            row.stats.dropped
+        ));
+    }
+    output
+}
+
+fn color_enabled() -> bool {
+    std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none()
+}
+
+fn format_diff(route: &str, comparisons: &[StoredComparison], color: bool) -> String {
+    if comparisons.is_empty() {
+        return format!("No comparisons recorded for `{route}`.\n");
+    }
+
+    let mut output = String::new();
+    for comparison in comparisons {
+        let status = if comparison.outcome.matched {
+            colorize("matched", "\x1b[32m", color)
+        } else {
+            colorize("mismatch", "\x1b[31m", color)
+        };
+        output.push_str(&format!(
+            "#{} {} ({}) legacy={:.2}ms rust={:.2}ms\n",
+            comparison.id,
+            status,
+            body_kind_label(comparison.outcome.body_kind),
+            comparison.legacy_latency_ms,
+            comparison.next_latency_ms
+        ));
+        if comparison.outcome.differences.is_empty() {
+            output.push_str("  no differences\n");
+        }
+        for difference in &comparison.outcome.differences {
+            output.push_str(&format!(
+                "  {}: legacy={} | rust={}\n",
+                colorize(&difference.path, "\x1b[33m", color),
+                colorize(&format_value(&difference.legacy), "\x1b[31m", color),
+                colorize(&format_value(&difference.next), "\x1b[32m", color)
+            ));
+        }
+    }
+    output
+}
+
+fn colorize(value: &str, color_code: &str, color: bool) -> String {
+    if color {
+        format!("{color_code}{value}\x1b[0m")
+    } else {
+        value.to_owned()
+    }
+}
+
+fn body_kind_label(body_kind: BodyKind) -> &'static str {
+    match body_kind {
+        BodyKind::Html => "HTML (degraded)",
+        BodyKind::Inertia => "Inertia",
+        BodyKind::Json => "JSON",
+        BodyKind::Text => "Text",
+        BodyKind::Empty => "Empty",
+    }
+}
+
+fn format_value(value: &Option<serde_json::Value>) -> String {
+    value.as_ref().map_or_else(
+        || "<absent>".to_owned(),
+        |value| serde_json::to_string(value).unwrap_or_else(|_| "<invalid JSON>".to_owned()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use futago_diff::{BodyKind, DiffOutcome, Difference};
+    use serde_json::json;
+
+    use super::{
+        Command, ReportRow, format_diff, format_report, parse_command, parse_mode,
+        require_ready_for_rust, update_mode_in_toml, write_config_atomically,
+    };
+    use futago_proxy::{RouteMode, RouteStats, StoredComparison};
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    fn args(arguments: &[&str]) -> Vec<String> {
+        arguments
+            .iter()
+            .map(|argument| (*argument).to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn parses_diff_limit_and_forced_mode_switch() {
+        assert!(matches!(
+            parse_command(args(&["diff", "GET /contacts", "--last", "3"]))
+                .expect("parse diff"),
+            Command::Diff { route, last: 3 } if route == "GET /contacts"
+        ));
+        assert!(matches!(
+            parse_command(args(&["set-mode", "GET /", "rust", "--force"]))
+                .expect("parse set-mode"),
+            Command::SetMode { pattern, mode: RouteMode::Rust, force: true } if pattern == "GET /"
+        ));
+        assert!(parse_command(args(&["diff", "GET /", "--last", "0"])).is_err());
+        assert!(parse_command(args(&["set-mode", "GET /", "unknown"])).is_err());
+    }
+
+    #[test]
+    fn refuses_rust_mode_until_ready_unless_forced() {
+        assert!(require_ready_for_rust(RouteMode::Rust, false, false).is_err());
+        assert!(require_ready_for_rust(RouteMode::Rust, false, true).is_ok());
+        assert!(require_ready_for_rust(RouteMode::Rust, true, false).is_ok());
+        assert!(require_ready_for_rust(RouteMode::Shadow, false, false).is_ok());
+    }
+
+    #[test]
+    fn edits_route_mode_without_removing_comments() {
+        let input = "# proxy endpoints\n[upstreams]\nlegacy = \"http://127.0.0.1:8000\"\nnext = \"http://127.0.0.1:8080\"\n\n# dashboard route\n[[routes]]\npattern = \"GET /\"\nmode = \"shadow\" # keep this note\n";
+
+        let updated =
+            update_mode_in_toml(input, "GET /", RouteMode::Rust).expect("valid mode edit");
+
+        assert!(updated.contains("# proxy endpoints"));
+        assert!(updated.contains("# dashboard route"));
+        assert!(updated.contains("# keep this note"));
+        assert!(updated.contains("mode = \"rust\""));
+        assert!(update_mode_in_toml(input, "GET /missing", RouteMode::Rust).is_err());
+    }
+
+    #[test]
+    fn formats_route_statistics_and_latency_percentiles() {
+        let report = format_report(&[ReportRow {
+            route: "GET /".to_owned(),
+            mode: RouteMode::Shadow,
+            stats: RouteStats {
+                route: "GET /".to_owned(),
+                total: 4,
+                matched: 3,
+                mismatched: 1,
+                consecutive_matches: 2,
+                dropped: 5,
+                ready: false,
+            },
+            latency: Some(futago_proxy::LatencyPercentiles {
+                legacy_p50_ms: 2.0,
+                legacy_p95_ms: 4.0,
+                next_p50_ms: 3.0,
+                next_p95_ms: 6.0,
+            }),
+        }]);
+
+        assert!(report.contains("shadow"));
+        assert!(report.contains("75.0%"));
+        assert!(report.contains("2.0/4.0 ms"));
+        assert!(report.contains("3.0/6.0 ms"));
+        assert!(report.contains("5"));
+    }
+
+    #[test]
+    fn formats_recent_differences_with_paths_and_values() {
+        let comparison = StoredComparison {
+            id: 7,
+            route: "GET /".to_owned(),
+            recorded_at_ms: 0,
+            outcome: DiffOutcome {
+                matched: false,
+                differences: vec![Difference {
+                    path: "/props/name".to_owned(),
+                    legacy: Some(json!("PHP")),
+                    next: Some(json!("Rust")),
+                }],
+                body_kind: BodyKind::Inertia,
+            },
+            legacy_latency_ms: 1.0,
+            next_latency_ms: 2.0,
+        };
+        let output = format_diff("GET /", std::slice::from_ref(&comparison), false);
+
+        assert!(output.contains("#7 mismatch (Inertia)"));
+        assert!(output.contains("/props/name: legacy=\"PHP\" | rust=\"Rust\""));
+        let color_output = format_diff("GET /", &[comparison], true);
+        assert!(color_output.contains("\x1b[31mmismatch\x1b[0m"));
+        assert!(format_diff("GET /", &[], false).contains("No comparisons recorded"));
+
+        let html_comparison = StoredComparison {
+            id: 8,
+            route: "GET /".to_owned(),
+            recorded_at_ms: 0,
+            outcome: DiffOutcome {
+                matched: false,
+                differences: Vec::new(),
+                body_kind: BodyKind::Html,
+            },
+            legacy_latency_ms: 1.0,
+            next_latency_ms: 2.0,
+        };
+        assert!(format_diff("GET /", &[html_comparison], false).contains("HTML (degraded)"));
+    }
+
+    #[test]
+    fn rejects_invalid_route_mode_values() {
+        assert!(parse_mode("rust").is_ok());
+        assert!(parse_mode("RUST").is_err());
+    }
+
+    #[test]
+    fn atomically_replaces_a_config_without_leaving_a_temporary_file() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock after Unix epoch")
+            .as_nanos();
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("futago-cli-test-{}-{unique}", std::process::id()));
+        fs::create_dir(&directory).expect("create test directory");
+        let path = directory.join("futago.toml");
+        fs::write(&path, "old config").expect("write initial config");
+
+        write_config_atomically(&path, b"new config").expect("replace config");
+
+        assert_eq!(
+            fs::read_to_string(&path).expect("read replaced config"),
+            "new config"
+        );
+        assert_eq!(
+            fs::read_dir(&directory)
+                .expect("read test directory")
+                .count(),
+            1
+        );
+        fs::remove_file(&path).expect("remove test config");
+        fs::remove_dir(&directory).expect("remove test directory");
+    }
+}

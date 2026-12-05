@@ -8,7 +8,7 @@ mod store;
 pub use config::{ConfigError, ProxyConfig, RouteConfig, RouteMode, ShadowConfig, Upstreams};
 pub use proxy::{ProxyError, ProxyService};
 pub use routing::{RoutePattern, RoutePatternError};
-pub use store::{ComparisonStore, RouteStats, StoreError, StoredComparison};
+pub use store::{ComparisonStore, LatencyPercentiles, RouteStats, StoreError, StoredComparison};
 
 #[cfg(test)]
 mod tests {

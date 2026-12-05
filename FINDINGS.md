@@ -1,6 +1,6 @@
 # Findings du spike Futago
 
-Les Phases 0 à 5 ont validé l'environnement, implémenté le diff et le plan de migration, installé Ping CRM avec son graphe phpgraph, construit le proxy shadow et porté `GET /` côté Laravel Rust. La première comparaison directe réelle des deux applications est réussie; la cohabitation des sessions et les mesures de trafic restent à investiguer.
+Les Phases 0 à 6 ont validé l'environnement, implémenté le diff et le plan de migration, installé Ping CRM avec son graphe phpgraph, construit le proxy shadow, porté `GET /` côté Laravel Rust et ajouté les commandes de diagnostic ainsi qu'un scénario de trafic multi-utilisateur. Les réponses Inertia JSON du dashboard correspondent; les enveloppes HTML complètes présentent un écart encore à corriger. La cohabitation des sessions reste à investiguer.
 
 ## Résumé des outils
 
@@ -85,9 +85,18 @@ Les Phases 0 à 5 ont validé l'environnement, implémenté le diff et le plan d
 - Kekkai : hooks et MCP actifs; le scope a été élargi avec raison pour le patch réappliqué par `scripts/setup-legacy.sh`, le diff Inertia et cette documentation. La revue signale toujours le fichier `.junie` comme hors scope, conformément à votre choix de le garder non suivi et exclu; les autres fichiers de route autorisés passent.
 - `GET /login` reste en mode shadow dans `futago.toml` mais n'est pas porté; toute comparaison de cette route produira un écart jusqu'à son portage. Aucun trafic de charge ni mesure de latence/mémoire réelle n'a été réalisé.
 
+## Phase 6 — CLI et scénario de trafic
+
+- `futago report` rassemble modes, totaux, taux de parité, streak, p50/p95 legacy/Rust, `ready` et `dropped`; les percentiles utilisent le rang le plus proche sur les comparaisons persistées. `futago diff <route> --last N` affiche les différences récentes, marque `HTML (degraded)` et colore les valeurs seulement sur un terminal. `futago set-mode` préserve les commentaires avec `toml_edit` et remplace le fichier atomiquement; la commande réelle a refusé `GET /` en mode `rust` lorsque la série n'était pas prête, sans modifier `futago.toml`. Le chemin `--force` a été exercé puis restauré sur une config temporaire isolée.
+- `scripts/traffic.sh` a exécuté 18 GET et un HEAD via le proxy pour les utilisateurs `1` et `2`, sur le dashboard, les listes avec recherche/filtre/pagination et les pages d'édition de contacts, organisations et utilisateurs. Toutes les réponses ont été `200`; aucune méthode d'écriture n'a été envoyée. La version d'assets a été lue par un GET local PHP distinct, puis le dashboard a été demandé au proxy avec `X-Inertia` et `X-Inertia-Version`.
+- Les deux requêtes Inertia JSON du dashboard ont correspondu (`2/2`, streak `2`). Deux requêtes HTML complètes préliminaires persistent aussi dans `.futago/comparisons.sqlite` et sont des écarts : Laravel PHP expose le JSON Inertia dans un attribut `data-page` échappé, tandis que Laravel Rust l'enveloppe dans un élément `<script data-page="app">`; le comparateur tombe sur le diff HTML brut. L'en-tête allowlisté `content-type` diffère également par la casse de `charset=UTF-8`/`charset=utf-8`.
+- Le rapport local après ces quatre requêtes affiche `GET /`: `4` comparaisons, `2/4` correspondantes (`50.0%`), streak `2`, `ready=no`, `dropped=0`, legacy p50/p95 `20.5/27.9 ms`, Rust p50/p95 `6.6/8.1 ms`; `GET /login` n'a aucune comparaison. Ces latences viennent d'un échantillon de quatre requêtes et ne constituent pas une mesure de charge. Le seuil configuré à `200` n'est pas atteint.
+- Le script n'envoie que GET/HEAD. Les chemins contacts/organisations/utilisateurs sont encore en mode legacy par défaut; le test de parité shadow porte seulement sur `GET /`. Le scénario de démo complet et le traitement des écarts HTML restent en Phase 7.
+- Le scope Kekkai a été élargi avec votre accord aux commandes CLI, au stockage et ses tests, aux manifests/lockfile concernés, au script de trafic et à la documentation. Le contrôle final signale uniquement `.junie/plans/futago-phase0-environment.md`, gardé hors périmètre conformément à votre choix; aucune autre violation n'a été rapportée.
+
 ## Écarts PHP/Rust rencontrés
 
-Pour `GET /`, aucune différence de props applicatives n'a été observée après normalisation de l'enveloppe Inertia; les métadonnées `head`/enveloppe sont spécifiques au framework. Les dates, valeurs nulles, pagination, casse, ordre et sérialisation restent à comparer sur d'autres routes en shadow.
+Pour `GET /`, les props applicatives correspondent lors des requêtes Inertia JSON après projection sur `component`, `props` et `url`. En revanche, la comparaison d'une requête HTML complète détecte un écart du shell HTML (`data-page` PHP contre script Rust) ainsi qu'une casse différente dans le paramètre charset de `content-type`; le diff HTML actuel ne normalise pas ces différences. Les dates, valeurs nulles, pagination, ordre et sérialisation restent à comparer sur d'autres routes en shadow.
 
 ## Ordre de migration et difficulté réelle
 
@@ -107,7 +116,7 @@ L'API `Middleware::version` documentée permet de fixer la version Inertia envoy
 
 ## Mesures observées : latences et mémoire
 
-Aucune mesure de charge ni mesure de mémoire n'a été prise. La comparaison directe n'est pas une mesure de latence représentative; les versions et l'état de l'environnement sont consignés dans `README.md`.
+Aucun test de charge ni mesure mémoire n'a été pris. Le rapport a affiché, sur seulement quatre comparaisons locales incluant deux écarts HTML préliminaires, des p50/p95 de `20.5/27.9 ms` côté legacy et `6.6/8.1 ms` côté Rust. Cet échantillon court n'est pas représentatif et n'autorise aucune conclusion de performance.
 
 ## Notes d'environnement
 

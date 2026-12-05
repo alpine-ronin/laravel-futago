@@ -1,40 +1,36 @@
 use std::{env, fs, path::Path, process::Command, time::SystemTime};
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, ensure};
 use futago_graph::{PhpGraph, RouteAnalysis, plan_routes};
+
+mod commands;
 
 const LEGACY_DIRECTORY: &str = "apps/legacy";
 const GRAPH_DIRECTORY: &str = "apps/legacy/phpgraph-out";
 const GRAPH_FILE: &str = "apps/legacy/phpgraph-out/graph.json";
 
-fn main() {
-    if let Err(error) = run() {
+#[tokio::main]
+async fn main() {
+    if let Err(error) = run().await {
         eprintln!("futago: {error:#}");
         std::process::exit(1);
     }
 }
 
-fn run() -> anyhow::Result<()> {
-    let mut args = env::args().skip(1);
-    match args.next().as_deref() {
-        Some("plan") => match args.next().as_deref() {
-            None => run_plan(),
-            Some("--help" | "-h") => {
-                if args.next().is_some() {
-                    bail!("unexpected argument after help\n\nUsage: futago plan [--help]");
-                }
-                print_plan_help();
-                Ok(())
-            }
-            Some(argument) => {
-                bail!("unexpected argument `{argument}`\n\nUsage: futago plan [--help]")
-            }
-        },
-        Some("--help" | "-h") | None => {
-            print_help();
+async fn run() -> anyhow::Result<()> {
+    match commands::parse_command(env::args().skip(1))? {
+        commands::Command::Help(command) => {
+            commands::print_help(command.as_deref());
             Ok(())
         }
-        Some(command) => bail!("unknown command `{command}`\n\nRun `futago --help` for usage."),
+        commands::Command::Plan => run_plan(),
+        commands::Command::Report => commands::run_report().await,
+        commands::Command::Diff { route, last } => commands::run_diff(&route, last).await,
+        commands::Command::SetMode {
+            pattern,
+            mode,
+            force,
+        } => commands::run_set_mode(&pattern, mode, force).await,
     }
 }
 
@@ -171,18 +167,6 @@ fn display_items(items: &[String]) -> String {
     } else {
         items.join(", ")
     }
-}
-
-fn print_help() {
-    println!(
-        "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  --help    Show this help"
-    );
-}
-
-fn print_plan_help() {
-    println!(
-        "Usage: futago plan [--help]\n\nLoads apps/legacy/phpgraph-out/graph.json, refreshing it with phpgraph when missing or older than PHP source files."
-    );
 }
 
 #[cfg(test)]

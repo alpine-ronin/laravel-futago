@@ -65,6 +65,19 @@ pub struct StoredComparison {
     pub next_latency_ms: f64,
 }
 
+/// Nearest-rank latency percentiles for one route, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LatencyPercentiles {
+    /// Median legacy upstream latency.
+    pub legacy_p50_ms: f64,
+    /// 95th percentile legacy upstream latency.
+    pub legacy_p95_ms: f64,
+    /// Median Laravel Rust upstream latency.
+    pub next_p50_ms: f64,
+    /// 95th percentile Laravel Rust upstream latency.
+    pub next_p95_ms: f64,
+}
+
 /// Async access to the proxy's local SQLite comparison store.
 #[derive(Clone)]
 pub struct ComparisonStore {
@@ -238,6 +251,36 @@ impl ComparisonStore {
         rows.into_iter().map(route_stats_from_row).collect()
     }
 
+    /// Calculates nearest-rank p50 and p95 latency from all comparisons for a route.
+    pub async fn latency_percentiles(
+        &self,
+        route: &str,
+    ) -> Result<Option<LatencyPercentiles>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT legacy_latency_ms, next_latency_ms FROM comparisons WHERE route = ?1",
+        )
+        .bind(route)
+        .fetch_all(&self.pool)
+        .await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+
+        let mut legacy = Vec::with_capacity(rows.len());
+        let mut next = Vec::with_capacity(rows.len());
+        for row in rows {
+            legacy.push(row.try_get("legacy_latency_ms")?);
+            next.push(row.try_get("next_latency_ms")?);
+        }
+
+        Ok(Some(LatencyPercentiles {
+            legacy_p50_ms: nearest_rank_percentile(&mut legacy, 0.50),
+            legacy_p95_ms: nearest_rank_percentile(&mut legacy, 0.95),
+            next_p50_ms: nearest_rank_percentile(&mut next, 0.50),
+            next_p95_ms: nearest_rank_percentile(&mut next, 0.95),
+        }))
+    }
+
     /// Reads the newest diff results for a route.
     pub async fn recent_comparisons(
         &self,
@@ -276,6 +319,12 @@ impl ComparisonStore {
     }
 }
 
+fn nearest_rank_percentile(values: &mut [f64], percentile: f64) -> f64 {
+    values.sort_by(f64::total_cmp);
+    let rank = (values.len() as f64 * percentile).ceil() as usize;
+    values[rank.saturating_sub(1)]
+}
+
 fn as_u64(value: i64) -> u64 {
     u64::try_from(value).unwrap_or_default()
 }
@@ -301,5 +350,56 @@ pub(crate) fn upstream_failure(error: impl Into<Value>) -> DiffOutcome {
             next: Some(error.into()),
         }],
         body_kind: BodyKind::Empty,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futago_diff::{BodyKind, DiffOutcome};
+
+    use super::ComparisonStore;
+
+    #[tokio::test]
+    async fn latency_percentiles_use_nearest_rank_for_each_upstream() {
+        let store = ComparisonStore::open("sqlite::memory:")
+            .await
+            .expect("open in-memory store");
+        let outcome = DiffOutcome {
+            matched: true,
+            differences: Vec::new(),
+            body_kind: BodyKind::Empty,
+        };
+        for (legacy, next) in [(4.0, 40.0), (1.0, 10.0), (3.0, 30.0), (2.0, 20.0)] {
+            store
+                .record_comparison("GET /", &outcome, legacy, next, 10)
+                .await
+                .expect("record comparison");
+        }
+
+        let percentiles = store
+            .latency_percentiles("GET /")
+            .await
+            .expect("query percentiles")
+            .expect("route has comparisons");
+
+        assert_eq!(percentiles.legacy_p50_ms, 2.0);
+        assert_eq!(percentiles.legacy_p95_ms, 4.0);
+        assert_eq!(percentiles.next_p50_ms, 20.0);
+        assert_eq!(percentiles.next_p95_ms, 40.0);
+    }
+
+    #[tokio::test]
+    async fn latency_percentiles_are_absent_without_comparisons() {
+        let store = ComparisonStore::open("sqlite::memory:")
+            .await
+            .expect("open in-memory store");
+
+        assert!(
+            store
+                .latency_percentiles("GET /")
+                .await
+                .expect("query percentiles")
+                .is_none()
+        );
     }
 }

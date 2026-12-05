@@ -1,6 +1,6 @@
 # Futago
 
-Futago est un spike pour vérifier progressivement la parité entre une application Laravel PHP et son portage Laravel Rust : le proxy sert PHP en mode `shadow` et compare en arrière-plan les réponses Rust. Les Phases 0 à 5 ont préparé l'environnement, implémenté `futago-diff`, installé Ping CRM, ajouté `futago-graph` avec `futago plan`, construit le proxy shadow et porté la première route Laravel Rust.
+Futago est un spike pour vérifier progressivement la parité entre une application Laravel PHP et son portage Laravel Rust : le proxy sert PHP en mode `shadow` et compare en arrière-plan les réponses Rust. Les Phases 0 à 6 ont préparé l'environnement, implémenté `futago-diff`, installé Ping CRM, ajouté `futago-graph` avec `futago plan`, construit le proxy shadow, porté la première route Laravel Rust et ajouté les commandes de diagnostic ainsi qu'un scénario de trafic sûr.
 
 ## État du spike
 
@@ -12,7 +12,8 @@ Futago est un spike pour vérifier progressivement la parité entre une applicat
 | 3 — Graphe et `futago plan` | Terminée : graphe phpgraph lu et routes ordonnées avec score explicable |
 | 4 — Proxy shadow | Terminée : routage legacy/Rust, comparaison shadow bornée, SQLite, health et métriques |
 | 5 — Laravel Rust, première route | Terminée : `GET /` répond avec les mêmes props Inertia que Ping CRM via le header de test local |
-| 6–7 — CLI, trafic et démo | À faire |
+| 6 — CLI et trafic | Terminée : `report`, `diff`, `set-mode` et scénario multi-utilisateur GET/HEAD |
+| 7 — Démo | À faire : corriger les écarts observés, obtenir `ready` et documenter le scénario complet |
 
 ## Prérequis observés
 
@@ -116,7 +117,28 @@ Les routes non déclarées et toutes les méthodes autres que `GET`/`HEAD` sont 
 
 Les endpoints locaux `GET /_futago/health` (état de SQLite) et `GET /_futago/metrics` (Prometheus) ne sont pas transmis aux upstreams. Les résultats détaillés sont enregistrés dans `comparisons`; `route_stats` conserve les compteurs, la série consécutive et l'état `ready`. Les compteurs de copies abandonnées sont visibles immédiatement dans les métriques et écrits périodiquement dans SQLite.
 
-Les routes initiales shadow sont `GET /` et `GET /login`, premières du plan approuvé. `GET /` est désormais portée; `GET /login` ne l'est pas encore et produira un écart si elle est appelée en shadow. Une comparaison directe réelle de `GET /` est consignée dans [`FINDINGS.md`](FINDINGS.md); le proxy n'a pas encore été exercé avec les deux applications réelles.
+Les routes initiales shadow sont `GET /` et `GET /login`, premières du plan approuvé. `GET /` est portée; `GET /login` ne l'est pas encore et produira un écart si elle est appelée en shadow. En Phase 6, le proxy a été exercé avec PHP et Rust : les requêtes dashboard Inertia JSON des deux utilisateurs de test ont correspondu; les requêtes HTML complètes révèlent un écart de format décrit dans [`FINDINGS.md`](FINDINGS.md). Les autres chemins du scénario restent servis uniquement par PHP.
+
+## Diagnostics CLI et trafic (Phase 6)
+
+Les commandes s'exécutent depuis la racine du dépôt. `report` lit la configuration active (`FUTAGO_CONFIG`, sinon `futago.toml`) et les comparaisons persistées dans `.futago/comparisons.sqlite` :
+
+```sh
+cargo run -p futago-cli -- report
+cargo run -p futago-cli -- diff 'GET /' --last 5
+cargo run -p futago-cli -- set-mode 'GET /' shadow
+```
+
+`report` affiche le mode, le nombre de comparaisons, le taux de parité, la série consécutive, les p50/p95 de latence legacy/Rust, l'état `ready` et les copies abandonnées. Les percentiles sont calculés par rang le plus proche à partir de toutes les comparaisons enregistrées. `diff` montre les derniers écarts (cinq par défaut), marque explicitement le fallback HTML comme dégradé et colore le statut/les valeurs dans un terminal; la couleur est désactivée si la sortie est redirigée ou si `NO_COLOR` est défini. `set-mode` modifie atomiquement le mode de la route déclarée en préservant les commentaires TOML. Le passage à `rust` est refusé jusqu'à l'état `ready` (200 correspondances consécutives dans la configuration initiale), sauf avec `--force`.
+
+Après avoir démarré Postgres, Ping CRM, Laravel Rust et le proxy comme décrit ci-dessus, générer un scénario court avec deux utilisateurs semés :
+
+```sh
+scripts/traffic.sh
+# Ou : scripts/traffic.sh http://127.0.0.1:8081 1 2
+```
+
+Le script vérifie la santé du proxy, lit directement la version Inertia courante depuis la page PHP pour construire une navigation Inertia valide vers `GET /`, puis envoie par le proxy des GET sur les listes filtrées/paginées et pages d'édition de contacts, organisations et utilisateurs, ainsi qu'un HEAD sur `/`. Il ne fait aucune écriture. `FUTAGO_PROXY_URL` et `FUTAGO_LEGACY_URL` permettent de remplacer les adresses par défaut; des IDs utilisateur peuvent aussi être fournis en arguments.
 
 ## Laravel Rust : première route
 
@@ -152,8 +174,8 @@ cargo test --workspace
 ## Limites actuelles
 
 - `apps/legacy` contient le checkout Ping CRM ignoré par le dépôt; le shim local-only est versionné comme patch et réappliqué par `scripts/setup-legacy.sh`.
-- Seule `GET /` est portée côté Rust; `GET /login`, les rapports et les autres commandes CLI restent à faire. La comparaison réelle a été faite directement aux deux applications, pas encore via le proxy shadow.
+- Seule `GET /` est portée côté Rust; `GET /login` reste en shadow sans portage. Le scénario et les rapports CLI existent, mais le workflow de démo Phase 7 et la correction des écarts observés restent à faire.
 - Le proxy ne réplique que `GET` et `HEAD`; les écritures (`POST`, `PUT`, `PATCH`, `DELETE`) restent toujours sur PHP pour éviter les doubles effets de bord.
-- Le scénario de démo en une commande reste à définir après l'implémentation du CLI et du script de trafic en Phases 6–7.
+- Le scénario reproductible complet en moins de cinq minutes, l'obtention de `ready` et le basculement final en `rust` restent à valider en Phase 7.
 
 Les notes et mesures seront ajoutées dans [`FINDINGS.md`](FINDINGS.md) au fil des phases.
