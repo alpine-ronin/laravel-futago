@@ -12,6 +12,8 @@ use futago_proxy::{
 };
 use toml_edit::{DocumentMut, Item, value};
 
+use crate::environment::EnvAction;
+
 const DEFAULT_CONFIG_FILE: &str = "futago.toml";
 const COMPARISON_DATABASE: &str = ".futago/comparisons.sqlite";
 
@@ -29,6 +31,7 @@ pub(crate) enum Command {
         force: bool,
     },
     RoutesSync,
+    Env(EnvAction),
 }
 
 pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
@@ -65,8 +68,32 @@ pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::R
         "diff" => parse_diff_args(&mut args),
         "set-mode" => parse_set_mode_args(&mut args),
         "routes" => parse_routes_args(&mut args),
+        "env" => parse_env_args(&mut args),
         command => bail!("unknown command `{command}`\n\nRun `futago --help` for usage."),
     }
+}
+
+fn parse_env_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
+    const USAGE: &str = "Usage: futago env <up|reset|down|check> [--help]";
+    let Some(action) = args.next() else {
+        bail!("missing action\n\n{USAGE}");
+    };
+    if action == "--help" || action == "-h" {
+        ensure!(args.next().is_none(), "unexpected argument after help");
+        return Ok(Command::Help(Some("env".to_owned())));
+    }
+    let action = match action.as_str() {
+        "up" => EnvAction::Up,
+        "reset" => EnvAction::Reset,
+        "down" => EnvAction::Down,
+        "check" => EnvAction::Check,
+        other => bail!("unknown env action `{other}`\n\n{USAGE}"),
+    };
+    ensure!(
+        args.next().is_none(),
+        "unexpected extra argument\n\n{USAGE}"
+    );
+    Ok(Command::Env(action))
 }
 
 fn parse_routes_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
@@ -178,8 +205,11 @@ pub(crate) fn print_help(command: Option<&str>) {
         Some("routes") => println!(
             "Usage: futago routes sync [--help]\n\nRebuilds the [[routes]] table from `php artisan route:list --json`, keeping the mode of equivalent existing patterns."
         ),
+        Some("env") => println!(
+            "Usage: futago env <up|reset|down|check> [--help]\n\nManages two disposable Postgres copies of the seeded database. `up` creates the template if needed, recreates both copies, starts PHP and Laravel Rust on them, and writes a proxy config under .futago/env. `reset` recreates the copies. `down` stops both applications. `check` verifies the copies are identical and that writes stay isolated."
+        ),
         _ => println!(
-            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  report    Show shadow comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  --help    Show this help"
+            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  report    Show shadow comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  --help    Show this help"
         ),
     }
 }
@@ -545,6 +575,16 @@ mod tests {
             Command::RoutesSync
         ));
         assert!(parse_command(args(&["routes"])).is_err());
+        assert!(matches!(
+            parse_command(args(&["env", "up"])).expect("parse env up"),
+            Command::Env(crate::environment::EnvAction::Up)
+        ));
+        assert!(matches!(
+            parse_command(args(&["env", "check"])).expect("parse env check"),
+            Command::Env(crate::environment::EnvAction::Check)
+        ));
+        assert!(parse_command(args(&["env"])).is_err());
+        assert!(parse_command(args(&["env", "unknown"])).is_err());
     }
 
     #[test]

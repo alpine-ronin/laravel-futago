@@ -4,6 +4,7 @@ use anyhow::{Context, ensure};
 use futago_graph::{PhpGraph, RouteAnalysis, plan_routes};
 
 mod commands;
+mod environment;
 mod routes;
 
 pub(crate) const LEGACY_DIRECTORY: &str = "apps/legacy";
@@ -35,6 +36,10 @@ async fn run() -> anyhow::Result<()> {
         commands::Command::RoutesSync => {
             let root = env::current_dir().context("could not determine the current directory")?;
             routes::run_sync(&commands::config_path(), &root)
+        }
+        commands::Command::Env(action) => {
+            let root = env::current_dir().context("could not determine the current directory")?;
+            environment::run(action, &root)
         }
     }
 }

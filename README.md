@@ -131,6 +131,25 @@ Les motifs reprennent la liste de méthodes de Laravel (`GET|HEAD /`), les param
 
 Côté Rust, `HandleInertiaRequests::version` calcule le même MD5 que Laravel à partir du manifeste Vite de Ping CRM (`../legacy/public/build/manifest.json` par défaut, ou `FUTAGO_LEGACY_PUBLIC`), avec la même priorité `ASSET_URL` puis `mix-manifest.json`. `FUTAGO_INERTIA_VERSION` n'est plus nécessaire : après `npm run build` dans `apps/legacy`, la version suit sans redémarrage ni variable d'environnement.
 
+## Environnements jetables : `futago env`
+
+`futago env up` démarre PHP et Laravel Rust sur deux copies jetables de la base seedée. La commande crée une fois une base template `pingcrm_template` à partir de `pingcrm`, recrée `pingcrm_legacy` et `pingcrm_next` par copie de template, puis lance les deux applications : PHP sur <http://127.0.0.1:8001> et Laravel Rust sur <http://127.0.0.1:8002>. Elle écrit aussi une configuration proxy `.futago/env/futago.toml` pointant vers ces ports :
+
+```sh
+cargo run -p futago-cli -- env up
+FUTAGO_CONFIG=.futago/env/futago.toml cargo run -p futago-proxy
+```
+
+`GET /` côté Rust reste protégé par l'identité signée ; `env check` vérifie donc les bases sans passer par une session. Les autres commandes :
+
+```sh
+cargo run -p futago-cli -- env check   # copies identiques + isolation des écritures
+cargo run -p futago-cli -- env reset   # recrée les copies et redémarre les apps
+cargo run -p futago-cli -- env down    # arrête le conteneur PHP et le processus Rust
+```
+
+La création des deux copies prend moins d'une seconde ; le premier démarrage de Laravel Rust peut prendre environ 30 s s'il faut le compiler. PHP tourne dans un second conteneur `futago-legacy` avec `APP_ENV=futago-legacy` et lit `apps/legacy/.env.futago-legacy` (généré), sans modifier `.env`. Les ports se changent avec `FUTAGO_ENV_LEGACY_PORT` et `FUTAGO_ENV_NEXT_PORT` ; `FUTAGO_ENV_REFRESH_TEMPLATE=1` reconstruit le template après un nouveau seed. Les fichiers d'état et de log sont sous `.futago/env/`.
+
 ## Diagnostics CLI et trafic (Phase 6)
 
 Les commandes s'exécutent depuis la racine du dépôt. `report` lit la configuration active (`FUTAGO_CONFIG`, sinon `futago.toml`) et les comparaisons persistées dans `.futago/comparisons.sqlite` :
@@ -228,6 +247,7 @@ cargo test --workspace
 - Seule `GET /` est portée côté Rust; `GET /login` reste en shadow sans portage et n'est pas couverte par la parité validée. Les listes et pages d'édition restent en mode legacy.
 - Le proxy ne réplique que `GET` et `HEAD`; les écritures (`POST`, `PUT`, `PATCH`, `DELETE`) restent toujours sur PHP pour éviter les doubles effets de bord.
 - L'identité vient de la session PHP via le proxy; Rust ne lit pas lui-même le cookie Laravel et ne gère que les ids utilisateur entiers du driver `file` (sérialisation PHP). Le kit bento cible toujours Laravel Rust `0.1.4`, alors que l'app validée utilise `0.2.0`.
+- `futago env` compare les copies par comptes de lignes, pas par une empreinte complète; les applications sont détachées et non supervisées, et le template n'est pas rafraîchi quand le seed change (`FUTAGO_ENV_REFRESH_TEMPLATE=1` pour le reconstruire).
 - Seule une mesure de charge locale existe (`oha`, 30 s à 50 req/s sur `GET /`, voir `FINDINGS.md`); aucune mesure mémoire ou de performance représentative n'a été effectuée.
 
 Les mesures exploratoires, leurs limites et les écarts observés sont consignés dans [`FINDINGS.md`](FINDINGS.md). La démo complète est reproductible en moins de cinq minutes lorsque les services et dépendances sont déjà préparés; le premier setup n'est pas inclus dans ce temps.

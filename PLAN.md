@@ -96,7 +96,31 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
   database), and can reset them between replays.
 - Done when: one command creates two identical DB copies from the template in under 10 s, both apps start on them,
   and a write on one copy is not visible on the other or on the template.
-- Handoff:
+- Handoff (2026-12-05, done):
+  - Done: `futago env up|reset|down|check` (`crates/futago-cli/src/environment.rs`). `up` builds a
+    `pingcrm_template` Postgres template once from the seeded `pingcrm` (`pg_dump --no-owner --no-privileges | psql`),
+    drops and recreates `pingcrm_legacy`/`pingcrm_next` with `CREATE DATABASE ... TEMPLATE`, starts PHP in a second
+    container from the `futago-legacy` image with `APP_ENV=futago-legacy` (loads the generated
+    `apps/legacy/.env.futago-legacy`, so `.env` is not edited), starts Laravel Rust from `apps/next` with
+    `DATABASE_URL` on `pingcrm_next`, and writes `.futago/env/futago.toml` for the proxy. `reset` recreates the
+    copies and restarts both apps; `down` stops them; `check` compares seeded row counts and proves a probe write
+    stays in one copy.
+  - Measured: two copies from the template in 0.57–0.76 s over 6 runs, template creation ~0.4 s; PHP ready ~0.4 s,
+    Rust ready ~0.4 s once built (first cold `cargo run` ~30 s). `env check`: users 6/6, contacts 100/100,
+    organizations 100/100, accounts 1/1; probe table present only in `pingcrm_legacy`. PHP `/login` 200, Rust
+    `GET /` 200 with a signed header and 401 forged; PHP config DB `pingcrm_legacy`, Rust
+    `DATABASE_URL=.../pingcrm_next`. Details in `FINDINGS.md`.
+  - Decisions: template built from a consistent `pg_dump` so the normal `pingcrm` connections are untouched;
+    `FUTAGO_ENV_REFRESH_TEMPLATE=1` rebuilds it. Ports 8001/8002 (8000 is the normal PHP, 8080/8082 belong to other
+    projects) overridable with `FUTAGO_ENV_LEGACY_PORT`/`FUTAGO_ENV_NEXT_PORT`; image and network with
+    `FUTAGO_ENV_LEGACY_IMAGE`/`FUTAGO_ENV_NETWORK`. `reset` restarts both apps because `DROP DATABASE ... FORCE`
+    leaves the Rust pool with terminated connections (one transient 500 was observed before the restart).
+  - Open: `check` compares row counts, not a full data hash; DB names are fixed; the template is not refreshed when
+    the seed changes; apps are detached, not supervised (state in `.futago/env/state.json`, log in
+    `.futago/env/next.log`); startup after a cold Rust build is ~30 s.
+  - Next: Step 5 (first write route, `POST /contacts`), starting from `ContactsController@store` and
+    `StoreContactRequest` in phpgraph, the `contacts` table, and the Rust router; replay on fresh copies via
+    `futago env reset` and compare response + row diff.
 
 ## Step 5: First write route, `POST /contacts`
 - Goal: prove write parity. Port `POST /contacts` (validation errors, redirect, flash, insert); replay the same
