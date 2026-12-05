@@ -39,12 +39,30 @@ pub(crate) fn inertia_page_from_html(body: &[u8]) -> Option<Value> {
         let end = tag_end(&html, start)?;
         let tag = &html[start..=end];
         if let Some(value) = attribute(tag, "data-page") {
-            return serde_json::from_str(&unescape_html_entities(&value)).ok();
+            if is_script_tag(tag)
+                && let Some(page) = script_json_after_tag(&html, end + 1)
+            {
+                return Some(page);
+            }
+            if let Ok(page) = serde_json::from_str(&unescape_html_entities(&value)) {
+                return Some(page);
+            }
         }
         cursor = end + 1;
     }
 
     None
+}
+
+fn is_script_tag(tag: &str) -> bool {
+    tag.get(..7)
+        .is_some_and(|name| name.eq_ignore_ascii_case("<script"))
+}
+
+fn script_json_after_tag(html: &str, body_start: usize) -> Option<Value> {
+    let body = &html[body_start..];
+    let closing_tag = body.to_ascii_lowercase().find("</script>")?;
+    serde_json::from_str(body[..closing_tag].trim()).ok()
 }
 
 fn tag_end(html: &str, start: usize) -> Option<usize> {
@@ -221,6 +239,21 @@ mod tests {
         assert_eq!(
             page,
             Some(json!({"component": "Contacts/Index", "props": {}}))
+        );
+    }
+
+    #[test]
+    fn script_data_page_body_is_parsed() {
+        let page = inertia_page_from_html(
+            br#"<script data-page="app" type="application/json">{"component":"Dashboard/Index","props":{"head":[]},"url":"/"}</script>"#,
+        );
+        assert_eq!(
+            page,
+            Some(json!({
+                "component": "Dashboard/Index",
+                "props": {"head": []},
+                "url": "/"
+            }))
         );
     }
 }

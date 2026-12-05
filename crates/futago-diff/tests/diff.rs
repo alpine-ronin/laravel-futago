@@ -76,6 +76,35 @@ fn only_allowlisted_headers_are_compared_case_insensitively() {
 }
 
 #[test]
+fn content_type_normalizes_media_type_and_charset_case_but_not_boundary_case() {
+    let legacy = response(
+        200,
+        &[("content-type", "Text/HTML; Charset=UTF-8")],
+        b"same body".to_vec(),
+    );
+    let next = response(
+        200,
+        &[("content-type", "text/html; charset=utf-8")],
+        b"same body".to_vec(),
+    );
+    assert!(Differ::default().compare(&legacy, &next).matched);
+
+    let legacy = response(
+        200,
+        &[("content-type", "multipart/form-data; boundary=FutagoA")],
+        b"same body".to_vec(),
+    );
+    let next = response(
+        200,
+        &[("content-type", "Multipart/Form-Data; boundary=futagoA")],
+        b"same body".to_vec(),
+    );
+    let outcome = Differ::default().compare(&legacy, &next);
+    assert!(!outcome.matched);
+    assert_eq!(outcome.differences[0].path, "header:content-type");
+}
+
+#[test]
 fn inertia_page_ignores_version_but_compares_component_props_and_url() {
     let legacy = inertia_response(
         r#"{"component":"Contacts/Index","props":{"count":3,"head":[]},"url":"/contacts","version":"old","clearHistory":false,"encryptHistory":false}"#,
@@ -142,6 +171,25 @@ fn html_data_page_is_compared_as_an_inertia_page() {
 
     let outcome = Differ::default().compare(&legacy, &next);
     assert!(outcome.matched);
+    assert_eq!(outcome.body_kind, BodyKind::Inertia);
+    assert!(!outcome.degraded());
+}
+
+#[test]
+fn php_data_page_and_rust_script_page_match_despite_html_shell_and_charset_casing() {
+    let legacy = response(
+        200,
+        &[("content-type", "text/html; charset=UTF-8")],
+        br#"<div id="app" data-page="{&quot;component&quot;:&quot;Dashboard/Index&quot;,&quot;props&quot;:{&quot;auth&quot;:{&quot;user&quot;:{&quot;id&quot;:1}},&quot;head&quot;:[]},&quot;url&quot;:&quot;/&quot;,&quot;version&quot;:&quot;php&quot;}"></div>"#.to_vec(),
+    );
+    let next = response(
+        200,
+        &[("content-type", "text/html; charset=utf-8")],
+        br#"<script data-page="app" type="application/json">{"component":"Dashboard/Index","props":{"head":["<title>Dashboard</title>"],"auth":{"user":{"id":1}}},"url":"/","version":"rust","sharedProps":["auth"]}</script><div id="app"></div>"#.to_vec(),
+    );
+
+    let outcome = Differ::default().compare(&legacy, &next);
+    assert!(outcome.matched, "differences: {:?}", outcome.differences);
     assert_eq!(outcome.body_kind, BodyKind::Inertia);
     assert!(!outcome.degraded());
 }

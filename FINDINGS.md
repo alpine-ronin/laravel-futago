@@ -1,6 +1,6 @@
 # Findings du spike Futago
 
-Les Phases 0 à 6 ont validé l'environnement, implémenté le diff et le plan de migration, installé Ping CRM avec son graphe phpgraph, construit le proxy shadow, porté `GET /` côté Laravel Rust et ajouté les commandes de diagnostic ainsi qu'un scénario de trafic multi-utilisateur. Les réponses Inertia JSON du dashboard correspondent; les enveloppes HTML complètes présentent un écart encore à corriger. La cohabitation des sessions reste à investiguer.
+Les Phases 0 à 7 ont validé l'environnement, implémenté le diff et le plan de migration, installé Ping CRM avec son graphe phpgraph, construit le proxy shadow, porté `GET /` côté Laravel Rust et ajouté les commandes de diagnostic ainsi qu'un scénario de trafic multi-utilisateur. Après correction de l'extraction HTML Inertia et de la comparaison de `content-type`, les réponses PHP/Rust de `GET /` ont correspondu sur 200 comparaisons. La cohabitation des sessions reste à investiguer.
 
 ## Résumé des outils
 
@@ -94,9 +94,20 @@ Les Phases 0 à 6 ont validé l'environnement, implémenté le diff et le plan d
 - Le script n'envoie que GET/HEAD. Les chemins contacts/organisations/utilisateurs sont encore en mode legacy par défaut; le test de parité shadow porte seulement sur `GET /`. Le scénario de démo complet et le traitement des écarts HTML restent en Phase 7.
 - Le scope Kekkai a été élargi avec votre accord aux commandes CLI, au stockage et ses tests, aux manifests/lockfile concernés, au script de trafic et à la documentation. Le contrôle final signale uniquement `.junie/plans/futago-phase0-environment.md`, gardé hors périmètre conformément à votre choix; aucune autre violation n'a été rapportée.
 
+## Phase 7 — Démo shadow → ready → rust
+
+- Deux écarts réels des réponses HTML ont été corrigés dans `futago-diff`. Le parseur extrait maintenant la page JSON du `<script data-page="app">` de Laravel Rust, en plus de l'attribut `data-page` échappé de PHP; le diff compare les pages comme Inertia (`component`, `props`, `url`) et continue d'ignorer `version`/`props.head` selon le contrat existant.
+- La comparaison de l'en-tête `content-type` met en minuscules le type média, les noms de paramètres et la valeur de `charset`, qui sont insensibles à la casse. Les autres valeurs de paramètres, dont `boundary`, gardent une comparaison sensible à la casse. Les tests de régression couvrent ces cas et la comparaison complète des deux shells HTML; les props applicatives restent strictes.
+- Le test live a utilisé un fichier de configuration et une base SQLite isolés sous `target/phase7-run`, sans modifier `futago.toml` ni les comparaisons préexistantes. Après deux requêtes initiales (une HTML et une Inertia), 99 passages du scénario pour les utilisateurs `1` et `2` ont ajouté 198 comparaisons et pris `59 s`.
+- Rapport final `GET /` en mode `shadow` : `200` comparaisons, `100.0%` de parité, streak `200`, `ready=yes`, `dropped=0`; latences p50/p95 observées `18.0/23.5 ms` côté legacy et `4.1/6.1 ms` côté Rust. C'est un échantillon séquentiel local, pas un benchmark.
+- `futago set-mode 'GET /' rust` a accepté la route prête sans redémarrage du proxy. En HTML et Inertia, le client a reçu `200` et un corps identique à la réponse directe Laravel Rust; le scénario sûr a aussi réussi après la bascule. La configuration versionnée reste en `shadow` pour rejouer le contrôle readiness; la commande de retour à ce mode a été vérifiée.
+- La validation de parité porte uniquement sur `GET /`. `GET /login` n'est pas portée; les autres pages testées sont servies en legacy. Aucune écriture, aucun test de charge et aucune mesure mémoire n'ont été effectués.
+- Kekkai a été élargi avec votre accord uniquement à `crates/futago-diff/src/html.rs` et `crates/futago-diff/src/diff.rs` pour ces correctifs; `.junie` et la configuration Kekkai restent exclus.
+- La revue finale Kekkai ne signale que `.junie/plans/futago-phase0-environment.md`, laissé hors scope comme demandé; aucun check configuré n'a été exécuté.
+
 ## Écarts PHP/Rust rencontrés
 
-Pour `GET /`, les props applicatives correspondent lors des requêtes Inertia JSON après projection sur `component`, `props` et `url`. En revanche, la comparaison d'une requête HTML complète détecte un écart du shell HTML (`data-page` PHP contre script Rust) ainsi qu'une casse différente dans le paramètre charset de `content-type`; le diff HTML actuel ne normalise pas ces différences. Les dates, valeurs nulles, pagination, ordre et sérialisation restent à comparer sur d'autres routes en shadow.
+Pour `GET /`, les props applicatives correspondent lors des requêtes Inertia JSON après projection sur `component`, `props` et `url`. Les deux écarts HTML observés en Phase 6 (attribut PHP `data-page` contre script Rust, casse du charset dans `content-type`) ont été corrigés et validés en Phase 7 sur du trafic réel. Les dates, valeurs nulles, pagination, ordre et sérialisation restent à comparer sur d'autres routes en shadow.
 
 ## Ordre de migration et difficulté réelle
 
@@ -116,7 +127,7 @@ L'API `Middleware::version` documentée permet de fixer la version Inertia envoy
 
 ## Mesures observées : latences et mémoire
 
-Aucun test de charge ni mesure mémoire n'a été pris. Le rapport a affiché, sur seulement quatre comparaisons locales incluant deux écarts HTML préliminaires, des p50/p95 de `20.5/27.9 ms` côté legacy et `6.6/8.1 ms` côté Rust. Cet échantillon court n'est pas représentatif et n'autorise aucune conclusion de performance.
+Aucun test de charge ni mesure mémoire n'a été pris. En Phase 6, les six comparaisons initiales ont affiché legacy p50/p95 `18.6/27.9 ms` et Rust `6.6/53.1 ms`, avec deux écarts HTML. En Phase 7, les 200 comparaisons séquentielles ont affiché legacy `18.0/23.5 ms` et Rust `4.1/6.1 ms`. Les deux séries sont des mesures locales de scénario, pas des benchmarks et n'autorisent aucune conclusion de performance.
 
 ## Notes d'environnement
 

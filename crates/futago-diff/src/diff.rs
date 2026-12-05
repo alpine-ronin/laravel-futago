@@ -186,13 +186,40 @@ fn header_values(response: &CapturedResponse, name: &str) -> Option<Value> {
         .headers
         .iter()
         .filter(|(header, _)| header.eq_ignore_ascii_case(name))
-        .map(|(_, value)| Value::String(value.clone()))
+        .map(|(_, value)| Value::String(normalize_header_value(name, value)))
         .collect::<Vec<_>>();
     match values.len() {
         0 => None,
         1 => values.into_iter().next(),
         _ => Some(Value::Array(values)),
     }
+}
+
+fn normalize_header_value(name: &str, value: &str) -> String {
+    if !name.eq_ignore_ascii_case("content-type") {
+        return value.to_owned();
+    }
+
+    let mut parts = value.split(';');
+    let mut normalized = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
+    for parameter in parts {
+        let parameter = parameter.trim();
+        normalized.push(';');
+        if let Some((name, value)) = parameter.split_once('=') {
+            let name = name.trim();
+            let value = value.trim();
+            normalized.push_str(&name.to_ascii_lowercase());
+            normalized.push('=');
+            if name.eq_ignore_ascii_case("charset") {
+                normalized.push_str(&value.to_ascii_lowercase());
+            } else {
+                normalized.push_str(value);
+            }
+        } else {
+            normalized.push_str(parameter);
+        }
+    }
+    normalized
 }
 
 fn snippet(value: &str, other: &str) -> String {
