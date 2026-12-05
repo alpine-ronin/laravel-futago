@@ -15,6 +15,13 @@ mode = "shadow"
 pattern = "GET /login"
 mode = "shadow"
 
+# Resolves the Laravel session user and signs it into X-Futago-Identity for both apps.
+# Needs FUTAGO_IDENTITY_SECRET; read once at startup.
+[identity]
+legacy_env = "apps/legacy/.env"
+session_dir = "apps/legacy/storage/framework/sessions"
+session_cookie = "laravel_session"
+
 [diff]
 ignore_headers_except = ["content-type", "x-inertia", "x-inertia-location", "location"]
 ignore_json_pointers = ["/version", "/props/**/updated_at", "/props/**/created_at"]

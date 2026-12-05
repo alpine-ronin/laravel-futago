@@ -6,7 +6,7 @@ REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 LEGACY_DIR="$REPO_ROOT/apps/legacy"
 PINGCRM_REPOSITORY=https://github.com/inertiajs/pingcrm.git
 PINGCRM_COMMIT=59c77d0
-PATCH_FILE="$REPO_ROOT/patches/pingcrm-local-auth.patch"
+PATCH_FILE="$REPO_ROOT/patches/pingcrm-futago-identity.patch"
 
 if ! command -v npm >/dev/null 2>&1 && [[ -r "$HOME/.nvm/nvm.sh" ]]; then
     # shellcheck disable=SC1091
@@ -85,6 +85,9 @@ set_env DB_DATABASE pingcrm
 set_env DB_USERNAME pingcrm
 set_env DB_PASSWORD pingcrm
 set_env APP_URL http://localhost:8000
+if ! grep -q '^FUTAGO_IDENTITY_SECRET=.' "$LEGACY_DIR/.env"; then
+    set_env FUTAGO_IDENTITY_SECRET "$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+fi
 
 "${compose[@]}" up -d postgres
 "${compose[@]}" run --rm --no-deps legacy composer install --no-interaction --prefer-dist

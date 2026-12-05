@@ -77,7 +77,7 @@ Les Phases 0 à 7 ont validé l'environnement, implémenté le diff et le plan d
 
 - `apps/next` a été générée avec Laravel CLI. `Cargo.lock` verrouille `laravel-rust` `0.2.0`; le `KIT_VERSION.md` bento consulté cible encore `0.1.4`. La décision de continuer en `0.2.0` a été approuvée. Le serveur bento annonce `bento-mcp 0.2.0 (laravel-rust 0.2.0)`.
 - Route portée : `GET /` → `Dashboard/Index`. Les modèles `PingCrmUser` et `Account` lisent les tables `users` et `accounts` existantes; aucune migration Rust ni écriture de données n'a été exécutée.
-- Authentification : les documents Laravel Rust ne confirment pas la compatibilité avec les sessions PHP. Avec votre accord, les deux apps acceptent `X-Futago-User` uniquement en environnement local; PHP utilise l'authentification request-only et Rust lit l'utilisateur/compte par ID. Ce contournement ne prouve pas le partage de cookies ou de sessions.
+- Authentification : les documents Laravel Rust ne confirment pas la compatibilité avec les sessions PHP. Avec votre accord, les deux apps acceptaient `X-Futago-User` uniquement en environnement local; ce shim est remplacé depuis par l'identité signée décrite dans « Cohabitation des sessions ».
 - Comparaison HTTP directe : `GET /` a répondu `200` côté PHP et Rust avec l'utilisateur semé `1` (`johndoe@example.com`, compte `Acme Corporation`) et la même version Inertia `b00b9c1be26a6c28d7b36b0a5820a8a3`. Après projection Inertia autorisée, `component`, `url`, `errors`, `auth.user` et `flash` sont identiques. Ce n'est pas encore une comparaison enregistrée par le proxy shadow.
 - Écart de format observé : Laravel Rust ajoute `props.head` et des champs d'enveloppe propres au framework; PHP expose `clearHistory`/`encryptHistory`. Le comparateur ignore l'enveloppe hors `component`/`props`/`url` et retire `props.head`; les autres props métier restent strictes. Les tests couvrent les différences de framework et vérifient que des changements de `component`, `url` ou props applicatives restent détectés.
 - Version Inertia : sans aligner le champ `version`, Laravel Rust renvoie `409` lorsque le client envoie la version d'assets PHP. `HandleInertiaRequests::version` utilise l'override documenté `FUTAGO_INERTIA_VERSION`; la valeur devra être mise à jour après une reconstruction des assets.
@@ -119,7 +119,14 @@ Le journal bento pour `GET /` est consigné dans la section Phase 5. Le principa
 
 ## Cohabitation des sessions
 
-La lecture d'une session PHP depuis Laravel Rust n'a pas été établie. Le premier portage contourne explicitement ce problème avec `X-Futago-User` limité à `APP_ENV=local`; le serveur Rust utilise un driver de session local et ne prétend pas partager les cookies chiffrés ou le driver database de Ping CRM.
+Le shim `X-Futago-User` est remplacé (Step 1 du plan) par une identité signée : le proxy déchiffre le cookie `laravel_session` avec l'`APP_KEY`, lit la session du driver `file` et envoie `X-Futago-Identity` signé HMAC-SHA256 aux deux apps, qui vérifient signature et âge. Rust ne lit toujours pas la session PHP lui-même.
+
+- Vérification réelle (2026-12-05) : deux connexions réelles par `POST /login` à travers le proxy (utilisateurs `1` et `2`), puis 5 passages de `scripts/traffic.sh` : 15/15 comparaisons `GET /` correspondantes; une requête Inertia supplémentaire de l'utilisateur `2` a renvoyé `auth.user.id = 2` et a correspondu.
+- Header signé à la main : `200` des deux apps; signature falsifiée ou valeur non signée (`1`) : `401` des deux apps; l'ancien `X-Futago-User: 1` n'authentifie plus (PHP redirige vers `/login`, Rust `401`).
+- Écart restant : un invité sans session sur `GET /` reçoit une redirection `302` vers `/login` de PHP et `401` de Rust; le portage Rust ne reproduit pas encore la redirection du middleware `auth`.
+- Le proxy suivait les redirections (client `reqwest` par défaut) : `POST /login` renvoyait la page suivie en `200` au lieu du `302` et de son `Set-Cookie`. Le client ne suit plus les redirections; un test le couvre.
+- `php artisan serve` ne transmet à ses workers que `$passthroughVariables` et les variables de `.env` : un secret passé par Docker Compose n'atteint pas l'application. Le secret est donc écrit dans `apps/legacy/.env`.
+- Limites : seul le driver `file` avec sérialisation PHP et des ids entiers est lu; la configuration `[identity]` n'est pas rechargée à chaud; le secret partagé est lu des variables d'environnement par le proxy et Rust.
 
 ## API Laravel Rust manquantes ou instables
 

@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::{
-    http::handlers::dashboard::local_user_id,
+    http::identity,
     models::{Account, PingCrmUser},
 };
 
@@ -11,7 +11,7 @@ pub struct HandleInertiaRequests;
 
 impl inertia::Middleware for HandleInertiaRequests {
     async fn share(&self, request: &Request) -> laravel::Result<Props> {
-        let auth_user = if let Ok(user_id) = local_user_id(request) {
+        let auth_user = if let Ok(user_id) = identity::user_id(request) {
             let user = PingCrmUser::find_or_fail(user_id).await?;
             let account = Account::find_or_fail(user.account_id).await?;
 

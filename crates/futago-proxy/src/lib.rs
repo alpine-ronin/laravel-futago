@@ -1,11 +1,16 @@
 //! HTTP proxying and shadow comparison for Futago.
 
 mod config;
+mod identity;
 mod proxy;
 mod routing;
 mod store;
 
 pub use config::{ConfigError, ProxyConfig, RouteConfig, RouteMode, ShadowConfig, Upstreams};
+pub use identity::{
+    IDENTITY_HEADER, IdentityConfig, IdentityError, IdentityResolver, IdentitySigner,
+    LaravelSession,
+};
 pub use proxy::{ProxyError, ProxyService};
 pub use routing::{RoutePattern, RoutePatternError};
 pub use store::{ComparisonStore, LatencyPercentiles, RouteStats, StoreError, StoredComparison};

@@ -135,10 +135,10 @@ Après avoir démarré Postgres, Ping CRM, Laravel Rust et le proxy comme décri
 
 ```sh
 scripts/traffic.sh
-# Ou : scripts/traffic.sh http://127.0.0.1:8081 1 2
+# Ou : scripts/traffic.sh http://127.0.0.1:8081 johndoe@example.com:secret autre@example.com:password
 ```
 
-Le script vérifie la santé du proxy, lit directement la version Inertia courante depuis la page PHP pour construire une navigation Inertia valide vers `GET /`, puis envoie par le proxy des GET sur les listes filtrées/paginées et pages d'édition de contacts, organisations et utilisateurs, ainsi qu'un HEAD sur `/`. Il ne fait aucune écriture. `FUTAGO_PROXY_URL` et `FUTAGO_LEGACY_URL` permettent de remplacer les adresses par défaut; des IDs utilisateur peuvent aussi être fournis en arguments.
+Le script vérifie la santé du proxy, se connecte avec chaque compte par `POST /login` à travers le proxy (un cookie jar par compte), lit la version Inertia courante depuis la page PHP servie par le proxy pour construire une navigation Inertia valide vers `GET /`, puis envoie par le proxy des GET sur les listes filtrées/paginées et pages d'édition de contacts, organisations et utilisateurs, ainsi qu'un HEAD sur `/`. Il ne fait aucune écriture. `FUTAGO_PROXY_URL` remplace l'adresse par défaut. Sans argument, les comptes sont `johndoe@example.com:secret` et l'utilisateur semé `2` (email lu dans Postgres, mot de passe `password` de la factory); d'autres comptes `email:password` peuvent être fournis en arguments.
 
 ## Démo complète : shadow → ready → rust (Phase 7)
 
@@ -146,6 +146,7 @@ Cette démo suppose que Postgres, Ping CRM et ses assets sont déjà préparés,
 
 ```sh
 cd apps/next
+export FUTAGO_IDENTITY_SECRET=$(sed -n 's/^FUTAGO_IDENTITY_SECRET=//p' ../legacy/.env)
 APP_ENV=local \
 DATABASE_URL='postgres://pingcrm:pingcrm@127.0.0.1:5432/pingcrm' \
 SESSION_DRIVER=memory \
@@ -153,23 +154,24 @@ FUTAGO_INERTIA_VERSION=b00b9c1be26a6c28d7b36b0a5820a8a3 \
 cargo run -- serve --host 127.0.0.1 --port 8080
 ```
 
-Dans un second terminal à la racine, démarrer le proxy :
+Dans un second terminal à la racine, démarrer le proxy avec le même secret :
 
 ```sh
+export FUTAGO_IDENTITY_SECRET=$(sed -n 's/^FUTAGO_IDENTITY_SECRET=//p' apps/legacy/.env)
 cargo run -p futago-proxy
 ```
 
-Dans un troisième terminal à la racine, exécuter 100 scénarios sûrs avec les utilisateurs semés `1` et `2` (chaque passage envoie deux GET Inertia vers `/`, soit 200 comparaisons) :
+Dans un troisième terminal à la racine, exécuter des scénarios sûrs avec les utilisateurs semés `1` et `2`, connectés par le vrai formulaire de login (chaque passage envoie un GET HTML et deux GET Inertia vers `/`, soit trois comparaisons) :
 
 ```sh
 set -e
 for round in $(seq 1 100); do
-    scripts/traffic.sh http://127.0.0.1:8081 1 2 >/dev/null
+    scripts/traffic.sh http://127.0.0.1:8081 >/dev/null
 done
 cargo run -p futago-cli -- report
 cargo run -p futago-cli -- diff 'GET /' --last 5
 cargo run -p futago-cli -- set-mode 'GET /' rust
-scripts/traffic.sh http://127.0.0.1:8081 1 2
+scripts/traffic.sh http://127.0.0.1:8081
 ```
 
 Le basculement est refusé tant que `report` n'indique pas `ready=yes`; ne pas utiliser `--force` pour la démo. Le trafic final vérifie que le proxy sert toujours des réponses `200` après la bascule. Pour réinitialiser la démo, exécuter `cargo run -p futago-cli -- set-mode 'GET /' shadow`. Sur l'environnement de validation, les 99 passages supplémentaires nécessaires après deux requêtes initiales ont pris `59 s`; le résultat a été 200/200 correspondances, streak `200`, `dropped=0`, legacy p50/p95 `18.0/23.5 ms` et Rust `4.1/6.1 ms`. Ce scénario local n'est pas un test de charge et ces latences ne sont pas des conclusions de performance.
@@ -181,6 +183,7 @@ Le basculement est refusé tant que `report` n'indique pas `ready=yes`; ne pas u
 Après avoir démarré Postgres et Ping CRM, lancer l'application Rust depuis `apps/next` :
 
 ```sh
+export FUTAGO_IDENTITY_SECRET=$(sed -n 's/^FUTAGO_IDENTITY_SECRET=//p' ../legacy/.env)
 APP_ENV=local \
 DATABASE_URL='postgres://pingcrm:pingcrm@127.0.0.1:5432/pingcrm' \
 SESSION_DRIVER=memory \
@@ -190,7 +193,11 @@ cargo run -- serve --host 127.0.0.1 --port 8080
 
 Le `DATABASE_URL` pointe vers la base partagée existante; aucun schéma ni migration n'est créé côté Rust. Après une reconstruction des assets PHP, mettre `FUTAGO_INERTIA_VERSION` à jour avec la valeur `version` de la page PHP pour éviter le `409` Inertia. Si le port `8080` est déjà occupé, choisir un port libre et mettre à jour l'upstream `next` dans `futago.toml`.
 
-Le header `X-Futago-User: 1` fournit l'identité du compte semé uniquement quand `APP_ENV=local`, côté PHP comme côté Rust. Il s'agit d'un mécanisme de démonstration explicite, pas d'un partage de session : le driver Rust local est `memory`, et la compatibilité des cookies/sessions Laravel PHP n'est pas établie. Ne pas activer ce header en production.
+## Identité partagée signée
+
+Le proxy lit le cookie `laravel_session` de Ping CRM, vérifie son MAC et le déchiffre avec l'`APP_KEY` de `apps/legacy/.env` (AES-256-CBC, préfixe `CookieValuePrefix`), lit la session du driver `file` dans `apps/legacy/storage/framework/sessions` et en extrait l'utilisateur du guard `web`. Il envoie alors aux deux apps `X-Futago-Identity: v1.<user>.<unix>.<HMAC-SHA256>`, signé avec `FUTAGO_IDENTITY_SECRET`; tout header `X-Futago-Identity` envoyé par le client est retiré. La section `[identity]` de `futago.toml` donne les chemins et le nom du cookie; elle est lue au démarrage seulement.
+
+PHP (middleware `FutagoIdentity`, patch `patches/pingcrm-futago-identity.patch`) et Rust (`src/http/identity.rs`) vérifient la signature et un âge maximal (`FUTAGO_IDENTITY_MAX_AGE`, 60 s par défaut, 5 s de décalage d'horloge toléré). Un header absent laisse PHP utiliser sa propre session; un header non signé, falsifié ou expiré donne `401` des deux côtés. `scripts/setup-legacy.sh` génère le secret dans `apps/legacy/.env` : `php artisan serve` ne transmet à ses workers que les variables de `.env`, une variable passée par Docker Compose n'y arrive pas.
 
 Une requête `GET /` avec ce header renvoie le composant `Dashboard/Index`. La comparaison réelle a donné `200` des deux côtés et des valeurs identiques pour `component`, `url`, `errors`, `auth.user` (y compris `account`) et `flash`. Le comparateur projette l'enveloppe Inertia sur `component`, `props` et `url`, ignore la version et retire le `props.head` généré par Laravel Rust; les autres props applicatives restent comparées strictement.
 
@@ -207,10 +214,10 @@ cargo test --workspace
 
 ## Limites actuelles
 
-- `apps/legacy` contient le checkout Ping CRM ignoré par le dépôt; le shim local-only est versionné comme patch et réappliqué par `scripts/setup-legacy.sh`.
+- `apps/legacy` contient le checkout Ping CRM ignoré par le dépôt; le middleware d'identité signée est versionné comme patch et réappliqué par `scripts/setup-legacy.sh`. Un checkout qui porte encore l'ancien patch `pingcrm-local-auth.patch` doit d'abord retrouver son état épinglé : `git -C apps/legacy checkout bootstrap/app.php` et supprimer `apps/legacy/app/Http/Middleware/FutagoUserHeader.php`.
 - Seule `GET /` est portée côté Rust; `GET /login` reste en shadow sans portage et n'est pas couverte par la parité validée. Les listes et pages d'édition restent en mode legacy.
 - Le proxy ne réplique que `GET` et `HEAD`; les écritures (`POST`, `PUT`, `PATCH`, `DELETE`) restent toujours sur PHP pour éviter les doubles effets de bord.
-- Le scénario utilise le header `X-Futago-User` uniquement en local; la compatibilité des sessions/cookies PHP et Rust n'est pas établie. Le kit bento cible toujours Laravel Rust `0.1.4`, alors que l'app validée utilise `0.2.0`.
+- L'identité vient de la session PHP via le proxy; Rust ne lit pas lui-même le cookie Laravel et ne gère que les ids utilisateur entiers du driver `file` (sérialisation PHP). Le kit bento cible toujours Laravel Rust `0.1.4`, alors que l'app validée utilise `0.2.0`.
 - Le test de parité est un scénario séquentiel local; aucune mesure de charge, mémoire ou performance représentative n'a été effectuée.
 
 Les mesures exploratoires, leurs limites et les écarts observés sont consignés dans [`FINDINGS.md`](FINDINGS.md). La démo complète est reproductible en moins de cinq minutes lorsque les services et dépendances sont déjà préparés; le premier setup n'est pas inclus dans ce temps.

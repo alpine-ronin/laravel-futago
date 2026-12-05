@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -25,6 +25,7 @@ use tracing::{debug, error, warn};
 
 use crate::{
     config::{ProxyConfig, RouteMode},
+    identity::{IDENTITY_HEADER, IdentityResolver},
     store::{ComparisonStore, RouteStats, StoreError, StoredComparison, upstream_failure},
 };
 
@@ -35,6 +36,7 @@ struct ProxyState {
     shadow_sender: mpsc::Sender<ShadowRequest>,
     metrics: Arc<ProxyMetrics>,
     store: ComparisonStore,
+    identity: Option<Arc<IdentityResolver>>,
 }
 
 struct ShadowRequest {
@@ -107,13 +109,25 @@ impl ProxyService {
         config: watch::Receiver<Arc<ProxyConfig>>,
         database_url: &str,
     ) -> Result<Self, ProxyError> {
+        Self::with_identity(config, database_url, None).await
+    }
+
+    /// Starts a proxy that signs the Laravel session user into the identity header sent to both apps.
+    pub async fn with_identity(
+        config: watch::Receiver<Arc<ProxyConfig>>,
+        database_url: &str,
+        identity: Option<IdentityResolver>,
+    ) -> Result<Self, ProxyError> {
         let initial_config = config.borrow().clone();
         let store = ComparisonStore::open(database_url).await?;
         let metrics = Arc::new(ProxyMetrics::default());
         let (shadow_sender, shadow_receiver) =
             mpsc::channel(initial_config.shadow.channel_capacity);
         let (progress, _) = watch::channel(0_u64);
-        let client = Client::new();
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("reqwest client builds with default TLS settings");
         let worker = tokio::spawn(run_shadow_worker(
             shadow_receiver,
             config.clone(),
@@ -133,6 +147,7 @@ impl ProxyService {
                 shadow_sender,
                 metrics: Arc::clone(&metrics),
                 store: store.clone(),
+                identity: identity.map(Arc::new),
             });
 
         Ok(Self {
@@ -323,12 +338,21 @@ async fn proxy_request(State(state): State<ProxyState>, request: Request<Body>) 
             return (StatusCode::BAD_REQUEST, "invalid request body").into_response();
         }
     };
-    let headers = filter_hop_by_hop_headers(&parts.headers);
+    let mut request_headers = filter_hop_by_hop_headers(&parts.headers);
+    request_headers.remove(IDENTITY_HEADER);
+    if let Some(identity) = &state.identity {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        if let Some(value) = identity.header_for(&request_headers, now).await {
+            request_headers.insert(IDENTITY_HEADER, value);
+        }
+    }
     let started = Instant::now();
     let upstream_response = match state
         .client
         .request(method.clone(), target)
-        .headers(headers.clone())
+        .headers(request_headers.clone())
         .body(body.clone())
         .send()
         .await
@@ -361,7 +385,7 @@ async fn proxy_request(State(state): State<ProxyState>, request: Request<Body>) 
             route: route.clone(),
             method,
             path_and_query,
-            headers: headers_for_shadow(&parts.headers),
+            headers: request_headers,
             body: body.to_vec(),
             legacy,
         };
@@ -476,10 +500,6 @@ fn captured_headers(headers: &HeaderMap) -> Vec<(String, String)> {
             )
         })
         .collect()
-}
-
-fn headers_for_shadow(headers: &HeaderMap) -> HeaderMap {
-    filter_hop_by_hop_headers(headers)
 }
 
 fn filter_hop_by_hop_headers(headers: &HeaderMap) -> HeaderMap {

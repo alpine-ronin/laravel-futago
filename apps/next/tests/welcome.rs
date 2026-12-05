@@ -1,11 +1,29 @@
 use laravel::testing::prelude::*;
 
-#[laravel::test]
-async fn the_dashboard_rejects_requests_without_a_local_test_user(app: Application) {
+fn app_with_identity_secret() -> Application {
+    app::testing::configure()
+        .with_env("FUTAGO_IDENTITY_SECRET", "secret")
+        .create()
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_dashboard_rejects_requests_without_an_identity(app: Application) {
     app.get("/").await.assert_status(401);
 }
 
-#[laravel::test]
-async fn the_dashboard_rejects_the_test_user_header_outside_local(app: Application) {
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_dashboard_rejects_an_unsigned_identity(app: Application) {
+    app.get("/").header("X-Futago-Identity", "1").await.assert_status(401);
     app.get("/").header("X-Futago-User", "1").await.assert_status(401);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_dashboard_rejects_a_forged_identity(app: Application) {
+    app.get("/")
+        .header(
+            "X-Futago-Identity",
+            "v1.1.9999999999.23c666bffe3fc56aa87e33775011c98f64a7c8d838292c02ad9d3c8c39852bd9",
+        )
+        .await
+        .assert_status(401);
 }

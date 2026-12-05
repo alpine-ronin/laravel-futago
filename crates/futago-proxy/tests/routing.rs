@@ -1,6 +1,10 @@
 use std::{net::SocketAddr, sync::Arc};
 
-use axum::{Router, body::Body, http::Request};
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, Response, StatusCode},
+};
 use futago_proxy::{ProxyConfig, ProxyError, ProxyService, RouteMode};
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 
@@ -10,7 +14,22 @@ async fn start_upstream(label: &'static str) -> (String, JoinHandle<()>) {
         .expect("bind fake upstream");
     let address: SocketAddr = listener.local_addr().expect("fake upstream address");
     let app = Router::new().fallback(move |request: Request<Body>| async move {
-        format!("{label}:{}:{}", request.method(), request.uri())
+        if request.uri().path() == "/redirect" {
+            return Response::builder()
+                .status(StatusCode::FOUND)
+                .header("location", "/")
+                .header("set-cookie", "laravel_session=new")
+                .body(Body::empty())
+                .expect("redirect response");
+        }
+        Response::builder()
+            .header("content-type", "text/plain; charset=utf-8")
+            .body(Body::from(format!(
+                "{label}:{}:{}",
+                request.method(),
+                request.uri()
+            )))
+            .expect("echo response")
     });
     let task = tokio::spawn(async move {
         axum::serve(listener, app)
@@ -212,4 +231,26 @@ mode = "legacy"
     for task in tasks {
         task.abort();
     }
+}
+
+#[tokio::test]
+async fn redirects_reach_the_client_with_their_cookies() {
+    let (proxy, _service, _sender, tasks) = start_proxy("", "").await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("client");
+
+    let response = client
+        .post(format!("{proxy}/redirect"))
+        .send()
+        .await
+        .expect("proxy response");
+    for task in tasks {
+        task.abort();
+    }
+
+    assert_eq!(response.status(), 302);
+    assert_eq!(response.headers()["location"], "/");
+    assert_eq!(response.headers()["set-cookie"], "laravel_session=new");
 }

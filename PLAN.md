@@ -1,0 +1,131 @@
+# Plan: Futago as a Laravel PHP → Laravel Rust migration pipeline
+
+Target: given a Laravel PHP app (code path, `.env`, DB dump or seeders, one account per role, optional traffic
+recordings), Futago generates the Laravel Rust app route by route and proves behaviour parity, reporting
+**parity on coverage** (e.g. "95% parity on 80% of known behaviours").
+
+Roles: phpgraph reads the PHP app; bento gives the generator laravel-rust best practices; the generator (LLM agent)
+writes the Rust code; kekkai keeps each change in scope and enforces target conventions; futago-proxy/diff is the
+behaviour oracle; `futago plan` orders the work.
+
+First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Proving ground: Ping CRM
+(`apps/legacy` → `apps/next`).
+
+## How to run this plan
+
+- One step per session: take the first step whose "Done when" fails, do only that step, write its Handoff, stop.
+- Start each session from this file, `README.md` and `FINDINGS.md` only.
+- Before editing, ask the user to run `kekkai scope clear`, then declare the step's scope with kekkai.
+- Every step ends with `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo fmt --all --check`, `cargo test --workspace` (plus `cargo test` in `apps/next` when it is touched) and a run
+  in the real apps, not only unit tests.
+- Stop the session when Claude usage reaches 80% of the credit, at a clean point, after writing the Handoff.
+
+## Step 1: Shared identity without `X-Futago-User`
+- Goal: the proxy reads the Laravel session cookie (decrypted with `APP_KEY`, session from Ping CRM's driver), resolves
+  the user and sends both apps a signed identity header (HMAC, shared secret); PHP and Rust verify the signature. The
+  local `X-Futago-User` shim is no longer needed for shadow traffic.
+- Done when: a real login on PHP through the proxy, then `GET /` in shadow, records a match for two different users;
+  a forged or unsigned header gets 401 from both apps; tests cover cookie decryption and signature checks.
+- Handoff (2026-12-05, done, not committed):
+  - Done: `crates/futago-proxy/src/identity.rs` (cookie MAC + AES-256-CBC decrypt, `file` session read, HMAC-SHA256
+    header `X-Futago-Identity: v1.<user>.<unix>.<hex>`, client copies stripped), `[identity]` in `futago.toml`,
+    `ProxyService::with_identity`; Rust `apps/next/src/http/identity.rs` + `FutagoIdentity` section; PHP middleware in
+    `patches/pingcrm-futago-identity.patch` (replaces `pingcrm-local-auth.patch`); `scripts/traffic.sh` logs in for real.
+  - Also fixed: the proxy followed redirects, so `POST /login` lost its 302 and `Set-Cookie`; redirects now pass through.
+  - Measured: 2 real logins through the proxy, 15/15 `GET /` shadow matches over 5 rounds, user 2 seen as
+    `auth.user.id = 2`; signed header 200, forged/unsigned 401 on both apps. Details in `FINDINGS.md`.
+  - Decisions: the secret lives in `apps/legacy/.env` (`artisan serve` drops other env vars), proxy and Rust read
+    `FUTAGO_IDENTITY_SECRET` from env; max age 60 s, skew 5 s; `[identity]` read at startup only.
+  - Open: guest `GET /` is 302→/login on PHP but 401 on Rust; only the `file` driver, PHP serialization and integer
+    ids are supported. `apps/next` tests need `DATABASE_URL` set to the pingcrm database (its `.env` points to a
+    `laravel` database that does not exist). Ports 8080/8082 were taken by other local containers; the run used 8092.
+  - Next: Step 2 (proxy hardening), starting from `proxy_request`/`run_shadow_worker` in `crates/futago-proxy/src/proxy.rs`.
+
+## Step 2: Proxy hardening
+- Goal: bounded concurrent shadow workers (semaphore), atomic streak update in `record_comparison`, streaming for
+  `legacy`/`rust` modes, body size cap for buffered shadow requests, legacy and Rust requests sent together to cut
+  data skew.
+- Done when: tests prove N comparisons run in parallel with a correct streak, an oversize body is not shadowed and is
+  counted, pass-through responses stream; an `oha` run of 30 s at 50 rps on `GET /` drops nothing and is reported in
+  `FINDINGS.md`.
+- Handoff:
+
+## Step 3: Route table and Inertia version from the source
+- Goal: `futago routes sync` builds the `[[routes]]` table from `php artisan route:list --json` (all `legacy` by
+  default, existing modes kept); Rust computes the Inertia version from the same Vite manifest as PHP, replacing
+  `FUTAGO_INERTIA_VERSION`.
+- Done when: `futago.toml` lists every Ping CRM route with patterns matching Laravel's (optional params, bindings);
+  after `npm run build` in `apps/legacy`, `GET /` in shadow still matches without any env change.
+- Handoff:
+
+## Step 4: Disposable databases
+- Goal: `futago env up` starts PHP and Rust against their own copy of the seeded database (Postgres template
+  database), and can reset them between replays.
+- Done when: one command creates two identical DB copies from the template in under 10 s, both apps start on them,
+  and a write on one copy is not visible on the other or on the template.
+- Handoff:
+
+## Step 5: First write route, `POST /contacts`
+- Goal: prove write parity. Port `POST /contacts` (validation errors, redirect, flash, insert); replay the same
+  request against both apps on fresh DB copies; compare the response and the rows changed (DB row diff), with CSRF
+  handled for both apps.
+- Done when: valid and invalid requests from two users match on response and row diff; a deliberate bug in the Rust
+  insert is reported as a row mismatch. Decision written in `FINDINGS.md`: does write parity work, and at what cost.
+- Handoff:
+
+## Step 6: Readiness by coverage, and rollback
+- Goal: `ready` requires the streak plus variety (distinct users, HTML and Inertia, distinct query shapes, minimum
+  time window) and is recomputed when thresholds change; in `rust` mode, PHP is shadowed in reverse and the route
+  falls back to `legacy` when the Rust error rate crosses a threshold.
+- Done when: 200 identical requests no longer make a route ready; a Rust 5xx burst switches the route back to `legacy`
+  automatically and `futago report` shows why.
+- Handoff:
+
+## Step 7: Traffic corpus with held-out part
+- Goal: `futago corpus` collects requests from HAR files, the PHP app's feature tests replayed over HTTP and inputs
+  generated from FormRequest rules; it splits a held-out part the generator never sees.
+- Done when: a Ping CRM corpus exists covering every route, with a stored split; `futago replay` runs it against both
+  apps and fills the comparison store.
+- Handoff:
+
+## Step 8: Behaviour inventory and score
+- Goal: from phpgraph, list known behaviours per route (validation rules, policies, branches, 404/403 paths) as the
+  denominator; `futago score` reports parity and coverage separately, per route and overall, on the held-out corpus.
+- Done when: `futago score` on Ping CRM prints parity %, coverage % and the uncovered behaviours of each route.
+- Handoff:
+
+## Step 9: Feasibility report
+- Goal: `futago assess <php-path>` crosses phpgraph, `composer.json` and bento's knowledge of laravel-rust to report
+  portable routes, blockers (unsupported packages, raw SQL, Livewire, etc.) and an estimated portable share, before any
+  generation.
+- Done when: the report on Ping CRM lists every route as portable or blocked with a reason, and a test app with one
+  unsupported package is flagged.
+- Handoff:
+
+## Step 10: Side effects beyond HTTP
+- Goal: capture and compare mail (Mailpit), queued job payloads, events and stored files for both apps during a
+  replay.
+- Done when: a route that sends mail or queues a job is compared on its side effects, and a missing mail on the Rust
+  side is reported as a mismatch.
+- Handoff:
+
+## Step 11: Target conventions in kekkai
+- Goal: kekkai rules for `apps/next`: layering (handlers → models/policies), naming, forbidden APIs, no hard-coded
+  literals in handlers, so passing the diff is not enough to pass review.
+- Done when: a handler that hard-codes a response is refused by `check_changes`; the current `apps/next` passes.
+- Handoff:
+
+## Step 12: Generator loop
+- Goal: `futago port <route>` runs the agent with bento context and an automatically declared kekkai scope, iterates on
+  the diff until the route is ready or an attempt cap is reached, then flags it for human review. Cost per route is
+  logged.
+- Done when: `futago port 'GET /contacts'` produces a reviewed, ready route on Ping CRM within the cap; a route that
+  fails stops at the cap with its last diff and cost recorded.
+- Handoff:
+
+## Step 13: End-to-end on Ping CRM
+- Goal: run assess → env up → corpus → port every portable route → score, with human review per route.
+- Done when: `futago score` reports at least 95% parity on the held-out corpus with coverage stated, and
+  `FINDINGS.md` records total time, cost, blockers and what a second app would need.
+- Handoff:

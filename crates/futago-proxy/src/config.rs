@@ -9,7 +9,10 @@ use reqwest::Url;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::routing::{RoutePattern, RoutePatternError};
+use crate::{
+    identity::IdentityConfig,
+    routing::{RoutePattern, RoutePatternError},
+};
 
 /// Validated proxy configuration.
 #[derive(Debug, Clone)]
@@ -22,6 +25,8 @@ pub struct ProxyConfig {
     pub routes: Vec<RouteConfig>,
     /// Response normalization and comparison settings.
     pub diff: DiffConfig,
+    /// Laravel session resolution for the signed identity header; read once at startup.
+    pub identity: Option<IdentityConfig>,
 }
 
 /// Upstream service base URLs.
@@ -138,6 +143,7 @@ struct RawConfig {
     routes: Vec<RawRouteConfig>,
     #[serde(default)]
     diff: DiffConfig,
+    identity: Option<IdentityConfig>,
 }
 
 #[derive(Deserialize)]
@@ -190,6 +196,7 @@ impl ProxyConfig {
             shadow: raw.shadow,
             routes,
             diff: raw.diff,
+            identity: raw.identity,
         })
     }
 
