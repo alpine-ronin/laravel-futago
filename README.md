@@ -150,6 +150,17 @@ cargo run -p futago-cli -- env down    # arrête le conteneur PHP et le processu
 
 La création des deux copies prend moins d'une seconde ; le premier démarrage de Laravel Rust peut prendre environ 30 s s'il faut le compiler. PHP tourne dans un second conteneur `futago-legacy` avec `APP_ENV=futago-legacy` et lit `apps/legacy/.env.futago-legacy` (généré), sans modifier `.env`. Les ports se changent avec `FUTAGO_ENV_LEGACY_PORT` et `FUTAGO_ENV_NEXT_PORT` ; `FUTAGO_ENV_REFRESH_TEMPLATE=1` reconstruit le template après un nouveau seed. Les fichiers d'état et de log sont sous `.futago/env/`.
 
+## Parité d'écriture : `POST /contacts` (Step 5)
+
+Après `futago env up`, rejouer les mêmes formulaires sur Ping CRM et Laravel Rust :
+
+```sh
+cargo run -p futago-cli -- env reset
+bash scripts/contact-parity.sh
+```
+
+Le script se connecte comme les utilisateurs semés `1` et `2`, vérifie qu'un POST cross-site sans jeton CSRF est rejeté (HTTP `419`), puis envoie des requêtes invalides et valides avec leurs jetons. Il compare les redirections, les erreurs/flash Inertia, les comptes de lignes et chaque champ de contact enregistré (hors horodatages générés). Chaque exécution ajoute deux contacts dans chacune des bases jetables; relancer `env reset` avant une nouvelle comparaison pour repartir du seed.
+
 ## Diagnostics CLI et trafic (Phase 6)
 
 Les commandes s'exécutent depuis la racine du dépôt. `report` lit la configuration active (`FUTAGO_CONFIG`, sinon `futago.toml`) et les comparaisons persistées dans `.futago/comparisons.sqlite` :

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
 use md5::{Digest, Md5};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::{
     http::identity,
@@ -37,9 +37,10 @@ impl inertia::Middleware for HandleInertiaRequests {
             "success": session.get::<String>("success"),
             "error": session.get::<String>("error"),
         });
+        let errors = default_validation_errors(session.get::<Value>("errors"));
 
         Ok(props! {
-            errors => json!({}),
+            errors => errors,
             auth => json!({"user": auth_user}),
             flash => flash,
         })
@@ -55,6 +56,29 @@ impl inertia::Middleware for HandleInertiaRequests {
     fn error_page(&self) -> Option<&str> {
         Some("Error")
     }
+}
+
+fn default_validation_errors(errors: Option<Value>) -> Value {
+    let Some(Value::Object(forms)) = errors else {
+        return json!({});
+    };
+    let Some(Value::Object(fields)) = forms.get("default") else {
+        return json!({});
+    };
+
+    Value::Object(
+        fields
+            .iter()
+            .filter_map(|(field, messages)| {
+                let message = match messages {
+                    Value::Array(messages) => messages.first(),
+                    Value::String(_) => Some(messages),
+                    _ => None,
+                }?;
+                Some((field.clone(), message.clone()))
+            })
+            .collect(),
+    )
 }
 
 fn asset_url_version() -> Option<String> {
@@ -87,7 +111,33 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use super::{manifest_version, md5_hex};
+    use super::{default_validation_errors, manifest_version, md5_hex};
+    use serde_json::json;
+
+    #[test]
+    fn shares_the_first_message_for_default_form_errors() {
+        let errors = json!({
+            "default": {
+                "email": ["Invalid email", "Too long"],
+                "first_name": ["Required"],
+            },
+            "other": {"name": ["Other form"]},
+        });
+
+        assert_eq!(
+            default_validation_errors(Some(errors)),
+            json!({"email": "Invalid email", "first_name": "Required"})
+        );
+    }
+
+    #[test]
+    fn shares_no_errors_without_a_default_form() {
+        assert_eq!(default_validation_errors(None), json!({}));
+        assert_eq!(
+            default_validation_errors(Some(json!({"contact": {"email": ["Invalid"]}}))),
+            json!({})
+        );
+    }
 
     #[test]
     fn computes_the_md5_laravel_uses_for_the_manifest() {

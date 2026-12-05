@@ -128,7 +128,27 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
   handled for both apps.
 - Done when: valid and invalid requests from two users match on response and row diff; a deliberate bug in the Rust
   insert is reported as a row mismatch. Decision written in `FINDINGS.md`: does write parity work, and at what cost.
-- Handoff:
+- Handoff (2026-12-05, done):
+  - Done: Rust `POST /contacts` validates Ping CRM's fields and account-scoped organization, creates the `Contact` for
+    the signed user's account and redirects with the success flash. `HandleInertiaRequests` now shares default-form
+    validation errors as Inertia's flat field/message map. Added a real-app replay and route/validation tests.
+  - Measured: `env reset` copied the databases in `0.54 s`; PHP/Rust became ready in `0.41/0.42 s`. From fresh copies,
+    both started at 100 contacts. For users 1 and 2, cross-site requests without CSRF returned `419`; invalid forms
+    returned matching `302` redirects/errors with no row changes; valid forms returned matching `302` redirects/flash
+    and inserted identical rows (`100→101→102` in each database). The deliberate wrong `first_name` insert was reported
+    as a row mismatch for both users; the correct mapping was restored and replayed successfully.
+  - Decision: write parity works for `POST /contacts`; implementation cost is the handler, account-scoped validation,
+    Inertia error sharing and a Ping CRM-specific replay harness. Runtime latency and engineering time were not measured.
+  - Files touched: `apps/next/src/http/handlers/contacts.rs`, `apps/next/src/http/handlers/mod.rs`,
+    `apps/next/src/http/middleware/handle_inertia_requests.rs`, `apps/next/src/models/mod.rs`,
+    `apps/next/src/routes/web.rs`, `apps/next/tests/contacts.rs`, `scripts/contact-parity.sh`, `README.md`,
+    `FINDINGS.md`, `PLAN.md`. Existing `apps/next/src/models/contact.rs` and `organization.rs` were reused, not edited.
+  - Open: the seeded users share account 1, so a true cross-account organization rejection is not live-tested; generated
+    timestamps are excluded from row comparison. The script adds two contacts per copy; run `futago env reset` before
+    another replay. The supported `kekkai check` passes all Step 5 paths but exits 1 for the previously accepted,
+    untracked `apps/next/src/http/middleware/require_identity.rs`, which is outside this step's scope and was left untouched.
+  - Next: Step 6, start at readiness recomputation in `crates/futago-proxy/src/store.rs` and mode selection/fallback
+    in `crates/futago-proxy/src/proxy.rs`; first prove 200 identical requests do not make a route ready.
 
 ## Step 6: Readiness by coverage, and rollback
 - Goal: `ready` requires the streak plus variety (distinct users, HTML and Inertia, distinct query shapes, minimum
