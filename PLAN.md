@@ -73,7 +73,23 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
   `FUTAGO_INERTIA_VERSION`.
 - Done when: `futago.toml` lists every Ping CRM route with patterns matching Laravel's (optional params, bindings);
   after `npm run build` in `apps/legacy`, `GET /` in shadow still matches without any env change.
-- Handoff:
+- Handoff (2026-12-05, done, not committed):
+  - Done: `futago routes sync` (`crates/futago-cli/src/routes.rs`) runs `php artisan route:list --json` (host PHP, else
+    `docker compose exec -T legacy`) and rebuilds `[[routes]]`, adding new routes as `legacy`, dropping stale ones, and
+    keeping the mode of equivalent patterns; `RoutePattern` now accepts `GET|HEAD` method lists, `{param?}` optional
+    parameters and reports path/method overlap; `futago.toml` lists all 32 Ping CRM routes. Rust
+    `HandleInertiaRequests::version` computes the same MD5 as Laravel from the PHP Vite manifest (`ASSET_URL`, then
+    `mix-manifest.json`, then `build/manifest.json`; `FUTAGO_LEGACY_PUBLIC` overrides the public directory), replacing
+    `FUTAGO_INERTIA_VERSION`.
+  - Measured: generated patterns equal `route:list` (32/32, no duplicate); after `npm run build` in `apps/legacy`,
+    Rust on 8092 with no Inertia/asset env vars and proxy on 8081, `scripts/traffic.sh` recorded 4/4 matching
+    `GET|HEAD /` comparisons (HTML, two Inertia navigations, HEAD), no `409`. Details in `FINDINGS.md`.
+  - Decisions: one proxy entry per Laravel route with its `GET|HEAD` method list; mode preservation uses same path plus
+    at least one common method; existing comparison history stays under its old pattern key.
+  - Open: `route:list --json` exposes no `where` constraints, so `/img/{path}` only matches one segment and deeper image
+    paths stay PHP-only; domain-bound routes are rejected; framework routes (`_ignition/*`, `sanctum/csrf-cookie`, `up`)
+    are in the table as `legacy`; `report` still shows pre-sync stats under `GET /`.
+  - Next: Step 4, starting from `docker-compose.yml`, the Postgres service and `scripts/setup-legacy.sh`.
 
 ## Step 4: Disposable databases
 - Goal: `futago env up` starts PHP and Rust against their own copy of the seeded database (Postgres template

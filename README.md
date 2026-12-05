@@ -117,7 +117,19 @@ Les routes non déclarées et toutes les méthodes autres que `GET`/`HEAD` sont 
 
 Les endpoints locaux `GET /_futago/health` (état de SQLite) et `GET /_futago/metrics` (Prometheus) ne sont pas transmis aux upstreams. Les résultats détaillés sont enregistrés dans `comparisons`; `route_stats` conserve les compteurs, la série consécutive et l'état `ready`. Les compteurs de copies abandonnées sont visibles immédiatement dans les métriques et écrits périodiquement dans SQLite; les compteurs de corps trop gros restent en mémoire (métriques seulement).
 
-Les routes initiales shadow sont `GET /` et `GET /login`, premières du plan approuvé. `GET /` est portée; `GET /login` ne l'est pas encore et produira un écart si elle est appelée en shadow. Les premiers essais Phase 6 avaient révélé un écart entre le `data-page` HTML de PHP et le `<script data-page="app">` de Rust, ainsi qu'une casse différente de `charset` dans `content-type`. En Phase 7, le diff extrait désormais les deux pages Inertia et normalise uniquement la casse insensible du type média et de `charset`; les autres paramètres et props applicatives restent stricts. Les 200 comparaisons réelles de `GET /` ont correspondu sans copie abandonnée. Les autres chemins du scénario restent servis uniquement par PHP.
+Les routes initiales shadow sont `GET|HEAD /` et `GET|HEAD /login`, premières du plan approuvé. `GET|HEAD /` est portée; `GET|HEAD /login` ne l'est pas encore et produira un écart si elle est appelée en shadow. Les premiers essais Phase 6 avaient révélé un écart entre le `data-page` HTML de PHP et le `<script data-page="app">` de Rust, ainsi qu'une casse différente de `charset` dans `content-type`. En Phase 7, le diff extrait désormais les deux pages Inertia et normalise uniquement la casse insensible du type média et de `charset`; les autres paramètres et props applicatives restent stricts. Les 200 comparaisons réelles de `GET|HEAD /` ont correspondu sans copie abandonnée. Les autres chemins du scénario restent servis uniquement par PHP.
+
+## Table de routes et version Inertia (Step 3)
+
+`futago routes sync` reconstruit la table `[[routes]]` depuis `php artisan route:list --json` et conserve le mode des routes déjà configurées. Toutes les routes absentes de la table sont ajoutées en `legacy`; une route qui n'existe plus chez Laravel est retirée. La commande utilise PHP sur l'hôte s'il est disponible, sinon `docker compose exec -T legacy php artisan route:list --json` :
+
+```sh
+cargo run -p futago-cli -- routes sync
+```
+
+Les motifs reprennent la liste de méthodes de Laravel (`GET|HEAD /`), les paramètres de binding (`/contacts/{contact}/edit`) et les paramètres optionnels (`{user?}`). Les contraintes `where` ne figurent pas dans `route:list --json` : une route comme `/img/{path}` (contrainte `.*`) n'est donc reconnue que sur un segment, et les chemins d'image plus profonds restent servis par PHP. Le mode est conservé quand un ancien motif cible le même chemin avec au moins une méthode commune, ce qui permet à `GET /` de devenir `GET|HEAD /` sans repasser en `legacy`. Les comparaisons déjà stockées sous l'ancien motif restent visibles dans `report` sous leur ancienne clé.
+
+Côté Rust, `HandleInertiaRequests::version` calcule le même MD5 que Laravel à partir du manifeste Vite de Ping CRM (`../legacy/public/build/manifest.json` par défaut, ou `FUTAGO_LEGACY_PUBLIC`), avec la même priorité `ASSET_URL` puis `mix-manifest.json`. `FUTAGO_INERTIA_VERSION` n'est plus nécessaire : après `npm run build` dans `apps/legacy`, la version suit sans redémarrage ni variable d'environnement.
 
 ## Diagnostics CLI et trafic (Phase 6)
 
@@ -125,8 +137,8 @@ Les commandes s'exécutent depuis la racine du dépôt. `report` lit la configur
 
 ```sh
 cargo run -p futago-cli -- report
-cargo run -p futago-cli -- diff 'GET /' --last 5
-cargo run -p futago-cli -- set-mode 'GET /' shadow
+cargo run -p futago-cli -- diff 'GET|HEAD /' --last 5
+cargo run -p futago-cli -- set-mode 'GET|HEAD /' shadow
 ```
 
 `report` affiche le mode, le nombre de comparaisons, le taux de parité, la série consécutive, les p50/p95 de latence legacy/Rust, l'état `ready` et les copies abandonnées. Les percentiles sont calculés par rang le plus proche à partir de toutes les comparaisons enregistrées. `diff` montre les derniers écarts (cinq par défaut), marque explicitement le fallback HTML comme dégradé et colore le statut/les valeurs dans un terminal; la couleur est désactivée si la sortie est redirigée ou si `NO_COLOR` est défini. `set-mode` modifie atomiquement le mode de la route déclarée en préservant les commentaires TOML. Le passage à `rust` est refusé jusqu'à l'état `ready` (200 correspondances consécutives dans la configuration initiale), sauf avec `--force`.
@@ -142,7 +154,7 @@ Le script vérifie la santé du proxy, se connecte avec chaque compte par `POST 
 
 ## Démo complète : shadow → ready → rust (Phase 7)
 
-Cette démo suppose que Postgres, Ping CRM et ses assets sont déjà préparés, et que les dépendances Rust ont été téléchargées. La configuration initiale laisse `GET /` en `shadow` et demande 200 correspondances consécutives. Depuis la racine, lancer Laravel Rust dans un premier terminal :
+Cette démo suppose que Postgres, Ping CRM et ses assets sont déjà préparés, et que les dépendances Rust ont été téléchargées. La configuration initiale laisse `GET|HEAD /` en `shadow` et demande 200 correspondances consécutives. Depuis la racine, lancer Laravel Rust dans un premier terminal :
 
 ```sh
 cd apps/next
@@ -150,7 +162,6 @@ export FUTAGO_IDENTITY_SECRET=$(sed -n 's/^FUTAGO_IDENTITY_SECRET=//p' ../legacy
 APP_ENV=local \
 DATABASE_URL='postgres://pingcrm:pingcrm@127.0.0.1:5432/pingcrm' \
 SESSION_DRIVER=memory \
-FUTAGO_INERTIA_VERSION=b00b9c1be26a6c28d7b36b0a5820a8a3 \
 cargo run -- serve --host 127.0.0.1 --port 8080
 ```
 
@@ -169,12 +180,12 @@ for round in $(seq 1 100); do
     scripts/traffic.sh http://127.0.0.1:8081 >/dev/null
 done
 cargo run -p futago-cli -- report
-cargo run -p futago-cli -- diff 'GET /' --last 5
-cargo run -p futago-cli -- set-mode 'GET /' rust
+cargo run -p futago-cli -- diff 'GET|HEAD /' --last 5
+cargo run -p futago-cli -- set-mode 'GET|HEAD /' rust
 scripts/traffic.sh http://127.0.0.1:8081
 ```
 
-Le basculement est refusé tant que `report` n'indique pas `ready=yes`; ne pas utiliser `--force` pour la démo. Le trafic final vérifie que le proxy sert toujours des réponses `200` après la bascule. Pour réinitialiser la démo, exécuter `cargo run -p futago-cli -- set-mode 'GET /' shadow`. Sur l'environnement de validation, les 99 passages supplémentaires nécessaires après deux requêtes initiales ont pris `59 s`; le résultat a été 200/200 correspondances, streak `200`, `dropped=0`, legacy p50/p95 `18.0/23.5 ms` et Rust `4.1/6.1 ms`. Ce scénario local n'est pas un test de charge et ces latences ne sont pas des conclusions de performance.
+Le basculement est refusé tant que `report` n'indique pas `ready=yes`; ne pas utiliser `--force` pour la démo. Le trafic final vérifie que le proxy sert toujours des réponses `200` après la bascule. Pour réinitialiser la démo, exécuter `cargo run -p futago-cli -- set-mode 'GET|HEAD /' shadow`. Sur l'environnement de validation, les 99 passages supplémentaires nécessaires après deux requêtes initiales ont pris `59 s`; le résultat a été 200/200 correspondances, streak `200`, `dropped=0`, legacy p50/p95 `18.0/23.5 ms` et Rust `4.1/6.1 ms`. Ce scénario local n'est pas un test de charge et ces latences ne sont pas des conclusions de performance.
 
 ## Laravel Rust : première route
 
@@ -187,11 +198,10 @@ export FUTAGO_IDENTITY_SECRET=$(sed -n 's/^FUTAGO_IDENTITY_SECRET=//p' ../legacy
 APP_ENV=local \
 DATABASE_URL='postgres://pingcrm:pingcrm@127.0.0.1:5432/pingcrm' \
 SESSION_DRIVER=memory \
-FUTAGO_INERTIA_VERSION=b00b9c1be26a6c28d7b36b0a5820a8a3 \
 cargo run -- serve --host 127.0.0.1 --port 8080
 ```
 
-Le `DATABASE_URL` pointe vers la base partagée existante; aucun schéma ni migration n'est créé côté Rust. Après une reconstruction des assets PHP, mettre `FUTAGO_INERTIA_VERSION` à jour avec la valeur `version` de la page PHP pour éviter le `409` Inertia. Si le port `8080` est déjà occupé, choisir un port libre et mettre à jour l'upstream `next` dans `futago.toml`.
+Le `DATABASE_URL` pointe vers la base partagée existante; aucun schéma ni migration n'est créé côté Rust. Rust lit la version Inertia depuis le manifeste Vite de Ping CRM, donc après une reconstruction des assets PHP aucune variable ne doit être mise à jour; `FUTAGO_LEGACY_PUBLIC` permet de changer le répertoire public PHP (par défaut `../legacy/public` depuis `apps/next`). Si le port `8080` est déjà occupé, choisir un port libre et mettre à jour l'upstream `next` dans `futago.toml`.
 
 ## Identité partagée signée
 

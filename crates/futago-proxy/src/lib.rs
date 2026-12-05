@@ -30,6 +30,32 @@ mod tests {
     }
 
     #[test]
+    fn route_pattern_accepts_laravel_method_lists_and_optional_parameters() {
+        let pattern = RoutePattern::parse("GET|HEAD /users/{user?}").expect("valid pattern");
+
+        assert!(pattern.matches("GET", "/users"));
+        assert!(pattern.matches("HEAD", "/users"));
+        assert!(pattern.matches("GET", "/users/42"));
+        assert!(!pattern.matches("POST", "/users/42"));
+        assert!(!pattern.matches("GET", "/users/42/edit"));
+        assert_eq!(pattern.methods(), ["GET", "HEAD"]);
+        assert_eq!(pattern.path(), "/users/{user?}");
+    }
+
+    #[test]
+    fn route_patterns_overlap_on_the_same_path_and_method() {
+        let list = RoutePattern::parse("GET|HEAD /users").expect("valid list pattern");
+        let get = RoutePattern::parse("GET /users").expect("valid get pattern");
+        let other = RoutePattern::parse("GET /users/create").expect("valid other pattern");
+        let write = RoutePattern::parse("POST /users").expect("valid write pattern");
+
+        assert!(list.overlaps(&get));
+        assert!(get.overlaps(&list));
+        assert!(!list.overlaps(&other));
+        assert!(!get.overlaps(&write));
+    }
+
+    #[test]
     fn route_pattern_rejects_embedded_or_empty_parameters() {
         assert!(matches!(
             RoutePattern::parse("GET /contacts/pre-{id}"),
@@ -38,6 +64,14 @@ mod tests {
         assert!(matches!(
             RoutePattern::parse("GET /contacts/{}"),
             Err(RoutePatternError::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            RoutePattern::parse("GET /contacts/{?}"),
+            Err(RoutePatternError::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            RoutePattern::parse("GET| /contacts"),
+            Err(RoutePatternError::InvalidMethod(_))
         ));
     }
 }

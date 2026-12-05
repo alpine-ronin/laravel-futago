@@ -1,18 +1,19 @@
 use axum::http::Method;
 use thiserror::Error;
 
-/// A parsed HTTP method and path pattern such as `GET /contacts/{contact}/edit`.
+/// A parsed HTTP method list and path pattern such as `GET|HEAD /contacts/{contact}/edit`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoutePattern {
     original: String,
-    method: String,
+    methods: Vec<String>,
+    path: String,
     segments: Vec<PathSegment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PathSegment {
     Literal(String),
-    Parameter,
+    Parameter { optional: bool },
 }
 
 /// An invalid route pattern.
@@ -33,47 +34,43 @@ pub enum RoutePatternError {
 }
 
 impl RoutePattern {
-    /// Parses a route pattern.
+    /// Parses a route pattern, accepting a `|`-separated method list as Laravel reports it.
     pub fn parse(pattern: &str) -> Result<Self, RoutePatternError> {
         let mut parts = pattern.split_whitespace();
-        let method = parts.next().ok_or(RoutePatternError::InvalidFormat)?;
+        let method_list = parts.next().ok_or(RoutePatternError::InvalidFormat)?;
         let path = parts.next().ok_or(RoutePatternError::InvalidFormat)?;
         if parts.next().is_some() {
             return Err(RoutePatternError::InvalidFormat);
         }
 
-        let method = Method::from_bytes(method.as_bytes())
-            .map_err(|_| RoutePatternError::InvalidMethod(method.to_owned()))?
-            .as_str()
-            .to_owned();
-        if !path.starts_with('/') || path.contains(['?', '#']) {
+        let mut methods = Vec::new();
+        for method in method_list.split('|') {
+            let method = Method::from_bytes(method.as_bytes())
+                .map_err(|_| RoutePatternError::InvalidMethod(method.to_owned()))?
+                .as_str()
+                .to_owned();
+            if !methods.contains(&method) {
+                methods.push(method);
+            }
+        }
+        if methods.is_empty() {
+            return Err(RoutePatternError::InvalidFormat);
+        }
+
+        if !path.starts_with('/') || path.contains('#') {
             return Err(RoutePatternError::InvalidPath);
         }
 
         let segments = path
             .split('/')
             .skip(1)
-            .map(|segment| {
-                if segment.starts_with('{') || segment.ends_with('}') {
-                    let name = segment
-                        .strip_prefix('{')
-                        .and_then(|segment| segment.strip_suffix('}'))
-                        .filter(|name| !name.is_empty() && !name.contains(['{', '}']));
-                    if name.is_none() {
-                        return Err(RoutePatternError::InvalidParameter(segment.to_owned()));
-                    }
-                    Ok(PathSegment::Parameter)
-                } else if segment.contains(['{', '}']) {
-                    Err(RoutePatternError::InvalidParameter(segment.to_owned()))
-                } else {
-                    Ok(PathSegment::Literal(segment.to_owned()))
-                }
-            })
+            .map(parse_segment)
             .collect::<Result<_, _>>()?;
 
         Ok(Self {
             original: pattern.to_owned(),
-            method,
+            methods,
+            path: path.to_owned(),
             segments,
         })
     }
@@ -84,22 +81,81 @@ impl RoutePattern {
         &self.original
     }
 
+    /// Returns the path part of the pattern.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Returns the accepted HTTP methods.
+    #[must_use]
+    pub fn methods(&self) -> &[String] {
+        &self.methods
+    }
+
+    /// Whether another pattern targets the same path and at least one of the same methods.
+    #[must_use]
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self
+                .methods
+                .iter()
+                .any(|method| other.methods.contains(method))
+    }
+
     /// Returns whether the method and path match this pattern.
     #[must_use]
     pub fn matches(&self, method: &str, path: &str) -> bool {
-        if self.method != method || !path.starts_with('/') {
+        if !self.methods.iter().any(|accepted| accepted == method) || !path.starts_with('/') {
             return false;
         }
 
         let path_segments: Vec<&str> = path.split('/').skip(1).collect();
-        self.segments.len() == path_segments.len()
-            && self
-                .segments
-                .iter()
-                .zip(path_segments)
-                .all(|(pattern, value)| match pattern {
-                    PathSegment::Literal(literal) => literal == value,
-                    PathSegment::Parameter => !value.is_empty(),
-                })
+        segments_match(&self.segments, &path_segments)
+    }
+}
+
+fn parse_segment(segment: &str) -> Result<PathSegment, RoutePatternError> {
+    if segment.starts_with('{') || segment.ends_with('}') {
+        let inner = segment
+            .strip_prefix('{')
+            .and_then(|segment| segment.strip_suffix('}'))
+            .filter(|name| !name.contains(['{', '}']));
+        let Some(inner) = inner else {
+            return Err(RoutePatternError::InvalidParameter(segment.to_owned()));
+        };
+        let (name, optional) = inner
+            .strip_suffix('?')
+            .map_or((inner, false), |name| (name, true));
+        if name.is_empty() || name.contains('?') {
+            return Err(RoutePatternError::InvalidParameter(segment.to_owned()));
+        }
+        Ok(PathSegment::Parameter { optional })
+    } else if segment.contains(['{', '}']) {
+        Err(RoutePatternError::InvalidParameter(segment.to_owned()))
+    } else if segment.contains('?') {
+        Err(RoutePatternError::InvalidPath)
+    } else {
+        Ok(PathSegment::Literal(segment.to_owned()))
+    }
+}
+
+fn segments_match(pattern: &[PathSegment], path: &[&str]) -> bool {
+    let Some((segment, rest)) = pattern.split_first() else {
+        return path.is_empty();
+    };
+
+    match segment {
+        PathSegment::Literal(literal) => {
+            path.first().is_some_and(|value| value == literal) && segments_match(rest, &path[1..])
+        }
+        PathSegment::Parameter { optional: true } => {
+            segments_match(rest, path)
+                || (path.first().is_some_and(|value| !value.is_empty())
+                    && segments_match(rest, &path[1..]))
+        }
+        PathSegment::Parameter { optional: false } => {
+            path.first().is_some_and(|value| !value.is_empty()) && segments_match(rest, &path[1..])
+        }
     }
 }

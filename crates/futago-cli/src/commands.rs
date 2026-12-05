@@ -28,6 +28,7 @@ pub(crate) enum Command {
         mode: RouteMode,
         force: bool,
     },
+    RoutesSync,
 }
 
 pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
@@ -63,8 +64,28 @@ pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::R
         },
         "diff" => parse_diff_args(&mut args),
         "set-mode" => parse_set_mode_args(&mut args),
+        "routes" => parse_routes_args(&mut args),
         command => bail!("unknown command `{command}`\n\nRun `futago --help` for usage."),
     }
+}
+
+fn parse_routes_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
+    let Some(action) = args.next() else {
+        bail!("missing action\n\nUsage: futago routes sync [--help]");
+    };
+    if action == "--help" || action == "-h" {
+        ensure!(args.next().is_none(), "unexpected argument after help");
+        return Ok(Command::Help(Some("routes".to_owned())));
+    }
+    ensure!(
+        action == "sync",
+        "unknown routes action `{action}`\n\nUsage: futago routes sync [--help]"
+    );
+    ensure!(
+        args.next().is_none(),
+        "unexpected extra argument\n\nUsage: futago routes sync [--help]"
+    );
+    Ok(Command::RoutesSync)
 }
 
 fn parse_diff_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
@@ -154,8 +175,11 @@ pub(crate) fn print_help(command: Option<&str>) {
         Some("set-mode") => println!(
             "Usage: futago set-mode <pattern> <mode> [--force]\n\nUpdates a configured route mode while preserving TOML comments. Switching to `rust` requires the route to be ready unless --force is given."
         ),
+        Some("routes") => println!(
+            "Usage: futago routes sync [--help]\n\nRebuilds the [[routes]] table from `php artisan route:list --json`, keeping the mode of equivalent existing patterns."
+        ),
         _ => println!(
-            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  report    Show shadow comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  --help    Show this help"
+            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  report    Show shadow comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  --help    Show this help"
         ),
     }
 }
@@ -251,7 +275,7 @@ pub(crate) async fn run_set_mode(
     Ok(())
 }
 
-fn config_path() -> PathBuf {
+pub(crate) fn config_path() -> PathBuf {
     env::var_os("FUTAGO_CONFIG").map_or_else(|| PathBuf::from(DEFAULT_CONFIG_FILE), PathBuf::from)
 }
 
@@ -314,7 +338,7 @@ fn update_mode_in_toml(input: &str, pattern: &str, mode: RouteMode) -> anyhow::R
     Ok(updated)
 }
 
-fn write_config_atomically(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write_config_atomically(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -350,7 +374,7 @@ fn write_config_atomically(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
     result
 }
 
-fn mode_name(mode: RouteMode) -> &'static str {
+pub(crate) fn mode_name(mode: RouteMode) -> &'static str {
     match mode {
         RouteMode::Legacy => "legacy",
         RouteMode::Shadow => "shadow",
@@ -516,6 +540,11 @@ mod tests {
         ));
         assert!(parse_command(args(&["diff", "GET /", "--last", "0"])).is_err());
         assert!(parse_command(args(&["set-mode", "GET /", "unknown"])).is_err());
+        assert!(matches!(
+            parse_command(args(&["routes", "sync"])).expect("parse routes sync"),
+            Command::RoutesSync
+        ));
+        assert!(parse_command(args(&["routes"])).is_err());
     }
 
     #[test]

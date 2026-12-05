@@ -2970,6 +2970,7 @@ dependencies = [
  "hex",
  "hmac",
  "laravel-rust",
+ "md-5",
  "mimalloc",
  "serde",
  "serde_json",

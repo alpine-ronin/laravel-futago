@@ -8,12 +8,132 @@ next_timeout_ms = 2000
 ready_threshold = 200
 
 [[routes]]
-pattern = "GET /"
+pattern = "GET|HEAD /"
 mode = "shadow"
 
 [[routes]]
-pattern = "GET /login"
+pattern = "POST /_ignition/execute-solution"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /_ignition/health-check"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /_ignition/update-config"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /contacts"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /contacts"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /contacts/create"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /contacts/{contact}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /contacts/{contact}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /contacts/{contact}/edit"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /contacts/{contact}/restore"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /img/{path}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /login"
 mode = "shadow"
+
+[[routes]]
+pattern = "POST /login"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /logout"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /organizations"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /organizations"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /organizations/create"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /organizations/{organization}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /organizations/{organization}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /organizations/{organization}/edit"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /organizations/{organization}/restore"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /reports"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /sanctum/csrf-cookie"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /up"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /users"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /users"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /users/create"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /users/{user}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /users/{user}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /users/{user}/edit"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /users/{user}/restore"
+mode = "legacy"
 
 # Resolves the Laravel session user and signs it into X-Futago-Identity for both apps.
 # Needs FUTAGO_IDENTITY_SECRET; read once at startup.

@@ -1,5 +1,8 @@
+use std::path::{Path, PathBuf};
+
 use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
+use md5::{Digest, Md5};
 use serde_json::json;
 
 use crate::{
@@ -43,12 +46,70 @@ impl inertia::Middleware for HandleInertiaRequests {
     }
 
     fn version(&self) -> Option<String> {
-        std::env::var("FUTAGO_INERTIA_VERSION")
-            .ok()
-            .filter(|version| !version.is_empty())
+        if let Some(version) = asset_url_version() {
+            return Some(version);
+        }
+        manifest_version(&legacy_public_path())
     }
 
     fn error_page(&self) -> Option<&str> {
         Some("Error")
+    }
+}
+
+fn asset_url_version() -> Option<String> {
+    std::env::var("ASSET_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+        .map(|url| md5_hex(url.as_bytes()))
+}
+
+fn legacy_public_path() -> PathBuf {
+    std::env::var_os("FUTAGO_LEGACY_PUBLIC").map_or_else(|| PathBuf::from("../legacy/public"), PathBuf::from)
+}
+
+fn manifest_version(public: &Path) -> Option<String> {
+    ["mix-manifest.json", "build/manifest.json"]
+        .iter()
+        .find_map(|name| std::fs::read(public.join(name)).ok())
+        .map(|bytes| md5_hex(&bytes))
+}
+
+fn md5_hex(bytes: &[u8]) -> String {
+    hex::encode(Md5::digest(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    use super::{manifest_version, md5_hex};
+
+    #[test]
+    fn computes_the_md5_laravel_uses_for_the_manifest() {
+        assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
+    }
+
+    #[test]
+    fn prefers_the_mix_manifest_and_falls_back_to_the_vite_manifest() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock after Unix epoch")
+            .as_nanos();
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("futago-inertia-test-{}-{unique}", std::process::id()));
+        fs::create_dir_all(directory.join("build")).expect("create test directory");
+        fs::write(directory.join("build/manifest.json"), "vite").expect("write vite manifest");
+        assert_eq!(manifest_version(&directory), Some(md5_hex(b"vite")));
+
+        fs::write(directory.join("mix-manifest.json"), "mix").expect("write mix manifest");
+        assert_eq!(manifest_version(&directory), Some(md5_hex(b"mix")));
+
+        fs::remove_dir_all(&directory).expect("remove test directory");
     }
 }
