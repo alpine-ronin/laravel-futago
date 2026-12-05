@@ -1,6 +1,6 @@
 # Futago
 
-Futago est un spike pour vérifier progressivement la parité entre une application Laravel PHP et son portage Laravel Rust : le proxy sert PHP en mode `shadow` et compare en arrière-plan les réponses Rust. Les Phases 0 à 7 ont préparé l'environnement, implémenté `futago-diff`, installé Ping CRM, ajouté `futago-graph` avec `futago plan`, construit le proxy shadow, porté la première route Laravel Rust, ajouté les diagnostics et validé un scénario complet de bascule.
+Futago est un spike pour vérifier progressivement la parité entre une application Laravel PHP et son portage Laravel Rust : le proxy sert PHP en mode `shadow` et compare en arrière-plan les réponses Rust. Les Phases 0 à 7 ont préparé l'environnement, implémenté `futago-diff`, installé Ping CRM, ajouté `futago-graph` avec `futago plan`, construit le proxy shadow, porté les premières routes et validé le trafic réel. Le Step 6 du plan courant ajoute la readiness par couverture et le rollback automatique vers PHP.
 
 ## État du spike
 
@@ -11,9 +11,10 @@ Futago est un spike pour vérifier progressivement la parité entre une applicat
 | 2 — Ping CRM et phpgraph | Terminée : Ping CRM épinglée, opérationnelle sur Postgres, graphe généré et schéma documenté |
 | 3 — Graphe et `futago plan` | Terminée : graphe phpgraph lu et routes ordonnées avec score explicable |
 | 4 — Proxy shadow | Terminée : routage legacy/Rust, comparaison shadow bornée, SQLite, health et métriques |
-| 5 — Laravel Rust, première route | Terminée : `GET /` répond avec les mêmes props Inertia que Ping CRM via le header de test local |
+| 5 — Laravel Rust, première route | Terminée : `GET /` répond avec les mêmes props Inertia que Ping CRM via une identité signée |
 | 6 — CLI et trafic | Terminée : `report`, `diff`, `set-mode` et scénario multi-utilisateur GET/HEAD |
 | 7 — Démo | Terminée : parité réelle `GET /` à 100 % sur 200 comparaisons, état `ready`, bascule à chaud en mode `rust` vérifiée |
+| Step 6 — Readiness et rollback | Terminée : couverture multi-utilisateur/HTML/Inertia/query/temps, miroir PHP en mode `rust` et retour automatique en `legacy` |
 
 ## Prérequis observés
 
@@ -115,7 +116,7 @@ Par défaut, le proxy écoute sur `127.0.0.1:8081`, lit `futago.toml` et stocke 
 
 Les routes non déclarées et toutes les méthodes autres que `GET`/`HEAD` sont servies uniquement par PHP. Une route `shadow` envoie la requête (cookies et en-têtes compris) à PHP et à Rust en même temps, renvoie la réponse PHP au client et termine la comparaison en arrière-plan. Au plus `shadow.channel_capacity` comparaisons sont en cours (valeur lue au démarrage); au-delà, la copie est abandonnée et comptée sans attendre. Une requête ou une réponse PHP plus grande que `shadow.max_body_bytes` (1 Mio par défaut) passe sans comparaison et est comptée dans `futago_shadow_oversize_total`. Les routes `legacy` et `rust` transmettent les corps en streaming, sans les bufferiser. Une route `rust` déclarée sert la réponse Rust, sans basculer les méthodes d'écriture vers Rust.
 
-Les endpoints locaux `GET /_futago/health` (état de SQLite) et `GET /_futago/metrics` (Prometheus) ne sont pas transmis aux upstreams. Les résultats détaillés sont enregistrés dans `comparisons`; `route_stats` conserve les compteurs, la série consécutive et l'état `ready`. Les compteurs de copies abandonnées sont visibles immédiatement dans les métriques et écrits périodiquement dans SQLite; les compteurs de corps trop gros restent en mémoire (métriques seulement).
+Les endpoints locaux `GET /_futago/health` (état de SQLite) et `GET /_futago/metrics` (Prometheus) ne sont pas transmis aux upstreams. Les résultats détaillés sont enregistrés dans `comparisons`; `route_stats` conserve les compteurs, la série consécutive et le motif d'un éventuel rollback. `ready` est recalculé avec la configuration active et exige, par défaut, 200 correspondances consécutives, deux utilisateurs signés, un GET HTML, un GET Inertia, deux formes de query et une fenêtre d'au moins 60 s. Les compteurs de copies abandonnées sont visibles immédiatement dans les métriques et écrits périodiquement dans SQLite; les compteurs de corps trop gros restent en mémoire (métriques seulement).
 
 Les routes initiales shadow sont `GET|HEAD /` et `GET|HEAD /login`, premières du plan approuvé. `GET|HEAD /` est portée; `GET|HEAD /login` ne l'est pas encore et produira un écart si elle est appelée en shadow. Les premiers essais Phase 6 avaient révélé un écart entre le `data-page` HTML de PHP et le `<script data-page="app">` de Rust, ainsi qu'une casse différente de `charset` dans `content-type`. En Phase 7, le diff extrait désormais les deux pages Inertia et normalise uniquement la casse insensible du type média et de `charset`; les autres paramètres et props applicatives restent stricts. Les 200 comparaisons réelles de `GET|HEAD /` ont correspondu sans copie abandonnée. Les autres chemins du scénario restent servis uniquement par PHP.
 
@@ -171,7 +172,7 @@ cargo run -p futago-cli -- diff 'GET|HEAD /' --last 5
 cargo run -p futago-cli -- set-mode 'GET|HEAD /' shadow
 ```
 
-`report` affiche le mode, le nombre de comparaisons, le taux de parité, la série consécutive, les p50/p95 de latence legacy/Rust, l'état `ready` et les copies abandonnées. Les percentiles sont calculés par rang le plus proche à partir de toutes les comparaisons enregistrées. `diff` montre les derniers écarts (cinq par défaut), marque explicitement le fallback HTML comme dégradé et colore le statut/les valeurs dans un terminal; la couleur est désactivée si la sortie est redirigée ou si `NO_COLOR` est défini. `set-mode` modifie atomiquement le mode de la route déclarée en préservant les commentaires TOML. Le passage à `rust` est refusé jusqu'à l'état `ready` (200 correspondances consécutives dans la configuration initiale), sauf avec `--force`.
+`report` affiche le mode, le nombre de comparaisons, le taux de parité, la série consécutive, les p50/p95 de latence legacy/Rust, l'état `ready`, les copies abandonnées et les raisons de non-readiness ou de rollback. Une route configurée `rust` mais automatiquement repliée s'affiche `legacy*`. Les percentiles sont calculés par rang le plus proche à partir de toutes les comparaisons enregistrées. `diff` montre les derniers écarts (cinq par défaut), marque explicitement le fallback HTML comme dégradé et colore le statut/les valeurs dans un terminal; la couleur est désactivée si la sortie est redirigée ou si `NO_COLOR` est défini. `set-mode` modifie atomiquement le mode de la route déclarée en préservant les commentaires TOML. Le passage à `rust` est refusé jusqu'à ce que tous les critères de couverture soient remplis, sauf avec `--force`; réappliquer le mode courant `rust` efface un rollback automatique.
 
 Après avoir démarré Postgres, Ping CRM, Laravel Rust et le proxy comme décrit ci-dessus, générer un scénario court avec deux utilisateurs semés :
 
@@ -180,11 +181,11 @@ scripts/traffic.sh
 # Ou : scripts/traffic.sh http://127.0.0.1:8081 johndoe@example.com:secret autre@example.com:password
 ```
 
-Le script vérifie la santé du proxy, se connecte avec chaque compte par `POST /login` à travers le proxy (un cookie jar par compte), lit la version Inertia courante depuis la page PHP servie par le proxy pour construire une navigation Inertia valide vers `GET /`, puis envoie par le proxy des GET sur les listes filtrées/paginées et pages d'édition de contacts, organisations et utilisateurs, ainsi qu'un HEAD sur `/`. Il ne fait aucune écriture. `FUTAGO_PROXY_URL` remplace l'adresse par défaut. Sans argument, les comptes sont `johndoe@example.com:secret` et l'utilisateur semé `2` (email lu dans Postgres, mot de passe `password` de la factory); d'autres comptes `email:password` peuvent être fournis en arguments.
+Le script vérifie la santé du proxy, se connecte avec chaque compte par `POST /login` à travers le proxy (un cookie jar par compte), lit la version Inertia courante directement depuis PHP (`FUTAGO_LEGACY_URL`, défaut `http://127.0.0.1:8000`), puis envoie par le proxy un GET HTML sur `/`, deux GET Inertia sur `/` avec des formes de query différentes, des GET sur les listes filtrées/paginées et pages d'édition, ainsi qu'un HEAD sur `/`. Il ne fait aucune écriture. Pour collecter la readiness, garder la route en mode `shadow`; le script envoie uniquement des requêtes sûres. `FUTAGO_PROXY_URL` remplace l'adresse par défaut du proxy. Sans argument, les comptes sont `johndoe@example.com:secret` et l'utilisateur semé `2` (email lu dans Postgres, mot de passe `password` de la factory); d'autres comptes `email:password` peuvent être fournis en arguments.
 
-## Démo complète : shadow → ready → rust (Phase 7)
+## Démo complète : shadow → coverage-ready → rust (Phase 7 et Step 6)
 
-Cette démo suppose que Postgres, Ping CRM et ses assets sont déjà préparés, et que les dépendances Rust ont été téléchargées. La configuration initiale laisse `GET|HEAD /` en `shadow` et demande 200 correspondances consécutives. Depuis la racine, lancer Laravel Rust dans un premier terminal :
+Cette démo suppose que Postgres, Ping CRM et ses assets sont déjà préparés, et que les dépendances Rust ont été téléchargées. La configuration laisse `GET|HEAD /` en `shadow` et exige les critères de couverture documentés plus haut. Depuis la racine, lancer Laravel Rust dans un premier terminal sur un port libre (par exemple `8092` si `8080` est déjà occupé) :
 
 ```sh
 cd apps/next
@@ -192,30 +193,33 @@ export FUTAGO_IDENTITY_SECRET=$(sed -n 's/^FUTAGO_IDENTITY_SECRET=//p' ../legacy
 APP_ENV=local \
 DATABASE_URL='postgres://pingcrm:pingcrm@127.0.0.1:5432/pingcrm' \
 SESSION_DRIVER=memory \
-cargo run -- serve --host 127.0.0.1 --port 8080
+cargo run -- serve --host 127.0.0.1 --port 8092
 ```
 
 Dans un second terminal à la racine, démarrer le proxy avec le même secret :
 
 ```sh
+mkdir -p .futago
+sed 's|^next = "http://127.0.0.1:8080"|next = "http://127.0.0.1:8092"|' futago.toml > .futago/phase6.toml
+export FUTAGO_CONFIG=.futago/phase6.toml
 export FUTAGO_IDENTITY_SECRET=$(sed -n 's/^FUTAGO_IDENTITY_SECRET=//p' apps/legacy/.env)
 cargo run -p futago-proxy
 ```
 
-Dans un troisième terminal à la racine, exécuter des scénarios sûrs avec les utilisateurs semés `1` et `2`, connectés par le vrai formulaire de login (chaque passage envoie un GET HTML et deux GET Inertia vers `/`, soit trois comparaisons) :
+Dans un troisième terminal à la racine, exécuter des scénarios sûrs avec les utilisateurs semés `1` et `2`, connectés par le vrai formulaire de login. Chaque passage envoie le GET HTML, deux GET Inertia aux formes de query distinctes et un HEAD sur `/`, en plus des autres pages de lecture :
 
 ```sh
+export FUTAGO_CONFIG=.futago/phase6.toml
 set -e
 for round in $(seq 1 100); do
     scripts/traffic.sh http://127.0.0.1:8081 >/dev/null
 done
-cargo run -p futago-cli -- report
-cargo run -p futago-cli -- diff 'GET|HEAD /' --last 5
-cargo run -p futago-cli -- set-mode 'GET|HEAD /' rust
-scripts/traffic.sh http://127.0.0.1:8081
+FUTAGO_CONFIG="$FUTAGO_CONFIG" cargo run -p futago-cli -- report
+FUTAGO_CONFIG="$FUTAGO_CONFIG" cargo run -p futago-cli -- diff 'GET|HEAD /' --last 5
+FUTAGO_CONFIG="$FUTAGO_CONFIG" cargo run -p futago-cli -- set-mode 'GET|HEAD /' rust
 ```
 
-Le basculement est refusé tant que `report` n'indique pas `ready=yes`; ne pas utiliser `--force` pour la démo. Le trafic final vérifie que le proxy sert toujours des réponses `200` après la bascule. Pour réinitialiser la démo, exécuter `cargo run -p futago-cli -- set-mode 'GET|HEAD /' shadow`. Sur l'environnement de validation, les 99 passages supplémentaires nécessaires après deux requêtes initiales ont pris `59 s`; le résultat a été 200/200 correspondances, streak `200`, `dropped=0`, legacy p50/p95 `18.0/23.5 ms` et Rust `4.1/6.1 ms`. Ce scénario local n'est pas un test de charge et ces latences ne sont pas des conclusions de performance.
+Le basculement est refusé tant que `report` n'indique pas `ready=yes`; ne pas utiliser `--force` pour la démo. Après le basculement, valider une requête isolée; le script de trafic complet est à exécuter en `shadow`, car le miroir PHP asynchrone en mode `rust` peut chevaucher la lecture du fichier de session. Pour réinitialiser la démo, exécuter `cargo run -p futago-cli -- set-mode 'GET|HEAD /' shadow`. La mesure historique Phase 7 de 200/200 correspondances et `ready=yes` utilisait le critère précédent (streak seul); Step 6 exige désormais également la diversité et la fenêtre temporelle, donc cette ancienne mesure ne valide pas les nouveaux critères. Les latences historiques restent un scénario local, pas un test de charge ni une conclusion de performance.
 
 ## Laravel Rust : première route
 
@@ -258,6 +262,7 @@ cargo test --workspace
 - Seule `GET /` est portée côté Rust; `GET /login` reste en shadow sans portage et n'est pas couverte par la parité validée. Les listes et pages d'édition restent en mode legacy.
 - Le proxy ne réplique que `GET` et `HEAD`; les écritures (`POST`, `PUT`, `PATCH`, `DELETE`) restent toujours sur PHP pour éviter les doubles effets de bord.
 - L'identité vient de la session PHP via le proxy; Rust ne lit pas lui-même le cookie Laravel et ne gère que les ids utilisateur entiers du driver `file` (sérialisation PHP). Le kit bento cible toujours Laravel Rust `0.1.4`, alors que l'app validée utilise `0.2.0`.
+- En mode `rust`, le client peut recevoir la réponse Rust avant que le miroir PHP ait fini de réécrire sa session. La lecture sans verrou du fichier peut alors produire un header signé absent et un `401` Rust; la piste `flock` documentée dans `FINDINGS.md` reste à traiter.
 - `futago env` compare les copies par comptes de lignes, pas par une empreinte complète; les applications sont détachées et non supervisées, et le template n'est pas rafraîchi quand le seed change (`FUTAGO_ENV_REFRESH_TEMPLATE=1` pour le reconstruire).
 - Seule une mesure de charge locale existe (`oha`, 30 s à 50 req/s sur `GET /`, voir `FINDINGS.md`); aucune mesure mémoire ou de performance représentative n'a été effectuée.
 

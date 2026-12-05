@@ -200,7 +200,7 @@ pub(crate) fn print_help(command: Option<&str>) {
             "Usage: futago diff <route> [--last N]\n\nShows the newest differences for a configured route (default: 5)."
         ),
         Some("set-mode") => println!(
-            "Usage: futago set-mode <pattern> <mode> [--force]\n\nUpdates a configured route mode while preserving TOML comments. Switching to `rust` requires the route to be ready unless --force is given."
+            "Usage: futago set-mode <pattern> <mode> [--force]\n\nUpdates a configured route mode while preserving TOML comments. Switching to `rust` requires coverage readiness unless --force is given; setting a route to its current mode clears an automatic rollback."
         ),
         Some("routes") => println!(
             "Usage: futago routes sync [--help]\n\nRebuilds the [[routes]] table from `php artisan route:list --json`, keeping the mode of equivalent existing patterns."
@@ -218,7 +218,7 @@ pub(crate) async fn run_report() -> anyhow::Result<()> {
     let root = env::current_dir().context("could not determine the current directory")?;
     let config = load_config(&config_path())?;
     let store = open_store(&root).await?;
-    let stats = store.all_route_stats().await?;
+    let stats = store.all_route_stats(config.shadow).await?;
     let stats_by_route: HashMap<String, RouteStats> = stats
         .into_iter()
         .map(|stats| (stats.route.clone(), stats))
@@ -280,16 +280,23 @@ pub(crate) async fn run_set_mode(
         .find(|route| route.pattern == pattern)
         .with_context(|| format!("route `{pattern}` is not declared in {}", path.display()))?;
     let current_mode = route.mode;
+    let root = env::current_dir().context("could not determine the current directory")?;
+    let store = open_store(&root).await?;
     if current_mode == mode {
+        if mode == RouteMode::Rust
+            && let Some(reason) = store.auto_rollback_reason(pattern).await?
+        {
+            store.clear_auto_rollback(pattern).await?;
+            println!("Cleared automatic rollback for `{pattern}`: {reason}");
+            return Ok(());
+        }
         println!("Route `{pattern}` is already in {} mode.", mode_name(mode));
         return Ok(());
     }
 
     if mode == RouteMode::Rust && !force {
-        let root = env::current_dir().context("could not determine the current directory")?;
-        let store = open_store(&root).await?;
         let ready = store
-            .route_stats(pattern)
+            .route_stats(pattern, config.shadow)
             .await?
             .is_some_and(|stats| stats.ready);
         require_ready_for_rust(mode, force, ready)?;
@@ -297,6 +304,7 @@ pub(crate) async fn run_set_mode(
 
     let updated = update_mode_in_toml(&input, pattern, mode)?;
     write_config_atomically(&path, updated.as_bytes())?;
+    store.clear_auto_rollback(pattern).await?;
     println!(
         "Changed route `{pattern}` from {} to {}.",
         mode_name(current_mode),
@@ -329,13 +337,15 @@ fn empty_stats(route: &str) -> RouteStats {
         consecutive_matches: 0,
         dropped: 0,
         ready: false,
+        readiness_reason: "no comparisons".to_owned(),
+        rollback_reason: None,
     }
 }
 
 fn require_ready_for_rust(mode: RouteMode, force: bool, ready: bool) -> anyhow::Result<()> {
     ensure!(
         mode != RouteMode::Rust || force || ready,
-        "route is not ready; collect enough consecutive matching comparisons or use --force"
+        "route is not ready; satisfy the matching-streak and coverage requirements or use --force"
     );
     Ok(())
 }
@@ -453,10 +463,15 @@ fn format_report(rows: &[ReportRow]) -> String {
                 )
             },
         );
+        let mode = if row.mode == RouteMode::Rust && row.stats.rollback_reason.is_some() {
+            "legacy*"
+        } else {
+            mode_name(row.mode)
+        };
         output.push_str(&format!(
             "{:<36} {:<7} {:>8} {:>8} {:>8} {:>18} {:>18} {:>5} {:>7}\n",
             row.route,
-            mode_name(row.mode),
+            mode,
             row.stats.total,
             parity,
             row.stats.consecutive_matches,
@@ -465,6 +480,12 @@ fn format_report(rows: &[ReportRow]) -> String {
             if row.stats.ready { "yes" } else { "no" },
             row.stats.dropped
         ));
+        if !row.stats.ready {
+            output.push_str(&format!("  readiness: {}\n", row.stats.readiness_reason));
+        }
+        if let Some(reason) = &row.stats.rollback_reason {
+            output.push_str(&format!("  auto rollback: {reason}\n"));
+        }
     }
     output
 }
@@ -622,6 +643,8 @@ mod tests {
                 consecutive_matches: 2,
                 dropped: 5,
                 ready: false,
+                readiness_reason: "missing Inertia".to_owned(),
+                rollback_reason: None,
             },
             latency: Some(futago_proxy::LatencyPercentiles {
                 legacy_p50_ms: 2.0,
@@ -636,6 +659,32 @@ mod tests {
         assert!(report.contains("2.0/4.0 ms"));
         assert!(report.contains("3.0/6.0 ms"));
         assert!(report.contains("5"));
+        assert!(report.contains("readiness: missing Inertia"));
+    }
+
+    #[test]
+    fn report_shows_effective_legacy_mode_and_automatic_rollback_reason() {
+        let report = format_report(&[ReportRow {
+            route: "GET /".to_owned(),
+            mode: RouteMode::Rust,
+            stats: RouteStats {
+                route: "GET /".to_owned(),
+                total: 10,
+                matched: 8,
+                mismatched: 2,
+                consecutive_matches: 0,
+                dropped: 0,
+                ready: false,
+                readiness_reason: "matches 0/200".to_owned(),
+                rollback_reason: Some(
+                    "Rust error rate 3/5 (60%) reached the 50% threshold".to_owned(),
+                ),
+            },
+            latency: None,
+        }]);
+
+        assert!(report.contains("legacy*"));
+        assert!(report.contains("auto rollback: Rust error rate 3/5 (60%)"));
     }
 
     #[test]

@@ -6,6 +6,7 @@ usage() {
     printf 'Usage: %s [proxy-base-url] [email:password ...]\n' "${0##*/}"
     printf 'Defaults: http://127.0.0.1:8081, johndoe@example.com:secret and the seeded user 2 with password `password`.\n'
     printf 'Each account logs in through the proxy; the proxy signs its session user for both apps.\n'
+    printf 'FUTAGO_LEGACY_URL selects the PHP base URL used to read the current Inertia asset version.\n'
 }
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
@@ -19,6 +20,7 @@ if ! command -v curl >/dev/null 2>&1; then
 fi
 
 proxy_url=${1:-${FUTAGO_PROXY_URL:-http://127.0.0.1:8081}}
+legacy_url=${FUTAGO_LEGACY_URL:-http://127.0.0.1:8000}
 if (( $# > 0 )); then
     shift
 fi
@@ -32,6 +34,9 @@ case "$proxy_url" in
 esac
 while [[ "$proxy_url" == */ ]]; do
     proxy_url=${proxy_url%/}
+done
+while [[ "$legacy_url" == */ ]]; do
+    legacy_url=${legacy_url%/}
 done
 
 if (( $# > 0 )); then
@@ -98,8 +103,8 @@ read_inertia_version() {
     if ! page=$(curl --silent --show-error --fail --connect-timeout 2 --max-time 10 \
         --cookie "$jar_dir/0" --cookie-jar "$jar_dir/0" \
         --header 'Accept: text/html' \
-        "$proxy_url/"); then
-        printf 'Could not read the PHP Inertia page version through %s\n' "$proxy_url" >&2
+        "$legacy_url/"); then
+        printf 'Could not read the PHP Inertia page version from %s\n' "$legacy_url" >&2
         return 1
     fi
     if [[ "$page" =~ $version_pattern ]]; then
@@ -156,6 +161,7 @@ request_head() {
 
 request_inertia_dashboard() {
     local user_id=$1
+    local path=${2:-/}
     local status
 
     if ! status=$(curl "${curl_args[@]}" \
@@ -164,19 +170,20 @@ request_inertia_dashboard() {
         --header "X-Inertia-Version: $inertia_version" \
         --header 'X-Requested-With: XMLHttpRequest' \
         --header 'Accept: application/json' \
-        "$proxy_url/"); then
-        printf 'Inertia GET / failed for user %s\n' "$user_id" >&2
+        "$proxy_url$path"); then
+        printf 'Inertia GET %s failed for user %s\n' "$path" "$user_id" >&2
         return 1
     fi
     if [[ ! "$status" =~ ^2[0-9][0-9]$ ]]; then
-        printf 'Inertia GET / returned HTTP %s for user %s\n' "$status" "$user_id" >&2
+        printf 'Inertia GET %s returned HTTP %s for user %s\n' "$path" "$status" "$user_id" >&2
         return 1
     fi
-    printf 'GET  %-44s user=%-6s HTTP %s\n' '/ (Inertia)' "$user_id" "$status"
+    printf 'GET  %-44s user=%-6s HTTP %s\n' "$path (Inertia)" "$user_id" "$status"
 }
 
 for user_id in "${!accounts[@]}"; do
     request_inertia_dashboard "$user_id"
+    request_inertia_dashboard "$user_id" "/?futago_readiness=1"
     request_get "$user_id" "/contacts"
     request_get "$user_id" "/contacts?search=a&trashed=with&page=2"
     request_get "$user_id" "/contacts/1/edit"
@@ -187,4 +194,5 @@ for user_id in "${!accounts[@]}"; do
     request_get "$user_id" "/users/1/edit"
 done
 
+request_get 0 "/"
 request_head 0 "/"

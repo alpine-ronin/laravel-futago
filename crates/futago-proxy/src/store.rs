@@ -12,6 +12,8 @@ use sqlx::{
 };
 use thiserror::Error;
 
+use crate::config::ShadowConfig;
+
 /// SQLite comparison database errors.
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -29,7 +31,7 @@ pub enum StoreError {
     InvalidLimit,
 }
 
-/// One route's persisted comparison counters and readiness streak.
+/// One route's persisted comparison counters and current readiness state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteStats {
     /// Route pattern used to group comparisons.
@@ -44,8 +46,19 @@ pub struct RouteStats {
     pub consecutive_matches: u64,
     /// Mirror requests dropped because the bounded queue was full or closed.
     pub dropped: u64,
-    /// Whether the current streak meets the configured ready threshold.
+    /// Whether the current matching streak meets all configured coverage requirements.
     pub ready: bool,
+    /// Current readiness blockers, or a confirmation that coverage requirements are met.
+    pub readiness_reason: String,
+    /// Reason an automatic Rust-to-legacy rollback was activated, if any.
+    pub rollback_reason: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RequestCoverage {
+    pub user_id: Option<u64>,
+    pub representation: &'static str,
+    pub query_shape: String,
 }
 
 /// A stored diff result, ordered newest-first by the query API.
@@ -106,6 +119,9 @@ impl ComparisonStore {
                 matched INTEGER NOT NULL,
                 differences_json TEXT NOT NULL,
                 body_kind TEXT NOT NULL,
+                user_id TEXT,
+                representation TEXT NOT NULL DEFAULT 'other',
+                query_shape TEXT NOT NULL DEFAULT '',
                 legacy_latency_ms REAL NOT NULL,
                 next_latency_ms REAL NOT NULL
             )",
@@ -125,8 +141,42 @@ impl ComparisonStore {
                 mismatched INTEGER NOT NULL DEFAULT 0,
                 consecutive_matches INTEGER NOT NULL DEFAULT 0,
                 dropped INTEGER NOT NULL DEFAULT 0,
-                ready INTEGER NOT NULL DEFAULT 0
+                ready INTEGER NOT NULL DEFAULT 0,
+                rollback_reason TEXT
             )",
+        )
+        .execute(&pool)
+        .await?;
+        ensure_column(&pool, "comparisons", "user_id", "TEXT").await?;
+        ensure_column(
+            &pool,
+            "comparisons",
+            "representation",
+            "TEXT NOT NULL DEFAULT 'other'",
+        )
+        .await?;
+        ensure_column(
+            &pool,
+            "comparisons",
+            "query_shape",
+            "TEXT NOT NULL DEFAULT ''",
+        )
+        .await?;
+        ensure_column(&pool, "route_stats", "rollback_reason", "TEXT").await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS rust_health (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                route TEXT NOT NULL,
+                recorded_at_ms INTEGER NOT NULL,
+                failed INTEGER NOT NULL,
+                status_code INTEGER,
+                error TEXT
+            )",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS rust_health_route_id ON rust_health(route, id DESC)",
         )
         .execute(&pool)
         .await?;
@@ -142,35 +192,151 @@ impl ComparisonStore {
         Ok(())
     }
 
+    pub(crate) async fn record_rust_result(
+        &self,
+        route: &str,
+        status: Option<u16>,
+        error: Option<&str>,
+        config: ShadowConfig,
+    ) -> Result<Option<String>, StoreError> {
+        let failed = status.is_none_or(|status| status >= 500);
+        let recorded_at_ms = current_time_ms();
+        let window = i64::try_from(config.rollback_window_requests).unwrap_or(i64::MAX);
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO rust_health (route, recorded_at_ms, failed, status_code, error)
+            VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(route)
+        .bind(recorded_at_ms)
+        .bind(i64::from(failed))
+        .bind(status.map(i64::from))
+        .bind(error)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query(
+            "DELETE FROM rust_health WHERE route = ?1 AND id NOT IN (
+                SELECT id FROM rust_health WHERE route = ?1 ORDER BY id DESC LIMIT ?2
+            )",
+        )
+        .bind(route)
+        .bind(window)
+        .execute(&mut *transaction)
+        .await?;
+        let samples = sqlx::query("SELECT failed FROM rust_health WHERE route = ?1")
+            .bind(route)
+            .fetch_all(&mut *transaction)
+            .await?;
+        let failures = samples
+            .iter()
+            .filter_map(|row| row.try_get::<i64, _>("failed").ok())
+            .filter(|failed| *failed != 0)
+            .count();
+        let sample_count = samples.len();
+        let min_samples = usize::try_from(config.rollback_min_requests).unwrap_or(usize::MAX);
+        let error_rate = u128::try_from(failures).unwrap_or(u128::MAX) * 100
+            / u128::try_from(sample_count.max(1)).unwrap_or(u128::MAX);
+        let rollback_reason = (sample_count >= min_samples
+            && error_rate >= u128::from(config.rollback_error_rate_percent))
+        .then(|| {
+            format!(
+                "Rust error rate {failures}/{sample_count} ({error_rate}%) reached the {}% threshold over the latest {} requests",
+                config.rollback_error_rate_percent, config.rollback_window_requests
+            )
+        });
+        if let Some(reason) = &rollback_reason {
+            sqlx::query(
+                "INSERT INTO route_stats (route, rollback_reason) VALUES (?1, ?2)
+                ON CONFLICT(route) DO UPDATE SET
+                    rollback_reason = COALESCE(route_stats.rollback_reason, excluded.rollback_reason)",
+            )
+            .bind(route)
+            .bind(reason)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        let existing_reason = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT rollback_reason FROM route_stats WHERE route = ?1",
+        )
+        .bind(route)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .flatten();
+        transaction.commit().await?;
+        Ok(existing_reason)
+    }
+
+    /// Clears a route's automatic rollback and its recent Rust health samples.
+    pub async fn clear_auto_rollback(&self, route: &str) -> Result<(), StoreError> {
+        sqlx::query("UPDATE route_stats SET rollback_reason = NULL WHERE route = ?1")
+            .bind(route)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM rust_health WHERE route = ?1")
+            .bind(route)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Reads the persisted reason a route was automatically rolled back.
+    pub async fn auto_rollback_reason(&self, route: &str) -> Result<Option<String>, StoreError> {
+        Ok(sqlx::query_scalar::<_, Option<String>>(
+            "SELECT rollback_reason FROM route_stats WHERE route = ?1",
+        )
+        .bind(route)
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten())
+    }
+
     pub(crate) async fn record_comparison(
         &self,
         route: &str,
         outcome: &DiffOutcome,
         legacy_latency_ms: f64,
         next_latency_ms: f64,
-        ready_threshold: u64,
+        coverage: &RequestCoverage,
+    ) -> Result<(), StoreError> {
+        let recorded_at_ms = current_time_ms();
+        self.record_comparison_at(
+            route,
+            outcome,
+            legacy_latency_ms,
+            next_latency_ms,
+            coverage,
+            recorded_at_ms,
+        )
+        .await
+    }
+
+    async fn record_comparison_at(
+        &self,
+        route: &str,
+        outcome: &DiffOutcome,
+        legacy_latency_ms: f64,
+        next_latency_ms: f64,
+        coverage: &RequestCoverage,
+        recorded_at_ms: i64,
     ) -> Result<(), StoreError> {
         let differences = serde_json::to_string(&outcome.differences)?;
         let body_kind = serde_json::to_string(&outcome.body_kind)?;
-        let recorded_at_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-            .try_into()
-            .unwrap_or(i64::MAX);
-        let threshold = i64::try_from(ready_threshold).unwrap_or(i64::MAX);
         let mut transaction = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO comparisons (
                 route, recorded_at_ms, matched, differences_json, body_kind,
+                user_id, representation, query_shape,
                 legacy_latency_ms, next_latency_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )
         .bind(route)
         .bind(recorded_at_ms)
         .bind(i64::from(outcome.matched))
         .bind(differences)
         .bind(body_kind)
+        .bind(coverage.user_id.map(|user_id| user_id.to_string()))
+        .bind(coverage.representation)
+        .bind(&coverage.query_shape)
         .bind(legacy_latency_ms)
         .bind(next_latency_ms)
         .execute(&mut *transaction)
@@ -180,19 +346,17 @@ impl ComparisonStore {
         sqlx::query(
             "INSERT INTO route_stats (
                 route, total, matched, mismatched, consecutive_matches, ready
-            ) VALUES (?1, 1, ?2, 1 - ?2, ?2, ?2 >= ?3)
+            ) VALUES (?1, 1, ?2, 1 - ?2, ?2, 0)
             ON CONFLICT(route) DO UPDATE SET
                 total = total + 1,
                 matched = matched + excluded.matched,
                 mismatched = mismatched + excluded.mismatched,
                 consecutive_matches = CASE WHEN excluded.matched = 1
                     THEN consecutive_matches + 1 ELSE 0 END,
-                ready = (CASE WHEN excluded.matched = 1
-                    THEN consecutive_matches + 1 ELSE 0 END) >= ?3",
+                ready = 0",
         )
         .bind(route)
         .bind(i64::from(outcome.matched))
-        .bind(threshold)
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
@@ -216,27 +380,127 @@ impl ComparisonStore {
         Ok(())
     }
 
-    /// Reads persisted statistics for a route.
-    pub async fn route_stats(&self, route: &str) -> Result<Option<RouteStats>, StoreError> {
+    /// Reads persisted statistics for a route using the current coverage thresholds.
+    pub async fn route_stats(
+        &self,
+        route: &str,
+        config: ShadowConfig,
+    ) -> Result<Option<RouteStats>, StoreError> {
         let row = sqlx::query(
-            "SELECT route, total, matched, mismatched, consecutive_matches, dropped, ready
+            "SELECT route, total, matched, mismatched, consecutive_matches, dropped, ready,
+                rollback_reason
             FROM route_stats WHERE route = ?1",
         )
         .bind(route)
         .fetch_optional(&self.pool)
         .await?;
-        row.map(route_stats_from_row).transpose()
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let mut stats = route_stats_from_row(row)?;
+        self.update_readiness(&mut stats, config).await?;
+        Ok(Some(stats))
     }
 
-    /// Reads persisted statistics for all routes.
-    pub async fn all_route_stats(&self) -> Result<Vec<RouteStats>, StoreError> {
+    /// Reads persisted statistics for all routes using the current coverage thresholds.
+    pub async fn all_route_stats(
+        &self,
+        config: ShadowConfig,
+    ) -> Result<Vec<RouteStats>, StoreError> {
         let rows = sqlx::query(
-            "SELECT route, total, matched, mismatched, consecutive_matches, dropped, ready
+            "SELECT route, total, matched, mismatched, consecutive_matches, dropped, ready,
+                rollback_reason
             FROM route_stats ORDER BY route",
         )
         .fetch_all(&self.pool)
         .await?;
-        rows.into_iter().map(route_stats_from_row).collect()
+        let mut stats = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut route_stats = route_stats_from_row(row)?;
+            self.update_readiness(&mut route_stats, config).await?;
+            stats.push(route_stats);
+        }
+        Ok(stats)
+    }
+
+    async fn update_readiness(
+        &self,
+        stats: &mut RouteStats,
+        config: ShadowConfig,
+    ) -> Result<(), StoreError> {
+        let row = sqlx::query(
+            "SELECT
+                COUNT(DISTINCT user_id) AS users,
+                MAX(CASE WHEN representation = 'html' THEN 1 ELSE 0 END) AS has_html,
+                MAX(CASE WHEN representation = 'inertia' THEN 1 ELSE 0 END) AS has_inertia,
+                COUNT(DISTINCT query_shape) AS query_shapes,
+                MIN(recorded_at_ms) AS first_at_ms,
+                MAX(recorded_at_ms) AS last_at_ms
+            FROM comparisons
+            WHERE route = ?1 AND matched = 1
+                AND id > COALESCE((
+                    SELECT MAX(id) FROM comparisons WHERE route = ?1 AND matched = 0
+                ), 0)",
+        )
+        .bind(&stats.route)
+        .fetch_one(&self.pool)
+        .await?;
+        let users = as_u64(row.try_get("users")?);
+        let has_html = row
+            .try_get::<Option<i64>, _>("has_html")?
+            .unwrap_or_default()
+            != 0;
+        let has_inertia = row
+            .try_get::<Option<i64>, _>("has_inertia")?
+            .unwrap_or_default()
+            != 0;
+        let query_shapes = as_u64(row.try_get("query_shapes")?);
+        let first_at_ms = row.try_get::<Option<i64>, _>("first_at_ms")?;
+        let last_at_ms = row.try_get::<Option<i64>, _>("last_at_ms")?;
+        let window_ms = first_at_ms
+            .zip(last_at_ms)
+            .map_or(0, |(first, last)| last.saturating_sub(first));
+        let required_window_ms = config
+            .ready_min_window_seconds
+            .saturating_mul(1_000)
+            .min(i64::MAX as u64) as i64;
+
+        let mut blockers = Vec::new();
+        if stats.consecutive_matches < config.ready_threshold {
+            blockers.push(format!(
+                "matches {}/{}",
+                stats.consecutive_matches, config.ready_threshold
+            ));
+        }
+        if users < config.ready_min_users {
+            blockers.push(format!("users {users}/{}", config.ready_min_users));
+        }
+        if !has_html {
+            blockers.push("missing HTML".to_owned());
+        }
+        if !has_inertia {
+            blockers.push("missing Inertia".to_owned());
+        }
+        if query_shapes < config.ready_min_query_shapes {
+            blockers.push(format!(
+                "query shapes {query_shapes}/{}",
+                config.ready_min_query_shapes
+            ));
+        }
+        if window_ms < required_window_ms {
+            blockers.push(format!(
+                "time window {:.1}/{:.1}s",
+                window_ms as f64 / 1_000.0,
+                config.ready_min_window_seconds
+            ));
+        }
+        stats.ready = blockers.is_empty();
+        stats.readiness_reason = if stats.ready {
+            "coverage requirements met".to_owned()
+        } else {
+            blockers.join(", ")
+        };
+        Ok(())
     }
 
     /// Calculates nearest-rank p50 and p95 latency from all comparisons for a route.
@@ -307,6 +571,38 @@ impl ComparisonStore {
     }
 }
 
+async fn ensure_column(
+    pool: &SqlitePool,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), StoreError> {
+    let rows = sqlx::query(&format!("PRAGMA table_info({table})"))
+        .fetch_all(pool)
+        .await?;
+    let exists = rows.iter().any(|row| {
+        row.try_get::<String, _>("name")
+            .is_ok_and(|name| name == column)
+    });
+    if !exists {
+        sqlx::query(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+        ))
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+fn current_time_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(i64::MAX)
+}
+
 fn nearest_rank_percentile(values: &mut [f64], percentile: f64) -> f64 {
     values.sort_by(f64::total_cmp);
     let rank = (values.len() as f64 * percentile).ceil() as usize;
@@ -325,15 +621,21 @@ fn route_stats_from_row(row: SqliteRow) -> Result<RouteStats, StoreError> {
         mismatched: as_u64(row.try_get("mismatched")?),
         consecutive_matches: as_u64(row.try_get("consecutive_matches")?),
         dropped: as_u64(row.try_get("dropped")?),
-        ready: row.try_get::<i64, _>("ready")? != 0,
+        ready: false,
+        readiness_reason: String::new(),
+        rollback_reason: row.try_get("rollback_reason")?,
     })
 }
 
 pub(crate) fn upstream_failure(error: impl Into<Value>) -> DiffOutcome {
+    upstream_failure_on("next", error)
+}
+
+pub(crate) fn upstream_failure_on(upstream: &str, error: impl Into<Value>) -> DiffOutcome {
     DiffOutcome {
         matched: false,
         differences: vec![Difference {
-            path: "upstream:next".to_owned(),
+            path: format!("upstream:{upstream}"),
             legacy: None,
             next: Some(error.into()),
         }],
@@ -344,8 +646,31 @@ pub(crate) fn upstream_failure(error: impl Into<Value>) -> DiffOutcome {
 #[cfg(test)]
 mod tests {
     use futago_diff::{BodyKind, DiffOutcome};
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-    use super::ComparisonStore;
+    use crate::config::ShadowConfig;
+
+    use super::{ComparisonStore, RequestCoverage};
+
+    fn coverage(
+        user_id: Option<u64>,
+        representation: &'static str,
+        query_shape: &str,
+    ) -> RequestCoverage {
+        RequestCoverage {
+            user_id,
+            representation,
+            query_shape: query_shape.to_owned(),
+        }
+    }
+
+    fn outcome(matched: bool) -> DiffOutcome {
+        DiffOutcome {
+            matched,
+            differences: Vec::new(),
+            body_kind: BodyKind::Empty,
+        }
+    }
 
     #[tokio::test]
     async fn streak_counts_consecutive_matches_and_resets_on_a_mismatch() {
@@ -354,26 +679,199 @@ mod tests {
             .expect("open in-memory store");
         let mut streaks = Vec::new();
         for matched in [true, true, false, true] {
-            let outcome = DiffOutcome {
-                matched,
-                differences: Vec::new(),
-                body_kind: BodyKind::Empty,
-            };
             store
-                .record_comparison("GET /", &outcome, 1.0, 1.0, 2)
+                .record_comparison(
+                    "GET /",
+                    &outcome(matched),
+                    1.0,
+                    1.0,
+                    &coverage(None, "other", ""),
+                )
                 .await
                 .expect("record comparison");
             let stats = store
-                .route_stats("GET /")
+                .route_stats("GET /", ShadowConfig::default())
                 .await
                 .expect("query stats")
                 .expect("route has stats");
             streaks.push((stats.consecutive_matches, stats.ready));
         }
 
-        assert_eq!(streaks, [(1, false), (2, true), (0, false), (1, false)]);
-        let stats = store.route_stats("GET /").await.unwrap().unwrap();
+        assert_eq!(streaks, [(1, false), (2, false), (0, false), (1, false)]);
+        let stats = store
+            .route_stats("GET /", ShadowConfig::default())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!((stats.total, stats.matched, stats.mismatched), (4, 3, 1));
+    }
+
+    #[tokio::test]
+    async fn readiness_uses_streak_coverage_and_current_thresholds() {
+        let store = ComparisonStore::open("sqlite::memory:")
+            .await
+            .expect("open in-memory store");
+        let config = ShadowConfig {
+            ready_threshold: 3,
+            ready_min_users: 2,
+            ready_min_query_shapes: 2,
+            ready_min_window_seconds: 60,
+            ..ShadowConfig::default()
+        };
+        for (timestamp, coverage) in [
+            (0, coverage(Some(1), "html", "<none>")),
+            (30_000, coverage(Some(2), "html", "filter")),
+            (60_000, coverage(Some(2), "inertia", "filter")),
+        ] {
+            store
+                .record_comparison_at("GET /", &outcome(true), 1.0, 1.0, &coverage, timestamp)
+                .await
+                .expect("record comparison with coverage");
+        }
+
+        let stats = store
+            .route_stats("GET /", config)
+            .await
+            .expect("query readiness")
+            .expect("route has stats");
+        assert!(stats.ready);
+        assert_eq!(stats.readiness_reason, "coverage requirements met");
+
+        let stricter = ShadowConfig {
+            ready_threshold: 4,
+            ..config
+        };
+        let stats = store
+            .route_stats("GET /", stricter)
+            .await
+            .expect("recompute readiness")
+            .expect("route has stats");
+        assert!(!stats.ready);
+        assert!(stats.readiness_reason.contains("matches 3/4"));
+    }
+
+    #[tokio::test]
+    async fn rust_error_rate_persists_rollback_until_manually_cleared() {
+        let store = ComparisonStore::open("sqlite::memory:")
+            .await
+            .expect("open in-memory store");
+        let config = ShadowConfig {
+            rollback_window_requests: 4,
+            rollback_min_requests: 3,
+            rollback_error_rate_percent: 50,
+            ..ShadowConfig::default()
+        };
+
+        for status in [Some(200), Some(200), Some(500)] {
+            assert!(
+                store
+                    .record_rust_result("GET /", status, None, config)
+                    .await
+                    .expect("record Rust health")
+                    .is_none()
+            );
+        }
+        let reason = store
+            .record_rust_result("GET /", Some(500), None, config)
+            .await
+            .expect("record error burst")
+            .expect("rollback activates at the configured error rate");
+        assert!(reason.contains("2/4 (50%)"));
+        assert_eq!(
+            store.auto_rollback_reason("GET /").await.unwrap(),
+            Some(reason)
+        );
+
+        store
+            .clear_auto_rollback("GET /")
+            .await
+            .expect("clear rollback state");
+        assert!(store.auto_rollback_reason("GET /").await.unwrap().is_none());
+        assert!(
+            store
+                .record_rust_result("GET /", Some(200), None, config)
+                .await
+                .expect("record fresh health sample")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn existing_comparison_databases_are_migrated_for_coverage_and_rollback() {
+        let database = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("futago-old-schema-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&database);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&database)
+                    .create_if_missing(true),
+            )
+            .await
+            .expect("create prior-step database");
+        sqlx::query(
+            "CREATE TABLE comparisons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                route TEXT NOT NULL,
+                recorded_at_ms INTEGER NOT NULL,
+                matched INTEGER NOT NULL,
+                differences_json TEXT NOT NULL,
+                body_kind TEXT NOT NULL,
+                legacy_latency_ms REAL NOT NULL,
+                next_latency_ms REAL NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("create prior comparisons table");
+        sqlx::query(
+            "CREATE TABLE route_stats (
+                route TEXT PRIMARY KEY,
+                total INTEGER NOT NULL DEFAULT 0,
+                matched INTEGER NOT NULL DEFAULT 0,
+                mismatched INTEGER NOT NULL DEFAULT 0,
+                consecutive_matches INTEGER NOT NULL DEFAULT 0,
+                dropped INTEGER NOT NULL DEFAULT 0,
+                ready INTEGER NOT NULL DEFAULT 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("create prior route statistics table");
+        sqlx::query(
+            "INSERT INTO route_stats (route, total, matched, consecutive_matches)
+            VALUES ('GET /', 1, 1, 1)",
+        )
+        .execute(&pool)
+        .await
+        .expect("insert prior statistics");
+        pool.close().await;
+
+        let store = ComparisonStore::open(&format!("sqlite://{}", database.display()))
+            .await
+            .expect("migrate prior-step database");
+        store
+            .record_comparison(
+                "GET /",
+                &outcome(true),
+                1.0,
+                1.0,
+                &coverage(Some(1), "html", "<none>"),
+            )
+            .await
+            .expect("write comparison with migrated columns");
+        let stats = store
+            .route_stats("GET /", ShadowConfig::default())
+            .await
+            .expect("read migrated statistics")
+            .expect("prior route statistics remain available");
+        assert_eq!(stats.total, 2);
+        assert!(!stats.ready);
+
+        drop(store);
+        std::fs::remove_file(database).expect("remove migration test database");
     }
 
     #[tokio::test]
@@ -381,14 +879,15 @@ mod tests {
         let store = ComparisonStore::open("sqlite::memory:")
             .await
             .expect("open in-memory store");
-        let outcome = DiffOutcome {
-            matched: true,
-            differences: Vec::new(),
-            body_kind: BodyKind::Empty,
-        };
         for (legacy, next) in [(4.0, 40.0), (1.0, 10.0), (3.0, 30.0), (2.0, 20.0)] {
             store
-                .record_comparison("GET /", &outcome, legacy, next, 10)
+                .record_comparison(
+                    "GET /",
+                    &outcome(true),
+                    legacy,
+                    next,
+                    &coverage(None, "other", ""),
+                )
                 .await
                 .expect("record comparison");
         }

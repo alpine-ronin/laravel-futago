@@ -81,6 +81,13 @@ async fn upstream_response(
 
     match request.uri().path() {
         "/slow" => time::sleep(SLOW_UPSTREAM).await,
+        "/rust" if state.name == "next" => {
+            return Response::builder()
+                .status(500)
+                .header("content-type", "text/plain")
+                .body(Body::from("next failure"))
+                .expect("build failing Rust response");
+        }
         "/large" => return text_response("x".repeat(LARGE_BODY)),
         "/stream" => {
             let gate = state.gate.clone();
@@ -138,6 +145,15 @@ async fn start_service(
     next_timeout_ms: u64,
     gate: Option<Arc<Gate>>,
 ) -> (String, ProxyService, Vec<JoinHandle<()>>) {
+    start_service_with_ready_threshold(channel_capacity, next_timeout_ms, gate, 2).await
+}
+
+async fn start_service_with_ready_threshold(
+    channel_capacity: usize,
+    next_timeout_ms: u64,
+    gate: Option<Arc<Gate>>,
+    ready_threshold: u64,
+) -> (String, ProxyService, Vec<JoinHandle<()>>) {
     let (legacy_url, legacy_task) = start_upstream("legacy", None).await;
     let (next_url, next_task) = start_upstream("next", gate).await;
     let config_text = format!(
@@ -150,7 +166,10 @@ next = "{next_url}"
 channel_capacity = {channel_capacity}
 max_body_bytes = {BODY_CAP}
 next_timeout_ms = {next_timeout_ms}
-ready_threshold = 2
+ready_threshold = {ready_threshold}
+rollback_window_requests = 4
+rollback_min_requests = 2
+rollback_error_rate_percent = 50
 
 [[routes]]
 pattern = "GET /equal"
@@ -171,6 +190,10 @@ mode = "shadow"
 [[routes]]
 pattern = "GET /large"
 mode = "shadow"
+
+[[routes]]
+pattern = "GET /rust"
+mode = "rust"
 "#
     );
     let (proxy, service, proxy_task) = start_proxy(&config_text).await;
@@ -239,7 +262,8 @@ async fn shadow_returns_legacy_and_persists_matched_and_mismatched_comparisons()
     assert_eq!(equal.matched, 2);
     assert_eq!(equal.mismatched, 0);
     assert_eq!(equal.consecutive_matches, 2);
-    assert!(equal.ready);
+    assert!(!equal.ready);
+    assert!(equal.readiness_reason.contains("missing Inertia"));
     assert_eq!(different.matched, 0);
     assert_eq!(different.mismatched, 1);
     assert_eq!(different.consecutive_matches, 0);
@@ -251,6 +275,75 @@ async fn shadow_returns_legacy_and_persists_matched_and_mismatched_comparisons()
     assert_eq!(comparisons.len(), 1);
     assert!(!comparisons[0].outcome.matched);
     assert!(!comparisons[0].outcome.differences.is_empty());
+
+    stop_servers(tasks);
+}
+
+#[tokio::test]
+async fn repeated_identical_requests_do_not_make_route_ready() {
+    let (proxy, service, tasks) = start_service_with_ready_threshold(256, 1_000, None, 200).await;
+
+    for _ in 0..200 {
+        assert_eq!(
+            legacy_response(&proxy, "/equal").await,
+            "cookie:session=example"
+        );
+    }
+    let stats = service
+        .wait_for_route_comparisons("GET /equal", 200, Duration::from_secs(30))
+        .await
+        .expect("all identical response comparisons persisted");
+
+    assert_eq!(stats.matched, 200);
+    assert_eq!(stats.consecutive_matches, 200);
+    assert!(!stats.ready);
+
+    stop_servers(tasks);
+}
+
+#[tokio::test]
+async fn rust_error_burst_falls_back_to_legacy_and_reports_the_reason() {
+    let (proxy, service, tasks) = start_service(4, 1_000, None).await;
+    let client = reqwest::Client::new();
+
+    let first = client
+        .get(format!("{proxy}/rust"))
+        .header("cookie", "session=example")
+        .send()
+        .await
+        .expect("first request reaches Rust");
+    assert_eq!(first.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(first.text().await.unwrap(), "next failure");
+
+    let second = client
+        .get(format!("{proxy}/rust"))
+        .header("cookie", "session=example")
+        .send()
+        .await
+        .expect("threshold-crossing request reaches legacy");
+    assert_eq!(second.status(), reqwest::StatusCode::OK);
+    assert_eq!(second.text().await.unwrap(), "cookie:session=example");
+
+    let third = client
+        .get(format!("{proxy}/rust"))
+        .header("cookie", "session=example")
+        .send()
+        .await
+        .expect("subsequent request uses legacy after rollback");
+    assert_eq!(third.status(), reqwest::StatusCode::OK);
+    assert_eq!(third.text().await.unwrap(), "cookie:session=example");
+
+    let stats = service
+        .wait_for_route_comparisons("GET /rust", 2, Duration::from_secs(2))
+        .await
+        .expect("reverse comparisons persisted");
+    assert_eq!(stats.total, 2);
+    assert!(
+        stats
+            .rollback_reason
+            .as_deref()
+            .is_some_and(|reason| { reason.contains("Rust error rate 2/2 (100%)") })
+    );
 
     stop_servers(tasks);
 }
@@ -391,7 +484,8 @@ async fn concurrent_comparisons_run_in_parallel_and_keep_an_exact_streak() {
     assert_eq!(stats.total, 10);
     assert_eq!(stats.matched, 10);
     assert_eq!(stats.consecutive_matches, 10);
-    assert!(stats.ready);
+    assert!(!stats.ready);
+    assert!(stats.readiness_reason.contains("users 0/2"));
     assert_eq!(service.dropped_for("GET /slow"), 0);
 
     stop_servers(tasks);

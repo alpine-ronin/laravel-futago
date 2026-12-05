@@ -50,6 +50,18 @@ pub struct ShadowConfig {
     pub next_timeout_ms: u64,
     /// Consecutive matches required for a route to become ready.
     pub ready_threshold: u64,
+    /// Distinct authenticated users required in the current matching streak.
+    pub ready_min_users: u64,
+    /// Distinct query parameter shapes required in the current matching streak.
+    pub ready_min_query_shapes: u64,
+    /// Minimum span, in seconds, covered by the current matching streak.
+    pub ready_min_window_seconds: u64,
+    /// Number of recent Rust requests used to evaluate automatic rollback.
+    pub rollback_window_requests: u64,
+    /// Minimum number of samples before automatic rollback can trigger.
+    pub rollback_min_requests: u64,
+    /// Rust failure percentage that triggers automatic rollback.
+    pub rollback_error_rate_percent: u8,
 }
 
 impl Default for ShadowConfig {
@@ -59,6 +71,12 @@ impl Default for ShadowConfig {
             max_body_bytes: 1_048_576,
             next_timeout_ms: 2_000,
             ready_threshold: 200,
+            ready_min_users: 2,
+            ready_min_query_shapes: 2,
+            ready_min_window_seconds: 60,
+            rollback_window_requests: 20,
+            rollback_min_requests: 5,
+            rollback_error_rate_percent: 50,
         }
     }
 }
@@ -123,6 +141,18 @@ pub enum ConfigError {
     /// Ready threshold must be positive.
     #[error("shadow.ready_threshold must be greater than zero")]
     EmptyReadyThreshold,
+    /// Readiness coverage thresholds must be positive.
+    #[error("shadow.ready_min_users and shadow.ready_min_query_shapes must be greater than zero")]
+    EmptyReadinessCoverage,
+    /// The minimum readiness time window must be positive.
+    #[error("shadow.ready_min_window_seconds must be greater than zero")]
+    EmptyReadinessWindow,
+    /// Automatic rollback sample thresholds must be positive and ordered.
+    #[error("shadow.rollback_min_requests must be in 1..=shadow.rollback_window_requests")]
+    InvalidRollbackSamples,
+    /// Automatic rollback failure rate must be a percentage from 1 to 100.
+    #[error("shadow.rollback_error_rate_percent must be between 1 and 100")]
+    InvalidRollbackRate,
     /// Response diff configuration is invalid.
     #[error("invalid diff configuration: {0}")]
     Diff(#[from] DiffError),
@@ -175,6 +205,21 @@ impl ProxyConfig {
         }
         if raw.shadow.ready_threshold == 0 {
             return Err(ConfigError::EmptyReadyThreshold);
+        }
+        if raw.shadow.ready_min_users == 0 || raw.shadow.ready_min_query_shapes == 0 {
+            return Err(ConfigError::EmptyReadinessCoverage);
+        }
+        if raw.shadow.ready_min_window_seconds == 0 {
+            return Err(ConfigError::EmptyReadinessWindow);
+        }
+        if raw.shadow.rollback_window_requests == 0
+            || raw.shadow.rollback_min_requests == 0
+            || raw.shadow.rollback_min_requests > raw.shadow.rollback_window_requests
+        {
+            return Err(ConfigError::InvalidRollbackSamples);
+        }
+        if !(1..=100).contains(&raw.shadow.rollback_error_rate_percent) {
+            return Err(ConfigError::InvalidRollbackRate);
         }
         Differ::new(raw.diff.clone())?;
 
@@ -288,5 +333,33 @@ mode = "rust"
             ProxyConfig::from_toml(&duplicate),
             Err(ConfigError::DuplicateRoute(_))
         ));
+    }
+
+    #[test]
+    fn invalid_readiness_and_rollback_thresholds_are_rejected() {
+        for (settings, expected) in [
+            (
+                "ready_min_users = 0",
+                "shadow.ready_min_users and shadow.ready_min_query_shapes must be greater than zero",
+            ),
+            (
+                "ready_min_window_seconds = 0",
+                "shadow.ready_min_window_seconds must be greater than zero",
+            ),
+            (
+                "rollback_window_requests = 2\nrollback_min_requests = 3",
+                "shadow.rollback_min_requests must be in 1..=shadow.rollback_window_requests",
+            ),
+            (
+                "rollback_error_rate_percent = 101",
+                "shadow.rollback_error_rate_percent must be between 1 and 100",
+            ),
+        ] {
+            let config = format!("{CONFIG}\n[shadow]\n{settings}\n");
+            assert_eq!(
+                ProxyConfig::from_toml(&config).unwrap_err().to_string(),
+                expected
+            );
+        }
     }
 }

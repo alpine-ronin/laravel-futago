@@ -29,7 +29,10 @@ use tracing::{debug, error, warn};
 use crate::{
     config::{ProxyConfig, RouteMode},
     identity::{IDENTITY_HEADER, IdentityResolver},
-    store::{ComparisonStore, RouteStats, StoreError, StoredComparison, upstream_failure},
+    store::{
+        ComparisonStore, RequestCoverage, RouteStats, StoreError, StoredComparison,
+        upstream_failure, upstream_failure_on,
+    },
 };
 
 #[derive(Clone)]
@@ -105,6 +108,7 @@ pub enum ProxyError {
 /// A running proxy router and its shadow-worker diagnostics.
 pub struct ProxyService {
     router: Router,
+    config: watch::Receiver<Arc<ProxyConfig>>,
     store: ComparisonStore,
     metrics: Arc<ProxyMetrics>,
     progress: watch::Sender<u64>,
@@ -127,6 +131,7 @@ impl ProxyService {
         identity: Option<IdentityResolver>,
     ) -> Result<Self, ProxyError> {
         let initial_config = config.borrow().clone();
+        let service_config = config.clone();
         let store = ComparisonStore::open(database_url).await?;
         let metrics = Arc::new(ProxyMetrics::default());
         let (progress, _) = watch::channel(0_u64);
@@ -151,6 +156,7 @@ impl ProxyService {
 
         Ok(Self {
             router,
+            config: service_config,
             store,
             metrics,
             progress,
@@ -183,9 +189,10 @@ impl ProxyService {
         timeout: Duration,
     ) -> Result<RouteStats, ProxyError> {
         let mut progress = self.progress.subscribe();
+        let readiness = self.config.borrow().shadow;
         let deadline = time::Instant::now() + timeout;
         loop {
-            if let Some(stats) = self.store.route_stats(route).await?
+            if let Some(stats) = self.store.route_stats(route, readiness).await?
                 && stats.total >= count
             {
                 return Ok(stats);
@@ -202,7 +209,8 @@ impl ProxyService {
 
     /// Reads the persisted statistics for one route.
     pub async fn route_stats(&self, route: &str) -> Result<Option<RouteStats>, ProxyError> {
-        Ok(self.store.route_stats(route).await?)
+        let readiness = self.config.borrow().shadow;
+        Ok(self.store.route_stats(route, readiness).await?)
     }
 
     /// Reads the newest comparison records for one route.
@@ -238,7 +246,8 @@ async fn health(State(state): State<ProxyState>) -> Response<Body> {
 }
 
 async fn metrics_endpoint(State(state): State<ProxyState>) -> Response<Body> {
-    let stats = match state.store.all_route_stats().await {
+    let readiness = state.config.borrow().shadow;
+    let stats = match state.store.all_route_stats(readiness).await {
         Ok(stats) => stats,
         Err(error) => {
             error!(%error, "could not load metrics from SQLite");
@@ -328,24 +337,66 @@ async fn proxy_request(State(state): State<ProxyState>, request: Request<Body>) 
         .uri()
         .path_and_query()
         .map_or_else(|| request.uri().path().to_owned(), ToString::to_string);
-    let mode = config.mode_for(method.as_str(), &path);
+    let route = config
+        .route_for(method.as_str(), &path)
+        .map(|route| route.pattern.clone());
+    let mut mode = config.mode_for(method.as_str(), &path);
+    if mode == RouteMode::Rust
+        && let Some(route) = &route
+    {
+        match state.store.auto_rollback_reason(route).await {
+            Ok(Some(reason)) => {
+                debug!(route, %reason, "serving legacy after automatic rollback");
+                mode = RouteMode::Legacy;
+            }
+            Ok(None) => {}
+            Err(error) => warn!(route, %error, "could not read automatic rollback state"),
+        }
+    }
     let shadow_route = if mode == RouteMode::Shadow {
-        config
-            .route_for(method.as_str(), &path)
-            .map(|route| route.pattern.clone())
+        route.clone()
     } else {
         None
     };
     let (parts, body) = request.into_parts();
     let mut request_headers = filter_hop_by_hop_headers(&parts.headers);
     request_headers.remove(IDENTITY_HEADER);
-    if let Some(identity) = &state.identity {
+    let user_id = if let Some(identity) = &state.identity {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_secs());
         if let Some(value) = identity.header_for(&request_headers, now).await {
+            let user_id = identity_user_id(&value);
             request_headers.insert(IDENTITY_HEADER, value);
+            user_id
+        } else {
+            None
         }
+    } else {
+        None
+    };
+    let coverage = RequestCoverage {
+        user_id,
+        representation: request_representation(&method, &request_headers),
+        query_shape: query_shape(&path_and_query),
+    };
+
+    if mode == RouteMode::Rust
+        && let Some(route) = route
+    {
+        return rust_mode_request(
+            &state,
+            config,
+            Mirror {
+                route,
+                method,
+                path_and_query,
+                headers: request_headers,
+                coverage,
+            },
+            body,
+        )
+        .await;
     }
 
     if let Some(route) = shadow_route {
@@ -356,6 +407,7 @@ async fn proxy_request(State(state): State<ProxyState>, request: Request<Body>) 
                     method,
                     path_and_query,
                     headers: request_headers,
+                    coverage,
                 };
                 return shadow_request(&state, config, mirror, body, permit).await;
             }
@@ -388,6 +440,232 @@ struct Mirror {
     method: Method,
     path_and_query: String,
     headers: HeaderMap,
+    coverage: RequestCoverage,
+}
+
+fn identity_user_id(header: &HeaderValue) -> Option<u64> {
+    header.to_str().ok()?.split('.').nth(1)?.parse().ok()
+}
+
+fn request_representation(method: &Method, headers: &HeaderMap) -> &'static str {
+    if method == Method::GET
+        && headers
+            .get("x-inertia")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+    {
+        "inertia"
+    } else if method == Method::GET
+        && headers
+            .get(axum::http::header::ACCEPT)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .split(',')
+                    .filter_map(|media_type| media_type.trim().split(';').next())
+                    .any(|media_type| media_type.trim().eq_ignore_ascii_case("text/html"))
+            })
+    {
+        "html"
+    } else {
+        "other"
+    }
+}
+
+fn query_shape(path_and_query: &str) -> String {
+    let Some((_, query)) = path_and_query.split_once('?') else {
+        return "<none>".to_owned();
+    };
+    let mut keys: Vec<_> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| pair.split('=').next().unwrap_or_default())
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    if keys.is_empty() {
+        "<none>".to_owned()
+    } else {
+        keys.join("&")
+    }
+}
+
+async fn rust_mode_request(
+    state: &ProxyState,
+    config: Arc<ProxyConfig>,
+    mirror: Mirror,
+    body: Body,
+) -> Response<Body> {
+    let Mirror {
+        route,
+        method,
+        path_and_query,
+        headers,
+        coverage,
+    } = mirror;
+    let legacy_target = upstream_url(&config.upstreams.legacy, &path_and_query);
+    let next_target = upstream_url(&config.upstreams.next, &path_and_query);
+    let request_body =
+        match buffer_up_to(body.into_data_stream(), config.shadow.max_body_bytes).await {
+            Ok(Buffered::Complete(body)) => body,
+            Ok(Buffered::Oversize(stream)) => {
+                state.metrics.oversize.increment(&route);
+                debug!(
+                    route,
+                    "Rust-mode request body over the buffer cap; serving legacy"
+                );
+                return forward(
+                    &state.client,
+                    method,
+                    legacy_target,
+                    headers,
+                    reqwest::Body::wrap_stream(stream),
+                )
+                .await;
+            }
+            Err(error) => {
+                warn!(%error, "could not read incoming request body");
+                return (StatusCode::BAD_REQUEST, "invalid request body").into_response();
+            }
+        };
+
+    let permit = match Arc::clone(&state.shadow_slots).try_acquire_owned() {
+        Ok(permit) => Some(permit),
+        Err(_) => {
+            state.metrics.dropped.increment(&route);
+            warn!(
+                route,
+                "reverse shadow request dropped because all comparison slots are busy"
+            );
+            None
+        }
+    };
+    let started = Instant::now();
+    let legacy = permit.as_ref().map(|_| {
+        tokio::spawn(send_next(
+            state.client.clone(),
+            method.clone(),
+            legacy_target.clone(),
+            headers.clone(),
+            request_body.clone(),
+            Duration::from_millis(config.shadow.next_timeout_ms),
+            started,
+        ))
+    });
+    let (next_result, next_latency) = send_next(
+        state.client.clone(),
+        method.clone(),
+        next_target,
+        headers.clone(),
+        request_body.clone(),
+        Duration::from_millis(config.shadow.next_timeout_ms),
+        started,
+    )
+    .await;
+    let status = next_result.as_ref().ok().map(|response| response.status);
+    let error = next_result.as_ref().err().map(String::as_str);
+    let rollback_reason = match state
+        .store
+        .record_rust_result(&route, status, error, config.shadow)
+        .await
+    {
+        Ok(reason) => reason,
+        Err(error) => {
+            error!(route, %error, "could not record Rust upstream health");
+            None
+        }
+    };
+    let use_legacy = rollback_reason.is_some() || next_result.is_err();
+
+    if use_legacy {
+        if let (Some(legacy), Some(permit)) = (legacy, permit) {
+            let (legacy_result, legacy_latency) = legacy
+                .await
+                .unwrap_or_else(|error| (Err(error.to_string()), Duration::ZERO));
+            let client_response = legacy_result
+                .as_ref()
+                .map(|response| response_from_captured(response.clone()))
+                .unwrap_or_else(|_| response_from_next(next_result.clone()));
+            tokio::spawn(finish_reverse_comparison(
+                ComparisonTask {
+                    store: state.store.clone(),
+                    progress: state.progress.clone(),
+                    config,
+                    route,
+                    coverage,
+                    _permit: permit,
+                },
+                legacy_result,
+                legacy_latency,
+                next_result,
+                next_latency,
+            ));
+            return client_response;
+        }
+        return forward(
+            &state.client,
+            method,
+            legacy_target,
+            headers,
+            reqwest::Body::from(request_body),
+        )
+        .await;
+    }
+
+    if let (Some(legacy), Some(permit)) = (legacy, permit) {
+        let store = state.store.clone();
+        let progress = state.progress.clone();
+        let next_for_comparison = next_result.clone();
+        tokio::spawn(async move {
+            let (legacy_result, legacy_latency) = legacy
+                .await
+                .unwrap_or_else(|error| (Err(error.to_string()), Duration::ZERO));
+            finish_reverse_comparison(
+                ComparisonTask {
+                    store,
+                    progress,
+                    config,
+                    route,
+                    coverage,
+                    _permit: permit,
+                },
+                legacy_result,
+                legacy_latency,
+                next_for_comparison,
+                next_latency,
+            )
+            .await;
+        });
+    }
+    response_from_next(next_result)
+}
+
+fn response_from_next(result: Result<CapturedResponse, String>) -> Response<Body> {
+    match result {
+        Ok(response) => response_from_captured(response),
+        Err(error) => {
+            error!(%error, "Rust upstream request failed");
+            (StatusCode::BAD_GATEWAY, "Rust upstream request failed").into_response()
+        }
+    }
+}
+
+fn response_from_captured(response: CapturedResponse) -> Response<Body> {
+    let status = StatusCode::from_u16(response.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut headers = HeaderMap::new();
+    for (name, value) in response.headers {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            append_header(&mut headers, name, value);
+        }
+    }
+    client_response(
+        status,
+        filter_hop_by_hop_headers(&headers),
+        Body::from(response.body),
+    )
 }
 
 /// Sends the request to PHP and Rust at the same time and answers with PHP's response; the
@@ -399,6 +677,7 @@ async fn shadow_request(
     body: Body,
     permit: OwnedSemaphorePermit,
 ) -> Response<Body> {
+    let coverage = mirror.coverage.clone();
     let legacy_target = upstream_url(&config.upstreams.legacy, &mirror.path_and_query);
     let limit = config.shadow.max_body_bytes;
     let request_body = match buffer_up_to(body.into_data_stream(), limit).await {
@@ -474,18 +753,30 @@ async fn shadow_request(
         started.elapsed(),
     );
     tokio::spawn(finish_comparison(
-        state.store.clone(),
-        state.progress.clone(),
-        config,
-        mirror.route,
+        ComparisonTask {
+            store: state.store.clone(),
+            progress: state.progress.clone(),
+            config,
+            route: mirror.route,
+            coverage,
+            _permit: permit,
+        },
         legacy,
         next,
-        permit,
     ));
     client_response(status, headers, Body::from(legacy_body))
 }
 
 type NextResult = (Result<CapturedResponse, String>, Duration);
+
+struct ComparisonTask {
+    store: ComparisonStore,
+    progress: watch::Sender<u64>,
+    config: Arc<ProxyConfig>,
+    route: String,
+    coverage: RequestCoverage,
+    _permit: OwnedSemaphorePermit,
+}
 
 async fn send_next(
     client: Client,
@@ -515,14 +806,18 @@ async fn send_next(
 }
 
 async fn finish_comparison(
-    store: ComparisonStore,
-    progress: watch::Sender<u64>,
-    config: Arc<ProxyConfig>,
-    route: String,
+    task: ComparisonTask,
     legacy: CapturedResponse,
     next: JoinHandle<NextResult>,
-    _permit: OwnedSemaphorePermit,
 ) {
+    let ComparisonTask {
+        store,
+        progress,
+        config,
+        route,
+        coverage,
+        _permit: _,
+    } = task;
     let (next_result, next_latency) = next
         .await
         .unwrap_or_else(|error| (Err(error.to_string()), Duration::ZERO));
@@ -534,13 +829,68 @@ async fn finish_comparison(
     };
     let legacy_latency_ms = legacy.latency.as_secs_f64() * 1_000.0;
     let next_latency_ms = next_latency.as_secs_f64() * 1_000.0;
+    persist_comparison(
+        store,
+        progress,
+        route,
+        outcome,
+        legacy_latency_ms,
+        next_latency_ms,
+        coverage,
+    )
+    .await;
+}
+
+async fn finish_reverse_comparison(
+    task: ComparisonTask,
+    legacy: Result<CapturedResponse, String>,
+    legacy_latency: Duration,
+    next: Result<CapturedResponse, String>,
+    next_latency: Duration,
+) {
+    let ComparisonTask {
+        store,
+        progress,
+        config,
+        route,
+        coverage,
+        _permit: _,
+    } = task;
+    let outcome = match (&legacy, &next) {
+        (Ok(legacy), Ok(next)) => Differ::new(config.diff.clone())
+            .expect("validated diff configuration")
+            .compare(legacy, next),
+        (Ok(_), Err(error)) => upstream_failure(json!({ "error": error })),
+        (Err(error), _) => upstream_failure_on("legacy", json!({ "error": error })),
+    };
+    persist_comparison(
+        store,
+        progress,
+        route,
+        outcome,
+        legacy_latency.as_secs_f64() * 1_000.0,
+        next_latency.as_secs_f64() * 1_000.0,
+        coverage,
+    )
+    .await;
+}
+
+async fn persist_comparison(
+    store: ComparisonStore,
+    progress: watch::Sender<u64>,
+    route: String,
+    outcome: futago_diff::DiffOutcome,
+    legacy_latency_ms: f64,
+    next_latency_ms: f64,
+    coverage: RequestCoverage,
+) {
     if let Err(error) = store
         .record_comparison(
             &route,
             &outcome,
             legacy_latency_ms,
             next_latency_ms,
-            config.shadow.ready_threshold,
+            &coverage,
         )
         .await
     {
@@ -688,4 +1038,36 @@ fn is_hop_by_hop(name: &HeaderName) -> bool {
 
 fn append_header(headers: &mut HeaderMap, name: HeaderName, value: HeaderValue) {
     headers.append(name, value);
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use axum::http::{HeaderMap, HeaderValue, Method};
+
+    use super::{query_shape, request_representation};
+
+    #[test]
+    fn request_coverage_requires_real_html_or_inertia_gets() {
+        let mut headers = HeaderMap::new();
+        headers.insert("accept", HeaderValue::from_static("text/html, */*;q=0.8"));
+        assert_eq!(request_representation(&Method::GET, &headers), "html");
+        assert_eq!(request_representation(&Method::HEAD, &headers), "other");
+
+        headers.insert("accept", HeaderValue::from_static("application/json"));
+        assert_eq!(request_representation(&Method::GET, &headers), "other");
+        headers.insert("x-inertia", HeaderValue::from_static("true"));
+        assert_eq!(request_representation(&Method::GET, &headers), "inertia");
+        assert_eq!(request_representation(&Method::HEAD, &headers), "other");
+    }
+
+    #[test]
+    fn query_shapes_include_parameter_names_but_not_values() {
+        assert_eq!(query_shape("/contacts?search=one&page=2"), "page&search");
+        assert_eq!(query_shape("/contacts?page=9&search=other"), "page&search");
+        assert_ne!(
+            query_shape("/contacts?search=one"),
+            query_shape("/contacts?page=1")
+        );
+        assert_eq!(query_shape("/contacts"), "<none>");
+    }
 }

@@ -156,7 +156,40 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
   falls back to `legacy` when the Rust error rate crosses a threshold.
 - Done when: 200 identical requests no longer make a route ready; a Rust 5xx burst switches the route back to `legacy`
   automatically and `futago report` shows why.
-- Handoff:
+- Handoff (2026-12-05, done):
+  - Done: `ready` is derived from the latest consecutive matching comparisons using active config: match streak,
+    signed distinct users, HTML GET, Inertia GET, distinct query-key shapes, and elapsed window. Request coverage is
+    stored in SQLite; existing databases migrate in place. Threshold changes recompute readiness at report/query time.
+    Rust mode now sends the Rust response while shadowing PHP in reverse through the bounded semaphore. Rust 5xx and
+    transport/timeout failures enter a rolling health window; threshold crossing persists a reason and serves PHP for
+    that request and subsequent requests. `report` shows `legacy*` plus the reason; `set-mode` clears stale rollback.
+  - Measured: defaults are 200 matches, 2 signed users, both HTML and Inertia, 2 query shapes, at least 60 seconds;
+    rollback defaults are 5 of the latest 20 Rust requests failing at a 50% rate. 200 identical matching requests
+    remain unready. A fake-upstream run with window 4/minimum 2/threshold 50% fell back on the second Rust 500 and
+    served PHP on that request and the next; the report reason was asserted. Real apps: Ping CRM `:8000`, Postgres
+    `:5432`, Rust `:8092`, proxy `:8081`; 34 paced passes produced 204/204 matches, streak 204, `ready=yes`,
+    `dropped=0`, PHP p50/p95 `18.2/23.2 ms`, Rust `4.5/6.4 ms`. This local sequential run is not a benchmark.
+  - Real Rust-mode probe: readiness allowed `set-mode 'GET|HEAD /' rust` without `--force`; first Inertia request
+    returned 200, second returned Rust 401 during the reverse PHP mirror. Final isolated report: 206 comparisons,
+    205 matches (99.5%), streak 0, not ready; config returned to `shadow`. This reproduces the open session-file
+    read/write race from Step 1. 401 is intentionally not a 5xx/transport rollback sample, so it does not trigger
+    automatic fallback.
+  - Verification: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
+    `cargo fmt --all --check`, and `cargo test --workspace` pass (66 tests); targeted proxy/CLI suites also pass.
+    No `apps/next` files changed. `kekkai check --root /home/tnchben/workspace/alpine-ronin/futago` passed:
+    all 10 changed files are in scope; the approved traffic-script widening is documented.
+  - Decisions: readiness uses active thresholds and only metadata from the current no-mismatch streak; values of query
+    parameters are ignored, keys are sorted/deduplicated. HTML and Inertia are counted only on GET; HEAD and JSON do
+    not meet either representation requirement. Only status >=500 and transport/timeout errors count toward rollback.
+  - Files touched: `crates/futago-proxy/src/config.rs`, `crates/futago-proxy/src/proxy.rs`,
+    `crates/futago-proxy/src/store.rs`, `crates/futago-proxy/tests/shadow.rs`,
+    `crates/futago-cli/src/commands.rs`, `futago.toml`, `scripts/traffic.sh`, `README.md`, `FINDINGS.md`,
+    `PLAN.md`.
+  - Open: the proxy reads PHP's session file without a lock; a live Rust-mode sequence reproduced a 401 when PHP
+    rewrote the session. A shared `flock` read plus logging the empty-session case remains the likely follow-up from
+    Step 1. 4xx responses, including this 401, do not trigger the configured 5xx rollback.
+  - Next: Step 7, begin by specifying the corpus record/split format and collect the first safe `GET|HEAD /` examples
+    from the existing HTTP traffic harness; keep held-out examples out of any generator input.
 
 ## Step 7: Traffic corpus with held-out part
 - Goal: `futago corpus` collects requests from HAR files, the PHP app's feature tests replayed over HTTP and inputs

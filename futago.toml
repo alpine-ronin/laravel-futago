@@ -6,6 +6,12 @@ next = "http://127.0.0.1:8080"
 channel_capacity = 1000
 next_timeout_ms = 2000
 ready_threshold = 200
+ready_min_users = 2
+ready_min_query_shapes = 2
+ready_min_window_seconds = 60
+rollback_window_requests = 20
+rollback_min_requests = 5
+rollback_error_rate_percent = 50
 
 [[routes]]
 pattern = "GET|HEAD /"
