@@ -4,6 +4,7 @@ use anyhow::{Context, ensure};
 use futago_graph::{PhpGraph, RouteAnalysis, plan_routes};
 
 mod commands;
+mod corpus;
 mod environment;
 mod routes;
 
@@ -41,6 +42,8 @@ async fn run() -> anyhow::Result<()> {
             let root = env::current_dir().context("could not determine the current directory")?;
             environment::run(action, &root)
         }
+        commands::Command::Corpus(options) => corpus::run_corpus(options),
+        commands::Command::Replay(options) => corpus::run_replay(options).await,
     }
 }
 

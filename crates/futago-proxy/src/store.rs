@@ -55,9 +55,13 @@ pub struct RouteStats {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct RequestCoverage {
+/// Coverage metadata associated with a comparison request.
+pub struct RequestCoverage {
+    /// Signed identity user ID, when the request was authenticated.
     pub user_id: Option<u64>,
+    /// Request representation, such as `html`, `inertia`, or `other`.
     pub representation: &'static str,
+    /// Sorted query parameter names, without their values.
     pub query_shape: String,
 }
 
@@ -290,7 +294,8 @@ impl ComparisonStore {
         .flatten())
     }
 
-    pub(crate) async fn record_comparison(
+    /// Persists a comparison result and updates its route counters.
+    pub async fn record_comparison(
         &self,
         route: &str,
         outcome: &DiffOutcome,

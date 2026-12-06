@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::corpus::{CorpusOptions, ReplayOptions, ReplaySplit};
 use anyhow::{Context, bail, ensure};
 use futago_diff::BodyKind;
 use futago_proxy::{
@@ -32,6 +33,8 @@ pub(crate) enum Command {
     },
     RoutesSync,
     Env(EnvAction),
+    Corpus(CorpusOptions),
+    Replay(ReplayOptions),
 }
 
 pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
@@ -69,8 +72,85 @@ pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::R
         "set-mode" => parse_set_mode_args(&mut args),
         "routes" => parse_routes_args(&mut args),
         "env" => parse_env_args(&mut args),
+        "corpus" => parse_corpus_args(&mut args),
+        "replay" => parse_replay_args(&mut args),
         command => bail!("unknown command `{command}`\n\nRun `futago --help` for usage."),
     }
+}
+
+fn parse_corpus_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
+    let mut har_files = Vec::new();
+    let mut output_directory = PathBuf::from(crate::corpus::DEFAULT_CORPUS_DIRECTORY);
+    while let Some(argument) = args.next() {
+        match argument.as_str() {
+            "--help" | "-h" => {
+                ensure!(args.next().is_none(), "unexpected argument after help");
+                return Ok(Command::Help(Some("corpus".to_owned())));
+            }
+            "--har" => har_files.push(PathBuf::from(
+                args.next().context("missing path after `--har`")?,
+            )),
+            "--output-dir" => {
+                output_directory =
+                    PathBuf::from(args.next().context("missing path after `--output-dir`")?);
+            }
+            other => bail!(
+                "unexpected argument `{other}`\n\nUsage: futago corpus [--har FILE]... [--output-dir DIR]"
+            ),
+        }
+    }
+    Ok(Command::Corpus(CorpusOptions {
+        har_files,
+        output_directory,
+    }))
+}
+
+fn parse_replay_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
+    let mut corpus_directory = PathBuf::from(crate::corpus::DEFAULT_CORPUS_DIRECTORY);
+    let mut split = ReplaySplit::HeldOut;
+    let mut legacy_url = None;
+    let mut next_url = None;
+    let mut allow_writes = false;
+    while let Some(argument) = args.next() {
+        match argument.as_str() {
+            "--help" | "-h" => {
+                ensure!(args.next().is_none(), "unexpected argument after help");
+                return Ok(Command::Help(Some("replay".to_owned())));
+            }
+            "--corpus-dir" => {
+                corpus_directory =
+                    PathBuf::from(args.next().context("missing path after `--corpus-dir`")?);
+            }
+            "--split" => {
+                split = match args.next().as_deref() {
+                    Some("train") => ReplaySplit::Train,
+                    Some("held-out") => ReplaySplit::HeldOut,
+                    Some("all") => ReplaySplit::All,
+                    Some(value) => {
+                        bail!("invalid split `{value}`; expected `train`, `held-out`, or `all`")
+                    }
+                    None => bail!("missing split after `--split`"),
+                };
+            }
+            "--legacy-url" => {
+                legacy_url = Some(args.next().context("missing URL after `--legacy-url`")?);
+            }
+            "--next-url" => {
+                next_url = Some(args.next().context("missing URL after `--next-url`")?);
+            }
+            "--allow-writes" => allow_writes = true,
+            other => bail!(
+                "unexpected argument `{other}`\n\nUsage: futago replay [--split train|held-out|all] [--corpus-dir DIR] [--legacy-url URL] [--next-url URL] [--allow-writes]"
+            ),
+        }
+    }
+    Ok(Command::Replay(ReplayOptions {
+        corpus_directory,
+        split,
+        legacy_url,
+        next_url,
+        allow_writes,
+    }))
 }
 
 fn parse_env_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
@@ -208,8 +288,14 @@ pub(crate) fn print_help(command: Option<&str>) {
         Some("env") => println!(
             "Usage: futago env <up|reset|down|check> [--help]\n\nManages two disposable Postgres copies of the seeded database. `up` creates the template if needed, recreates both copies, starts PHP and Laravel Rust on them, and writes a proxy config under .futago/env. `reset` recreates the copies. `down` stops both applications. `check` verifies the copies are identical and that writes stay isolated."
         ),
+        Some("corpus") => println!(
+            "Usage: futago corpus [--har FILE]... [--output-dir DIR]\n\nCollects phpgraph routes, literal requests from PHP feature tests and scripts/traffic.sh, FormRequest validation cases, and matching HAR entries. Writes separate train.jsonl and held-out.jsonl files plus a manifest; request credentials are omitted."
+        ),
+        Some("replay") => println!(
+            "Usage: futago replay [--split train|held-out|all] [--corpus-dir DIR] [--legacy-url URL] [--next-url URL] [--allow-writes]\n\nReplays the held-out split by default against both upstreams and stores response comparisons in .futago/comparisons.sqlite. Potentially mutating HAR and feature-test requests are skipped unless --allow-writes is set; only use it with isolated databases."
+        ),
         _ => println!(
-            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  report    Show shadow comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  --help    Show this help"
+            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  report    Show shadow comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  corpus    Collect requests and create a held-out split\n  replay    Compare corpus requests against both apps\n  --help    Show this help"
         ),
     }
 }
@@ -556,6 +642,7 @@ fn format_value(value: &Option<serde_json::Value>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::corpus::ReplaySplit;
     use futago_diff::{BodyKind, DiffOutcome, Difference};
     use serde_json::json;
 
@@ -606,6 +693,46 @@ mod tests {
         ));
         assert!(parse_command(args(&["env"])).is_err());
         assert!(parse_command(args(&["env", "unknown"])).is_err());
+    }
+
+    #[test]
+    fn parses_corpus_and_replay_options() {
+        let corpus = parse_command(args(&[
+            "corpus",
+            "--har",
+            "capture.har",
+            "--output-dir",
+            "tmp/corpus",
+        ]))
+        .expect("parse corpus");
+        match corpus {
+            Command::Corpus(options) => {
+                assert_eq!(options.har_files, [PathBuf::from("capture.har")]);
+                assert_eq!(options.output_directory, PathBuf::from("tmp/corpus"));
+            }
+            _ => panic!("expected corpus command"),
+        }
+
+        let replay = parse_command(args(&[
+            "replay",
+            "--split",
+            "all",
+            "--legacy-url",
+            "http://127.0.0.1:8000",
+            "--next-url",
+            "http://127.0.0.1:8092",
+            "--allow-writes",
+        ]))
+        .expect("parse replay");
+        assert!(matches!(
+            replay,
+            Command::Replay(options)
+                if options.split == ReplaySplit::All
+                    && options.legacy_url.as_deref() == Some("http://127.0.0.1:8000")
+                    && options.next_url.as_deref() == Some("http://127.0.0.1:8092")
+                    && options.allow_writes
+        ));
+        assert!(parse_command(args(&["replay", "--split", "validation"])).is_err());
     }
 
     #[test]

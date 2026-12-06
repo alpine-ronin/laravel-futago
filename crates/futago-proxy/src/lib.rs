@@ -13,7 +13,9 @@ pub use identity::{
 };
 pub use proxy::{ProxyError, ProxyService};
 pub use routing::{RoutePattern, RoutePatternError};
-pub use store::{ComparisonStore, LatencyPercentiles, RouteStats, StoreError, StoredComparison};
+pub use store::{
+    ComparisonStore, LatencyPercentiles, RequestCoverage, RouteStats, StoreError, StoredComparison,
+};
 
 #[cfg(test)]
 mod tests {

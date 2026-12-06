@@ -196,7 +196,38 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
   generated from FormRequest rules; it splits a held-out part the generator never sees.
 - Done when: a Ping CRM corpus exists covering every route, with a stored split; `futago replay` runs it against both
   apps and fills the comparison store.
-- Handoff:
+- Handoff (2026-12-06, done):
+  - Done: added `futago corpus` and `futago replay`. The corpus merges the 27 phpgraph route nodes with all 32 route
+    patterns in the active proxy configuration, extracts literal HTTP calls from PHP Feature tests and
+    `scripts/traffic.sh`, and generates invalid examples from linked FormRequest `required` rules. Optional HAR input
+    is supported. `manifest.json`, `train.jsonl` and `held-out.jsonl` are stored under `.futago/corpus/`; every route
+    has at least one record in each split. Replay defaults to held-out and stores diff results in
+    `.futago/comparisons.sqlite`.
+  - Measured: 32 routes and 71 deduplicated requests (37 train, 34 held-out). Provenance included 8 PHP Feature-test
+    calls, 3 traffic-harness calls and 2 FormRequest cases; provenance counts overlap after deduplication. On Ping CRM
+    Docker `:8000`, Postgres `:5432` and Rust `:8093` (`:8080` was occupied), replay sent 32 held-out records to both
+    apps, skipped 2 Ignition mutation routes, recorded 3 matches and 29 mismatches, and saw zero upstream failures.
+  - Decisions: split assignment is deterministic and route-local so the future generator can use only `train.jsonl`.
+    Replay selects held-out by default. HAR and PHP-test writes are skipped unless `--allow-writes` is explicit and
+    databases are isolated; `POST /_ignition/execute-solution` and `POST /_ignition/update-config` are always blocked.
+    Sensitive headers/fields are omitted, multipart bodies are not retained, and HAR bodies are limited to 64 KiB.
+  - Verification: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
+    `cargo fmt --all --check` and `cargo test --workspace` pass (94 tests). Live `futago replay --split held-out`
+    persisted 32 comparisons; the 29 response mismatches are reported, not treated as transport failures. No `apps/next`
+    files changed, so its independent tests were not applicable. The available CLI command `kekkai check` passes for
+    all 10 changed tracked files; generated local artifacts are also in the declared scope. The scope was declared
+    after the first edits rather than before them, a workflow deviation.
+  - Files touched: `crates/futago-cli/Cargo.toml`, `crates/futago-cli/src/commands.rs`,
+    `crates/futago-cli/src/main.rs`, `crates/futago-cli/src/corpus.rs`, `crates/futago-proxy/src/lib.rs`,
+    `crates/futago-proxy/src/store.rs`, `Cargo.lock`, `README.md`, `FINDINGS.md`, `PLAN.md`. Local generated artifacts:
+    `.futago/corpus/{manifest.json,train.jsonl,held-out.jsonl}` and `.futago/comparisons.sqlite` (ignored by Git).
+  - Open: the previous Step 6 session-file read/write race and possible Rust 401 remain untouched because replay calls
+    the applications directly and the issue does not block corpus generation. No real HAR was available; dynamic PHP
+    test paths are not extracted. Only `GET /` is currently ported, and the 29 mismatches need behavior-level
+    classification in Step 8. Ignition mutation routes are covered in the stored corpus but intentionally not replayed.
+  - Next: Step 8, use phpgraph to define the per-route behavior denominator (validation, policies, branches, 404/403),
+    then implement `futago score` to report parity and coverage separately on held-out without exposing held-out to a
+    generator.
 
 ## Step 8: Behaviour inventory and score
 - Goal: from phpgraph, list known behaviours per route (validation rules, policies, branches, 404/403 paths) as the

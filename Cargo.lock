@@ -494,9 +494,11 @@ dependencies = [
  "futago-diff",
  "futago-graph",
  "futago-proxy",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",
+ "toml",
  "toml_edit",
 ]
 

@@ -1,0 +1,1631 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, ensure};
+use futago_diff::{CapturedResponse, DiffConfig, Differ};
+use futago_graph::{GraphNode, PhpGraph};
+use futago_proxy::{
+    ComparisonStore, IDENTITY_HEADER, IdentitySigner, ProxyConfig, RequestCoverage,
+};
+use reqwest::{
+    Client, Method, Url,
+    header::{HeaderMap, HeaderName, HeaderValue, SET_COOKIE},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+const GRAPH_FILE: &str = "apps/legacy/phpgraph-out/graph.json";
+pub(crate) const DEFAULT_CORPUS_DIRECTORY: &str = ".futago/corpus";
+const COMPARISON_DATABASE: &str = ".futago/comparisons.sqlite";
+const CORPUS_FORMAT_VERSION: u32 = 1;
+const MAX_HAR_BODY_BYTES: usize = 64 * 1024;
+const MAX_RESPONSE_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub(crate) struct CorpusOptions {
+    pub har_files: Vec<PathBuf>,
+    pub output_directory: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplaySplit {
+    Train,
+    HeldOut,
+    All,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ReplayOptions {
+    pub corpus_directory: PathBuf,
+    pub split: ReplaySplit,
+    pub legacy_url: Option<String>,
+    pub next_url: Option<String>,
+    pub allow_writes: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum StoredSplit {
+    Train,
+    HeldOut,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CorpusRecord {
+    id: String,
+    route: String,
+    method: String,
+    target: String,
+    headers: BTreeMap<String, String>,
+    body: Option<String>,
+    user_id: Option<u64>,
+    sources: Vec<String>,
+    split: StoredSplit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CorpusManifest {
+    format_version: u32,
+    routes: Vec<String>,
+    train_records: usize,
+    held_out_records: usize,
+    source_counts: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Clone)]
+struct RequestDraft {
+    key: String,
+    route: String,
+    method: String,
+    target: String,
+    headers: BTreeMap<String, String>,
+    body: Option<String>,
+    user_id: Option<u64>,
+    sources: BTreeSet<String>,
+}
+
+struct RequestMetadata {
+    headers: BTreeMap<String, String>,
+    body: Option<String>,
+    user_id: Option<u64>,
+    source: String,
+}
+
+#[derive(Debug, Default)]
+struct CorpusBuilder {
+    requests: BTreeMap<String, RequestDraft>,
+}
+
+#[derive(Debug, Clone)]
+struct RouteSpec {
+    pattern: String,
+    path: String,
+    methods: Vec<String>,
+    handlers: BTreeSet<String>,
+    inventory_source: &'static str,
+}
+
+impl CorpusBuilder {
+    fn add(&mut self, route: &str, method: &str, target: &str, metadata: RequestMetadata) {
+        let RequestMetadata {
+            headers,
+            body,
+            user_id,
+            source,
+        } = metadata;
+        let key = serde_json::to_string(&(route, method, target, &headers, &body, user_id))
+            .expect("a request key is serializable");
+        let request = self
+            .requests
+            .entry(key.clone())
+            .or_insert_with(|| RequestDraft {
+                key,
+                route: route.to_owned(),
+                method: method.to_owned(),
+                target: target.to_owned(),
+                headers,
+                body,
+                user_id,
+                sources: BTreeSet::new(),
+            });
+        request.sources.insert(source);
+    }
+}
+
+pub(crate) fn run_corpus(options: CorpusOptions) -> anyhow::Result<()> {
+    let root = env::current_dir().context("could not determine the current directory")?;
+    let graph_path = root.join(GRAPH_FILE);
+    let graph = PhpGraph::from_path(&graph_path)
+        .with_context(|| format!("could not load phpgraph output at {}", graph_path.display()))?;
+    let mut routes = route_specs(&graph);
+    let config_path = crate::commands::config_path();
+    let proxy_config = ProxyConfig::from_path(&config_path)
+        .with_context(|| format!("could not load route config at {}", config_path.display()))?;
+    add_configured_routes(&mut routes, &proxy_config);
+    ensure!(!routes.is_empty(), "phpgraph contains no route nodes");
+
+    let mut builder = CorpusBuilder::default();
+    add_route_probes(&mut builder, &routes);
+    add_feature_test_requests(&mut builder, &root, &routes)?;
+    add_traffic_harness_requests(&mut builder, &root, &routes)?;
+    add_form_request_cases(&mut builder, &root, &graph, &routes)?;
+    for har_file in &options.har_files {
+        let path = resolve_path(&root, har_file);
+        add_har_requests(&mut builder, &path, &routes)?;
+    }
+
+    let records = split_requests(builder, &routes)?;
+    let output_directory = resolve_path(&root, &options.output_directory);
+    let manifest = write_corpus(&output_directory, &routes, &records)?;
+
+    println!(
+        "Corpus: {} routes, {} train requests, {} held-out requests ({})",
+        manifest.routes.len(),
+        manifest.train_records,
+        manifest.held_out_records,
+        output_directory.display()
+    );
+    for (source, count) in manifest.source_counts {
+        println!("  {source}: {count}");
+    }
+    Ok(())
+}
+
+pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
+    let root = env::current_dir().context("could not determine the current directory")?;
+    let corpus_directory = resolve_path(&root, &options.corpus_directory);
+    let manifest_path = corpus_directory.join("manifest.json");
+    let manifest: CorpusManifest = serde_json::from_slice(
+        &fs::read(&manifest_path)
+            .with_context(|| format!("could not read {}", manifest_path.display()))?,
+    )
+    .with_context(|| format!("could not parse {}", manifest_path.display()))?;
+    ensure!(
+        manifest.format_version == CORPUS_FORMAT_VERSION,
+        "unsupported corpus format {}; expected {}",
+        manifest.format_version,
+        CORPUS_FORMAT_VERSION
+    );
+
+    let mut records = Vec::new();
+    match options.split {
+        ReplaySplit::Train => records.extend(read_records(
+            &corpus_directory.join("train.jsonl"),
+            StoredSplit::Train,
+        )?),
+        ReplaySplit::HeldOut => records.extend(read_records(
+            &corpus_directory.join("held-out.jsonl"),
+            StoredSplit::HeldOut,
+        )?),
+        ReplaySplit::All => {
+            records.extend(read_records(
+                &corpus_directory.join("train.jsonl"),
+                StoredSplit::Train,
+            )?);
+            records.extend(read_records(
+                &corpus_directory.join("held-out.jsonl"),
+                StoredSplit::HeldOut,
+            )?);
+        }
+    }
+    ensure!(!records.is_empty(), "the selected corpus split is empty");
+    let before = records.len();
+    records.retain(|record| {
+        !is_blocked_route(&record.route) && (options.allow_writes || safe_to_replay(record))
+    });
+    let skipped_requests = before - records.len();
+    ensure!(
+        !records.is_empty(),
+        "the selected split has no safe requests; pass `--allow-writes` only when using isolated databases"
+    );
+
+    let config_path = crate::commands::config_path();
+    let config_text = fs::read_to_string(&config_path)
+        .with_context(|| format!("could not read config at {}", config_path.display()))?;
+    let config: ReplayConfig = toml::from_str(&config_text)
+        .with_context(|| format!("invalid replay config at {}", config_path.display()))?;
+    let legacy_url = options
+        .legacy_url
+        .as_deref()
+        .unwrap_or(&config.upstreams.legacy);
+    let next_url = options
+        .next_url
+        .as_deref()
+        .unwrap_or(&config.upstreams.next);
+    validate_base_url(legacy_url, "legacy")?;
+    validate_base_url(next_url, "next")?;
+
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .context("could not create replay HTTP client")?;
+    let mut legacy_cookies = prime_cookies(&client, legacy_url).await;
+    let mut next_cookies = prime_cookies(&client, next_url).await;
+    let signer = identity_secret(&root)?
+        .map(|secret| IdentitySigner::new(secret.into_bytes()))
+        .transpose()
+        .context("could not create identity signer")?;
+    ensure!(
+        signer.is_some() || records.iter().all(|record| record.user_id.is_none()),
+        "corpus contains authenticated requests but FUTAGO_IDENTITY_SECRET is unavailable"
+    );
+    let differ = Differ::new(config.diff).context("invalid diff configuration")?;
+
+    fs::create_dir_all(root.join(".futago")).context("could not create .futago data directory")?;
+    let store = ComparisonStore::open(&format!("sqlite://{COMPARISON_DATABASE}"))
+        .await
+        .context("could not open proxy comparison database")?;
+
+    let mut matched = 0usize;
+    let mut mismatched = 0usize;
+    let mut failed_requests = 0usize;
+    for record in &records {
+        let legacy = capture_request(
+            &client,
+            legacy_url,
+            record,
+            signer.as_ref(),
+            &mut legacy_cookies,
+        )
+        .await;
+        let next = capture_request(
+            &client,
+            next_url,
+            record,
+            signer.as_ref(),
+            &mut next_cookies,
+        )
+        .await;
+        failed_requests += usize::from(legacy.failed) + usize::from(next.failed);
+        let outcome = differ.compare(&legacy.response, &next.response);
+        if outcome.matched {
+            matched += 1;
+        } else {
+            mismatched += 1;
+        }
+        let coverage = RequestCoverage {
+            user_id: record.user_id,
+            representation: request_representation(record),
+            query_shape: query_shape(&record.target),
+        };
+        store
+            .record_comparison(
+                &record.route,
+                &outcome,
+                legacy.response.latency.as_secs_f64() * 1_000.0,
+                next.response.latency.as_secs_f64() * 1_000.0,
+                &coverage,
+            )
+            .await
+            .with_context(|| {
+                format!(
+                    "could not store comparison for {} {}",
+                    record.method, record.target
+                )
+            })?;
+    }
+
+    println!(
+        "Replay: split={}, requests={}, skipped unsafe={}, matched={}, mismatched={}, upstream failures={}",
+        split_name(options.split),
+        records.len(),
+        skipped_requests,
+        matched,
+        mismatched,
+        failed_requests
+    );
+    println!("Comparison results saved in {COMPARISON_DATABASE}");
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct ReplayConfig {
+    upstreams: ReplayUpstreams,
+    #[serde(default)]
+    diff: DiffConfig,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReplayUpstreams {
+    legacy: String,
+    next: String,
+}
+
+fn route_specs(graph: &PhpGraph) -> Vec<RouteSpec> {
+    let mut specs: BTreeMap<String, RouteSpec> = BTreeMap::new();
+    for node in graph.nodes.iter().filter(|node| node.kind == "route") {
+        let Some((methods, path)) = route_method_path(node) else {
+            continue;
+        };
+        let mut methods: BTreeSet<String> = methods
+            .split('|')
+            .map(|method| method.trim().to_ascii_uppercase())
+            .filter(|method| !method.is_empty())
+            .collect();
+        if methods.contains("GET") {
+            methods.insert("HEAD".to_owned());
+        }
+        let ordered_methods = ordered_methods(methods);
+        if ordered_methods.is_empty() || !path.starts_with('/') {
+            continue;
+        }
+        let pattern = format!("{} {path}", ordered_methods.join("|"));
+        let handlers = graph
+            .edges
+            .iter()
+            .filter(|edge| edge.source == node.id && edge.relation == "handled_by")
+            .map(|edge| normalize_handler(&edge.target))
+            .collect::<BTreeSet<_>>();
+        let spec = specs.entry(pattern.clone()).or_insert_with(|| RouteSpec {
+            pattern,
+            path: path.to_owned(),
+            methods: ordered_methods,
+            handlers: BTreeSet::new(),
+            inventory_source: "phpgraph-route",
+        });
+        spec.handlers.extend(handlers);
+    }
+    let mut specs: Vec<RouteSpec> = specs.into_values().collect();
+    specs.sort_by(|left, right| {
+        dynamic_segment_count(&left.path)
+            .cmp(&dynamic_segment_count(&right.path))
+            .then_with(|| left.pattern.cmp(&right.pattern))
+    });
+    specs
+}
+
+fn add_configured_routes(routes: &mut Vec<RouteSpec>, config: &ProxyConfig) {
+    let mut known_patterns: BTreeSet<String> =
+        routes.iter().map(|route| route.pattern.clone()).collect();
+    for configured in &config.routes {
+        let Some((methods, path)) = configured.pattern.split_once(' ') else {
+            continue;
+        };
+        let mut methods: BTreeSet<String> = methods
+            .split('|')
+            .map(|method| method.trim().to_ascii_uppercase())
+            .filter(|method| !method.is_empty())
+            .collect();
+        if methods.contains("GET") {
+            methods.insert("HEAD".to_owned());
+        }
+        let methods = ordered_methods(methods);
+        if methods.is_empty() || !path.starts_with('/') {
+            continue;
+        }
+        let pattern = format!("{} {path}", methods.join("|"));
+        if known_patterns.insert(pattern.clone()) {
+            routes.push(RouteSpec {
+                pattern,
+                path: path.to_owned(),
+                methods,
+                handlers: BTreeSet::new(),
+                inventory_source: "configured-route",
+            });
+        }
+    }
+    routes.sort_by(|left, right| {
+        dynamic_segment_count(&left.path)
+            .cmp(&dynamic_segment_count(&right.path))
+            .then_with(|| left.pattern.cmp(&right.pattern))
+    });
+}
+
+fn route_method_path(node: &GraphNode) -> Option<(&str, &str)> {
+    let identifier = node
+        .id
+        .rsplit_once('#')
+        .map_or(node.label.as_str(), |(_, route)| route);
+    identifier.split_once(' ')
+}
+
+fn ordered_methods(methods: BTreeSet<String>) -> Vec<String> {
+    let mut methods: Vec<String> = methods.into_iter().collect();
+    methods.sort_by_key(|method| match method.as_str() {
+        "GET" => 0,
+        "HEAD" => 1,
+        "POST" => 2,
+        "PUT" => 3,
+        "PATCH" => 4,
+        "DELETE" => 5,
+        _ => 6,
+    });
+    methods
+}
+
+fn dynamic_segment_count(path: &str) -> usize {
+    path.split('/').filter(|part| part.starts_with('{')).count()
+}
+
+fn add_route_probes(builder: &mut CorpusBuilder, routes: &[RouteSpec]) {
+    for route in routes {
+        let method = route
+            .methods
+            .iter()
+            .find(|method| method.as_str() != "HEAD")
+            .map_or("HEAD", String::as_str);
+        let write_route = !matches!(method, "GET" | "HEAD");
+        let path = concrete_path(&route.path, write_route);
+        let user_id = if route.path == "/login" {
+            None
+        } else {
+            Some(1)
+        };
+        let headers = BTreeMap::from([("accept".to_owned(), "text/html".to_owned())]);
+
+        builder.add(
+            &route.pattern,
+            method,
+            &path,
+            RequestMetadata {
+                headers: headers.clone(),
+                body: None,
+                user_id,
+                source: route.inventory_source.to_owned(),
+            },
+        );
+        if method == "GET" && route.methods.iter().any(|candidate| candidate == "HEAD") {
+            builder.add(
+                &route.pattern,
+                "HEAD",
+                &path,
+                RequestMetadata {
+                    headers,
+                    body: None,
+                    user_id,
+                    source: format!("{}-head", route.inventory_source),
+                },
+            );
+        } else {
+            let target = append_query(&path, "futago_corpus_variant=1");
+            let (variant_headers, body) = if write_route {
+                (
+                    BTreeMap::from([
+                        ("accept".to_owned(), "text/html".to_owned()),
+                        (
+                            "content-type".to_owned(),
+                            "application/x-www-form-urlencoded".to_owned(),
+                        ),
+                    ]),
+                    Some("futago_probe=invalid".to_owned()),
+                )
+            } else {
+                (headers, None)
+            };
+            builder.add(
+                &route.pattern,
+                method,
+                &target,
+                RequestMetadata {
+                    headers: variant_headers,
+                    body,
+                    user_id,
+                    source: format!("{}-variant", route.inventory_source),
+                },
+            );
+        }
+    }
+}
+
+fn concrete_path(pattern: &str, write_route: bool) -> String {
+    let dynamic_value = if write_route { "99999999" } else { "1" };
+    pattern
+        .split('/')
+        .map(|part| {
+            if part.starts_with('{') && part.ends_with('}') {
+                dynamic_value
+            } else {
+                part
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn append_query(target: &str, query: &str) -> String {
+    if target.contains('?') {
+        format!("{target}&{query}")
+    } else {
+        format!("{target}?{query}")
+    }
+}
+
+fn add_feature_test_requests(
+    builder: &mut CorpusBuilder,
+    root: &Path,
+    routes: &[RouteSpec],
+) -> anyhow::Result<()> {
+    let feature_tests = root.join("apps/legacy/tests/Feature");
+    if !feature_tests.is_dir() {
+        return Ok(());
+    }
+    let mut files = Vec::new();
+    collect_files(&feature_tests, "php", &mut files)?;
+    files.sort();
+    for file in files {
+        let source = fs::read_to_string(&file)
+            .with_context(|| format!("could not read PHP feature test {}", file.display()))?;
+        let relative = file
+            .strip_prefix(root.join("apps/legacy"))
+            .unwrap_or(&file)
+            .display()
+            .to_string();
+        for (method, target, line) in php_http_calls(&source) {
+            let Some(route) = route_for(routes, &method, &target) else {
+                continue;
+            };
+            builder.add(
+                &route.pattern,
+                &method,
+                &target,
+                RequestMetadata {
+                    headers: BTreeMap::from([("accept".to_owned(), "text/html".to_owned())]),
+                    body: None,
+                    user_id: Some(1),
+                    source: format!("php-feature-test:{relative}:{line}"),
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+fn collect_files(
+    directory: &Path,
+    extension: &str,
+    files: &mut Vec<PathBuf>,
+) -> anyhow::Result<()> {
+    for entry in fs::read_dir(directory)
+        .with_context(|| format!("could not scan {}", directory.display()))?
+    {
+        let entry =
+            entry.with_context(|| format!("could not read an entry in {}", directory.display()))?;
+        let path = entry.path();
+        if entry
+            .file_type()
+            .with_context(|| format!("could not inspect {}", path.display()))?
+            .is_dir()
+        {
+            collect_files(&path, extension, files)?;
+        } else if path.extension().is_some_and(|value| value == extension) {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn php_http_calls(source: &str) -> Vec<(String, String, usize)> {
+    let bytes = source.as_bytes();
+    let mut calls = Vec::new();
+    let mut cursor = 0;
+    while let Some(relative) = source[cursor..].find("->") {
+        let arrow = cursor + relative;
+        let mut index = arrow + 2;
+        while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+            index += 1;
+        }
+        let method_start = index;
+        while bytes.get(index).is_some_and(u8::is_ascii_alphabetic) {
+            index += 1;
+        }
+        let method = match source.get(method_start..index).unwrap_or_default() {
+            "get" => "GET",
+            "head" => "HEAD",
+            "post" => "POST",
+            "put" => "PUT",
+            "patch" => "PATCH",
+            "delete" => "DELETE",
+            _ => {
+                cursor = index.max(arrow + 2);
+                continue;
+            }
+        };
+        while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+            index += 1;
+        }
+        if bytes.get(index) != Some(&b'(') {
+            cursor = index.max(arrow + 2);
+            continue;
+        }
+        index += 1;
+        while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+            index += 1;
+        }
+        let Some(quote @ (b'\'' | b'"')) = bytes.get(index).copied() else {
+            cursor = index.max(arrow + 2);
+            continue;
+        };
+        let call_start = arrow;
+        index += 1;
+        let start = index;
+        while let Some(byte) = bytes.get(index) {
+            if *byte == b'\\' {
+                index = (index + 2).min(bytes.len());
+            } else if *byte == quote {
+                break;
+            } else {
+                index += 1;
+            }
+        }
+        if index < bytes.len() {
+            let target = String::from_utf8_lossy(&bytes[start..index]).into_owned();
+            let line = source[..call_start]
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count()
+                + 1;
+            calls.push((method.to_owned(), target, line));
+        }
+        cursor = index.saturating_add(1).max(arrow + 2);
+    }
+    calls
+}
+
+fn add_traffic_harness_requests(
+    builder: &mut CorpusBuilder,
+    root: &Path,
+    routes: &[RouteSpec],
+) -> anyhow::Result<()> {
+    let script_path = root.join("scripts/traffic.sh");
+    if !script_path.is_file() {
+        return Ok(());
+    }
+    let script = fs::read_to_string(&script_path)
+        .with_context(|| format!("could not read traffic harness {}", script_path.display()))?;
+    for line in script.lines() {
+        let line = line.trim();
+        let (function, method) = if line.starts_with("request_get ") {
+            ("request_get", "GET")
+        } else if line.starts_with("request_head ") {
+            ("request_head", "HEAD")
+        } else if line.starts_with("request_inertia_dashboard ") {
+            ("request_inertia_dashboard", "GET")
+        } else {
+            continue;
+        };
+        let target = shell_quoted_values(line)
+            .into_iter()
+            .rev()
+            .find(|value| value.starts_with('/'))
+            .unwrap_or_else(|| "/".to_owned());
+        let Some(route) = route_for(routes, method, &target) else {
+            continue;
+        };
+        let mut headers = BTreeMap::from([("accept".to_owned(), "text/html".to_owned())]);
+        if function == "request_inertia_dashboard" {
+            headers.insert("x-inertia".to_owned(), "true".to_owned());
+            headers.insert("accept".to_owned(), "application/json".to_owned());
+        }
+        builder.add(
+            &route.pattern,
+            method,
+            &target,
+            RequestMetadata {
+                headers,
+                body: None,
+                user_id: Some(1),
+                source: format!("traffic-harness:{}", script_path.display()),
+            },
+        );
+    }
+    Ok(())
+}
+
+fn shell_quoted_values(line: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut chars = line.char_indices();
+    while let Some((_, quote @ ('\'' | '"'))) = chars.next() {
+        let start = chars.clone().next().map_or(line.len(), |(index, _)| index);
+        let mut end = start;
+        for (index, character) in chars.by_ref() {
+            if character == quote {
+                end = index;
+                break;
+            }
+        }
+        if let Some(value) = line.get(start..end) {
+            values.push(value.to_owned());
+        }
+    }
+    values
+}
+
+fn add_form_request_cases(
+    builder: &mut CorpusBuilder,
+    root: &Path,
+    graph: &PhpGraph,
+    routes: &[RouteSpec],
+) -> anyhow::Result<()> {
+    let legacy_root = root.join("apps/legacy");
+    for request in graph.nodes.iter().filter(|node| {
+        node.kind == "class"
+            && node.file.as_deref().is_some_and(|file| {
+                file.contains("/Requests/") || file.starts_with("app/Http/Requests/")
+            })
+    }) {
+        let Some(file) = request.file.as_deref() else {
+            continue;
+        };
+        let file_path = Path::new(file);
+        let file_path = if file_path.is_absolute() {
+            file_path.to_path_buf()
+        } else {
+            legacy_root.join(file_path)
+        };
+        if !file_path.is_file() {
+            continue;
+        }
+        let Some(route) = form_request_route(graph, request, routes) else {
+            continue;
+        };
+        let source = fs::read_to_string(&file_path)
+            .with_context(|| format!("could not read FormRequest {}", file_path.display()))?;
+        let fields = required_form_fields(&source);
+        if fields.is_empty() {
+            continue;
+        }
+        let target = concrete_path(&route.path, true);
+        let method = route
+            .methods
+            .iter()
+            .find(|method| !matches!(method.as_str(), "GET" | "HEAD"))
+            .map_or("POST", String::as_str);
+        let headers = BTreeMap::from([
+            ("accept".to_owned(), "text/html".to_owned()),
+            (
+                "content-type".to_owned(),
+                "application/x-www-form-urlencoded".to_owned(),
+            ),
+        ]);
+        builder.add(
+            &route.pattern,
+            method,
+            &target,
+            RequestMetadata {
+                headers: headers.clone(),
+                body: Some(String::new()),
+                user_id: None,
+                source: format!("form-request-empty:{}", file_path.display()),
+            },
+        );
+        let values = fields
+            .iter()
+            .map(|(field, rules)| {
+                let value = if rules.contains("email") {
+                    "not-an-email"
+                } else if field.to_ascii_lowercase().contains("password") {
+                    "futago-invalid"
+                } else {
+                    ""
+                };
+                (field.as_str(), value)
+            })
+            .collect::<Vec<_>>();
+        builder.add(
+            &route.pattern,
+            method,
+            &target,
+            RequestMetadata {
+                headers,
+                body: Some(encode_form(&values)),
+                user_id: None,
+                source: format!("form-request-rules:{}", file_path.display()),
+            },
+        );
+    }
+    Ok(())
+}
+
+fn form_request_route<'a>(
+    graph: &PhpGraph,
+    request: &GraphNode,
+    routes: &'a [RouteSpec],
+) -> Option<&'a RouteSpec> {
+    let handlers: BTreeSet<String> = graph
+        .edges
+        .iter()
+        .filter(|edge| {
+            edge.target == request.id
+                && matches!(edge.relation.as_str(), "references" | "instantiates")
+        })
+        .map(|edge| normalize_handler(&edge.source))
+        .collect();
+    routes.iter().find(|route| {
+        route
+            .handlers
+            .iter()
+            .any(|handler| handlers.contains(handler))
+    })
+}
+
+fn normalize_handler(handler: &str) -> String {
+    handler.trim().trim_end_matches("()").to_owned()
+}
+
+fn required_form_fields(source: &str) -> Vec<(String, String)> {
+    let Some(rules_start) = source.find("function rules") else {
+        return Vec::new();
+    };
+    let rules_source = &source[rules_start..];
+    let Some(return_start) = rules_source.find("return [") else {
+        return Vec::new();
+    };
+    let rules_source = &rules_source[return_start + "return [".len()..];
+    let rules_end = rules_source
+        .find("]; ")
+        .or_else(|| rules_source.find("];"))
+        .unwrap_or(rules_source.len());
+    let mut fields = Vec::new();
+    for line in rules_source[..rules_end].lines() {
+        let Some((key, rules)) = line.split_once("=>") else {
+            continue;
+        };
+        let field = key
+            .trim()
+            .trim_matches(|character| character == '\'' || character == '"');
+        if field.is_empty() || !contains_required_rule(rules) {
+            continue;
+        }
+        fields.push((field.to_owned(), rules.to_owned()));
+    }
+    fields
+}
+
+fn contains_required_rule(rules: &str) -> bool {
+    rules
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .any(|rule| rule == "required" || rule.starts_with("required_"))
+}
+
+fn encode_form(fields: &[(&str, &str)]) -> String {
+    fields
+        .iter()
+        .map(|(field, value)| {
+            format!(
+                "{}={}",
+                form_encode_component(field),
+                form_encode_component(value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn form_encode_component(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
+                encoded.push(char::from(byte));
+            }
+            b' ' => encoded.push('+'),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+fn add_har_requests(
+    builder: &mut CorpusBuilder,
+    path: &Path,
+    routes: &[RouteSpec],
+) -> anyhow::Result<()> {
+    let input = fs::read_to_string(path)
+        .with_context(|| format!("could not read HAR file {}", path.display()))?;
+    let har: Value = serde_json::from_str(&input)
+        .with_context(|| format!("invalid HAR JSON in {}", path.display()))?;
+    let entries = har
+        .get("log")
+        .and_then(|log| log.get("entries"))
+        .and_then(Value::as_array)
+        .with_context(|| format!("HAR {} has no log.entries array", path.display()))?;
+    for entry in entries {
+        let Some(request) = entry.get("request") else {
+            continue;
+        };
+        let Some(method) = request.get("method").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(url) = request.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(url) = Url::parse(url) else {
+            continue;
+        };
+        let method = method.to_ascii_uppercase();
+        let target = safe_target(&url);
+        let Some(route) = route_for(routes, &method, &target) else {
+            continue;
+        };
+        let headers = request
+            .get("headers")
+            .and_then(Value::as_array)
+            .map(|headers| {
+                headers
+                    .iter()
+                    .filter_map(|header| {
+                        let name = header.get("name")?.as_str()?.to_ascii_lowercase();
+                        let value = header.get("value")?.as_str()?;
+                        safe_request_header(&name).then(|| (name, value.to_owned()))
+                    })
+                    .collect::<BTreeMap<_, _>>()
+            })
+            .unwrap_or_default();
+        let content_type = headers
+            .get("content-type")
+            .map(String::as_str)
+            .unwrap_or("");
+        let body = request
+            .get("postData")
+            .and_then(|data| data.get("text"))
+            .and_then(Value::as_str)
+            .and_then(|body| sanitize_har_body(body, content_type));
+        builder.add(
+            &route.pattern,
+            &method,
+            &target,
+            RequestMetadata {
+                headers,
+                body,
+                user_id: None,
+                source: format!("har:{}", path.display()),
+            },
+        );
+    }
+    Ok(())
+}
+
+fn safe_target(url: &Url) -> String {
+    let mut target = url.path().to_owned();
+    if target.is_empty() {
+        target.push('/');
+    }
+    if let Some(query) = url.query() {
+        let safe_pairs = query
+            .split('&')
+            .filter(|pair| {
+                let key = normalize_form_key(pair.split('=').next().unwrap_or_default());
+                !is_sensitive_field(&key)
+            })
+            .collect::<Vec<_>>();
+        if !safe_pairs.is_empty() {
+            target.push('?');
+            target.push_str(&safe_pairs.join("&"));
+        }
+    }
+    target
+}
+
+fn sanitize_har_body(body: &str, content_type: &str) -> Option<String> {
+    if body.len() > MAX_HAR_BODY_BYTES || content_type.to_ascii_lowercase().contains("multipart/") {
+        return None;
+    }
+    if content_type
+        .to_ascii_lowercase()
+        .contains("application/x-www-form-urlencoded")
+    {
+        return Some(
+            body.split('&')
+                .filter(|pair| {
+                    let name = normalize_form_key(pair.split('=').next().unwrap_or_default());
+                    !is_sensitive_field(&name)
+                })
+                .collect::<Vec<_>>()
+                .join("&"),
+        );
+    }
+    if content_type
+        .to_ascii_lowercase()
+        .contains("application/json")
+        && let Ok(mut value) = serde_json::from_str::<Value>(body)
+    {
+        redact_json(&mut value);
+        return serde_json::to_string(&value).ok();
+    }
+    Some(body.to_owned())
+}
+
+fn redact_json(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, value) in object {
+                if is_sensitive_field(&key.to_ascii_lowercase()) {
+                    *value = Value::String("[redacted]".to_owned());
+                } else {
+                    redact_json(value);
+                }
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(redact_json),
+        _ => {}
+    }
+}
+
+fn is_sensitive_field(field: &str) -> bool {
+    ["password", "secret", "token", "authorization", "cookie"]
+        .iter()
+        .any(|sensitive| field.contains(sensitive))
+}
+
+fn normalize_form_key(field: &str) -> String {
+    percent_decode(&field.replace('+', " "))
+        .unwrap_or_else(|| field.to_owned())
+        .to_ascii_lowercase()
+}
+
+fn safe_request_header(name: &str) -> bool {
+    matches!(
+        name,
+        "accept" | "content-type" | "x-inertia" | "x-requested-with" | "x-inertia-version"
+    )
+}
+
+fn split_requests(
+    builder: CorpusBuilder,
+    routes: &[RouteSpec],
+) -> anyhow::Result<Vec<CorpusRecord>> {
+    let mut by_route: BTreeMap<String, Vec<RequestDraft>> = BTreeMap::new();
+    for request in builder.requests.into_values() {
+        by_route
+            .entry(request.route.clone())
+            .or_default()
+            .push(request);
+    }
+    let expected_routes: BTreeSet<&str> =
+        routes.iter().map(|route| route.pattern.as_str()).collect();
+    ensure!(
+        by_route
+            .keys()
+            .all(|route| expected_routes.contains(route.as_str())),
+        "corpus contains a request that does not match the application route inventory"
+    );
+    for route in routes {
+        let samples = by_route.get_mut(&route.pattern).with_context(|| {
+            format!(
+                "no corpus request covers phpgraph route `{}`",
+                route.pattern
+            )
+        })?;
+        samples.sort_by(|left, right| left.key.cmp(&right.key));
+        ensure!(
+            samples.len() >= 2,
+            "route `{}` needs distinct train and held-out examples",
+            route.pattern
+        );
+    }
+
+    let mut records = Vec::new();
+    for (_, mut samples) in by_route {
+        samples.sort_by(|left, right| left.key.cmp(&right.key));
+        for (index, request) in samples.into_iter().enumerate() {
+            let split = match index {
+                0 => StoredSplit::Train,
+                1 => StoredSplit::HeldOut,
+                _ if stable_hash(&request.key).is_multiple_of(5) => StoredSplit::HeldOut,
+                _ => StoredSplit::Train,
+            };
+            records.push(CorpusRecord {
+                id: format!("req-{:016x}", stable_hash(&request.key)),
+                route: request.route,
+                method: request.method,
+                target: request.target,
+                headers: request.headers,
+                body: request.body,
+                user_id: request.user_id,
+                sources: request.sources.into_iter().collect(),
+                split,
+            });
+        }
+    }
+    records.sort_by(|left, right| left.route.cmp(&right.route).then(left.id.cmp(&right.id)));
+    Ok(records)
+}
+
+fn write_corpus(
+    directory: &Path,
+    routes: &[RouteSpec],
+    records: &[CorpusRecord],
+) -> anyhow::Result<CorpusManifest> {
+    fs::create_dir_all(directory)
+        .with_context(|| format!("could not create corpus directory {}", directory.display()))?;
+    let train: Vec<&CorpusRecord> = records
+        .iter()
+        .filter(|record| record.split == StoredSplit::Train)
+        .collect();
+    let held_out: Vec<&CorpusRecord> = records
+        .iter()
+        .filter(|record| record.split == StoredSplit::HeldOut)
+        .collect();
+    write_jsonl(&directory.join("train.jsonl"), &train)?;
+    write_jsonl(&directory.join("held-out.jsonl"), &held_out)?;
+    let mut source_counts = BTreeMap::new();
+    for record in records {
+        for source in &record.sources {
+            let kind = source.split(':').next().unwrap_or(source);
+            *source_counts.entry(kind.to_owned()).or_insert(0) += 1;
+        }
+    }
+    let manifest = CorpusManifest {
+        format_version: CORPUS_FORMAT_VERSION,
+        routes: routes.iter().map(|route| route.pattern.clone()).collect(),
+        train_records: train.len(),
+        held_out_records: held_out.len(),
+        source_counts,
+    };
+    let manifest_json =
+        serde_json::to_vec_pretty(&manifest).context("could not encode corpus manifest")?;
+    fs::write(directory.join("manifest.json"), manifest_json)
+        .with_context(|| format!("could not write corpus manifest in {}", directory.display()))?;
+    Ok(manifest)
+}
+
+fn write_jsonl(path: &Path, records: &[&CorpusRecord]) -> anyhow::Result<()> {
+    let mut output = String::new();
+    for record in records {
+        output.push_str(&serde_json::to_string(record).context("could not encode corpus record")?);
+        output.push('\n');
+    }
+    fs::write(path, output).with_context(|| format!("could not write {}", path.display()))
+}
+
+fn read_records(path: &Path, expected_split: StoredSplit) -> anyhow::Result<Vec<CorpusRecord>> {
+    let input =
+        fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))?;
+    input
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(index, line)| {
+            let record: CorpusRecord = serde_json::from_str(line).with_context(|| {
+                format!("invalid corpus record at {}:{}", path.display(), index + 1)
+            })?;
+            ensure!(
+                record.split == expected_split,
+                "{}:{} is in the wrong split file",
+                path.display(),
+                index + 1
+            );
+            Ok(record)
+        })
+        .collect()
+}
+
+fn route_for<'a>(routes: &'a [RouteSpec], method: &str, target: &str) -> Option<&'a RouteSpec> {
+    let path = target.split('?').next().unwrap_or(target);
+    routes.iter().find(|route| {
+        let method_matches = route
+            .methods
+            .iter()
+            .any(|candidate| candidate == method || (method == "HEAD" && candidate == "GET"));
+        method_matches && route_path_matches(&route.path, path)
+    })
+}
+
+fn route_path_matches(pattern: &str, path: &str) -> bool {
+    let pattern_parts: Vec<&str> = pattern.split('/').filter(|part| !part.is_empty()).collect();
+    let path_parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let (mut pattern_index, mut path_index) = (0, 0);
+    while pattern_index < pattern_parts.len() {
+        let segment = pattern_parts[pattern_index];
+        if segment.starts_with('{') && segment.ends_with("?}") {
+            if path_index < path_parts.len() {
+                path_index += 1;
+            }
+        } else {
+            let Some(actual) = path_parts.get(path_index) else {
+                return false;
+            };
+            if !(segment.starts_with('{') && segment.ends_with('}')) && segment != *actual {
+                return false;
+            }
+            path_index += 1;
+        }
+        pattern_index += 1;
+    }
+    path_index == path_parts.len()
+}
+
+fn resolve_path(root: &Path, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    }
+}
+
+fn stable_hash(value: &str) -> u64 {
+    value.bytes().fold(0xcbf29ce484222325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    })
+}
+
+fn validate_base_url(value: &str, name: &str) -> anyhow::Result<()> {
+    let url =
+        Url::parse(value).with_context(|| format!("invalid {name} upstream URL `{value}`"))?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "{name} upstream must be an HTTP(S) base URL without a query or fragment"
+    );
+    Ok(())
+}
+
+fn identity_secret(root: &Path) -> anyhow::Result<Option<String>> {
+    if let Some(secret) = env::var("FUTAGO_IDENTITY_SECRET")
+        .ok()
+        .filter(|value| !value.is_empty())
+    {
+        return Ok(Some(secret));
+    }
+    let env_path = root.join("apps/legacy/.env");
+    let Ok(input) = fs::read_to_string(&env_path) else {
+        return Ok(None);
+    };
+    Ok(input.lines().find_map(|line| {
+        let value = line.strip_prefix("FUTAGO_IDENTITY_SECRET=")?.trim();
+        let value = value.trim_matches(['\'', '"']);
+        (!value.is_empty()).then(|| value.to_owned())
+    }))
+}
+
+async fn prime_cookies(client: &Client, base_url: &str) -> CookieJar {
+    let mut cookies = CookieJar::default();
+    if let Ok(response) = client.get(join_url(base_url, "/login")).send().await {
+        cookies.absorb(response.headers());
+    }
+    cookies
+}
+
+#[derive(Debug, Default)]
+struct CookieJar {
+    values: BTreeMap<String, String>,
+}
+
+impl CookieJar {
+    fn absorb(&mut self, headers: &HeaderMap) {
+        for header in headers.get_all(SET_COOKIE) {
+            let Ok(header) = header.to_str() else {
+                continue;
+            };
+            let Some((name, value)) = header.split(';').next().unwrap_or_default().split_once('=')
+            else {
+                continue;
+            };
+            if value.is_empty() {
+                self.values.remove(name);
+            } else {
+                self.values.insert(name.to_owned(), value.to_owned());
+            }
+        }
+    }
+
+    fn cookie_header(&self) -> Option<String> {
+        (!self.values.is_empty()).then(|| {
+            self.values
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+    }
+
+    fn xsrf_header(&self) -> Option<String> {
+        self.values
+            .get("XSRF-TOKEN")
+            .and_then(|value| percent_decode(value))
+    }
+}
+
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = value.get(index + 1..index + 3)?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+struct ReplayResponse {
+    response: CapturedResponse,
+    failed: bool,
+}
+
+async fn capture_request(
+    client: &Client,
+    base_url: &str,
+    record: &CorpusRecord,
+    signer: Option<&IdentitySigner>,
+    cookies: &mut CookieJar,
+) -> ReplayResponse {
+    let started = Instant::now();
+    let method = match Method::from_bytes(record.method.as_bytes()) {
+        Ok(method) => method,
+        Err(error) => return failed_response(error.to_string(), started.elapsed()),
+    };
+    let mut request = client.request(method.clone(), join_url(base_url, &record.target));
+    for (name, value) in &record.headers {
+        let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) else {
+            continue;
+        };
+        request = request.header(name, value);
+    }
+    if let (Some(user_id), Some(signer)) = (record.user_id, signer) {
+        let issued_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs());
+        if let Ok(value) = HeaderValue::from_str(&signer.sign(user_id, issued_at)) {
+            request = request.header(IDENTITY_HEADER, value);
+        }
+    }
+    if !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        if let Some(cookie) = cookies.cookie_header() {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
+        if let Some(xsrf) = cookies.xsrf_header() {
+            request = request.header("x-xsrf-token", xsrf);
+        }
+    }
+    if let Some(body) = &record.body {
+        request = request.body(body.clone());
+        if !record.headers.contains_key("content-type") {
+            request = request.header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            );
+        }
+    }
+    let mut response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => return failed_response(error.to_string(), started.elapsed()),
+    };
+    cookies.absorb(response.headers());
+    let status = response.status().as_u16();
+    let headers = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_owned(), value.to_owned()))
+        })
+        .collect();
+    let mut body = Vec::new();
+    let mut failed = false;
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = MAX_RESPONSE_BODY_BYTES.saturating_sub(body.len());
+                body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                if body.len() >= MAX_RESPONSE_BODY_BYTES {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                body.extend_from_slice(error.to_string().as_bytes());
+                failed = true;
+                break;
+            }
+        }
+    }
+    ReplayResponse {
+        response: CapturedResponse::new(status, headers, body, started.elapsed()),
+        failed,
+    }
+}
+
+fn failed_response(error: String, latency: Duration) -> ReplayResponse {
+    ReplayResponse {
+        response: CapturedResponse::new(599, Vec::new(), error, latency),
+        failed: true,
+    }
+}
+
+fn join_url(base_url: &str, target: &str) -> String {
+    format!("{}{}", base_url.trim_end_matches('/'), target)
+}
+
+fn request_representation(record: &CorpusRecord) -> &'static str {
+    if record.method == "GET"
+        && record
+            .headers
+            .get("x-inertia")
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+    {
+        "inertia"
+    } else if record.method == "GET"
+        && record
+            .headers
+            .get("accept")
+            .is_some_and(|value| value.contains("text/html"))
+    {
+        "html"
+    } else {
+        "other"
+    }
+}
+
+fn query_shape(target: &str) -> String {
+    let Some((_, query)) = target.split_once('?') else {
+        return "<none>".to_owned();
+    };
+    let mut keys: Vec<&str> = query
+        .split('&')
+        .filter_map(|pair| {
+            pair.split_once('=')
+                .map_or(Some(pair), |(key, _)| Some(key))
+        })
+        .filter(|key| !key.is_empty())
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    if keys.is_empty() {
+        "<none>".to_owned()
+    } else {
+        keys.join("&")
+    }
+}
+
+fn split_name(split: ReplaySplit) -> &'static str {
+    match split {
+        ReplaySplit::Train => "train",
+        ReplaySplit::HeldOut => "held-out",
+        ReplaySplit::All => "all",
+    }
+}
+
+fn safe_to_replay(record: &CorpusRecord) -> bool {
+    if matches!(record.method.as_str(), "GET" | "HEAD" | "OPTIONS") {
+        return true;
+    }
+    !record
+        .sources
+        .iter()
+        .any(|source| source.starts_with("har:") || source.starts_with("php-feature-test:"))
+        && record.sources.iter().any(|source| {
+            source.starts_with("phpgraph-route") || source.starts_with("form-request-")
+        })
+}
+
+fn is_blocked_route(route: &str) -> bool {
+    matches!(
+        route,
+        "POST /_ignition/execute-solution" | "POST /_ignition/update-config"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CorpusBuilder, PhpGraph, ProxyConfig, StoredSplit, add_configured_routes, add_route_probes,
+        contains_required_rule, is_blocked_route, php_http_calls, query_shape,
+        required_form_fields, route_for, route_specs, sanitize_har_body, split_requests,
+    };
+
+    const GRAPH: &str =
+        include_str!("../../futago-graph/tests/fixtures/pingcrm-minimal-graph.json");
+    const CONFIG: &str = include_str!("../../../futago.toml");
+
+    #[test]
+    fn derives_get_and_head_routes_from_phpgraph_and_keeps_each_in_both_splits() {
+        let graph = PhpGraph::from_json(GRAPH).expect("graph parses");
+        let routes = route_specs(&graph);
+        let route = routes
+            .iter()
+            .find(|route| route.pattern == "GET|HEAD /contacts")
+            .expect("contacts route exists");
+        assert!(route.methods.iter().any(|method| method == "GET"));
+        assert!(route.methods.iter().any(|method| method == "HEAD"));
+
+        let mut builder = CorpusBuilder::default();
+        add_route_probes(&mut builder, &routes);
+        let records = split_requests(builder, &routes).expect("all graph routes split");
+        let train: Vec<_> = records
+            .iter()
+            .filter(|record| {
+                record.route == "GET|HEAD /contacts" && record.split == StoredSplit::Train
+            })
+            .collect();
+        let held_out: Vec<_> = records
+            .iter()
+            .filter(|record| {
+                record.route == "GET|HEAD /contacts" && record.split == StoredSplit::HeldOut
+            })
+            .collect();
+        assert!(!train.is_empty());
+        assert!(!held_out.is_empty());
+    }
+
+    #[test]
+    fn includes_configured_framework_routes_and_blocks_ignition_mutations() {
+        let graph = PhpGraph::from_json(GRAPH).expect("graph parses");
+        let config = ProxyConfig::from_toml(CONFIG).expect("proxy config parses");
+        let mut routes = route_specs(&graph);
+        add_configured_routes(&mut routes, &config);
+
+        assert_eq!(routes.len(), config.routes.len());
+        assert!(routes.iter().any(|route| route.pattern == "GET|HEAD /up"));
+        assert!(
+            routes
+                .iter()
+                .any(|route| route.pattern == "GET|HEAD /sanctum/csrf-cookie")
+        );
+        assert!(is_blocked_route("POST /_ignition/execute-solution"));
+        assert!(is_blocked_route("POST /_ignition/update-config"));
+        assert!(!is_blocked_route("GET|HEAD /_ignition/health-check"));
+    }
+
+    #[test]
+    fn matches_dynamic_routes_and_rejects_unmatched_paths() {
+        let graph = PhpGraph::from_json(GRAPH).expect("graph parses");
+        let routes = route_specs(&graph);
+
+        assert!(route_for(&routes, "GET", "/contacts/7/edit").is_some());
+        assert!(route_for(&routes, "POST", "/contacts/7/edit").is_none());
+        assert!(route_for(&routes, "GET", "/not-a-pingcrm-route").is_none());
+    }
+
+    #[test]
+    fn extracts_literal_http_calls_from_php_feature_tests() {
+        let calls = php_http_calls(
+            "$this->actingAs($user)->get('/contacts?search=Martin');\n$this->post(\"/login\");",
+        );
+
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(calls[0].1, "/contacts?search=Martin");
+        assert_eq!(calls[1].0, "POST");
+        assert_eq!(calls[1].1, "/login");
+    }
+
+    #[test]
+    fn form_rule_detection_and_har_redaction_drop_credentials() {
+        assert!(contains_required_rule("'required|string|email',"));
+        assert!(!contains_required_rule("'nullable|string',"));
+        let fields = required_form_fields(
+            "public function rules(): array { return [\n 'email' => 'required|string|email',\n 'password' => 'required|string',\n ]; }",
+        );
+        assert_eq!(
+            fields
+                .iter()
+                .map(|(field, _)| field.as_str())
+                .collect::<Vec<_>>(),
+            ["email", "password"]
+        );
+        assert_eq!(
+            sanitize_har_body(
+                "email=a%40example.test&password=secret",
+                "application/x-www-form-urlencoded"
+            ),
+            Some("email=a%40example.test".to_owned())
+        );
+        assert_eq!(
+            sanitize_har_body("pass%77ord=secret", "application/x-www-form-urlencoded"),
+            Some(String::new())
+        );
+    }
+
+    #[test]
+    fn query_shapes_keep_keys_and_ignore_values() {
+        assert_eq!(query_shape("/contacts?search=one&page=2"), "page&search");
+        assert_eq!(query_shape("/contacts?page=9&search=other"), "page&search");
+        assert_eq!(query_shape("/contacts"), "<none>");
+    }
+}

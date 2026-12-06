@@ -15,6 +15,7 @@ Futago est un spike pour vérifier progressivement la parité entre une applicat
 | 6 — CLI et trafic | Terminée : `report`, `diff`, `set-mode` et scénario multi-utilisateur GET/HEAD |
 | 7 — Démo | Terminée : parité réelle `GET /` à 100 % sur 200 comparaisons, état `ready`, bascule à chaud en mode `rust` vérifiée |
 | Step 6 — Readiness et rollback | Terminée : couverture multi-utilisateur/HTML/Inertia/query/temps, miroir PHP en mode `rust` et retour automatique en `legacy` |
+| Step 7 — Corpus avec held-out | Terminée : corpus local couvrant 32 routes configurées, splits train/held-out et replay comparatif |
 
 ## Prérequis observés
 
@@ -220,6 +221,29 @@ FUTAGO_CONFIG="$FUTAGO_CONFIG" cargo run -p futago-cli -- set-mode 'GET|HEAD /' 
 ```
 
 Le basculement est refusé tant que `report` n'indique pas `ready=yes`; ne pas utiliser `--force` pour la démo. Après le basculement, valider une requête isolée; le script de trafic complet est à exécuter en `shadow`, car le miroir PHP asynchrone en mode `rust` peut chevaucher la lecture du fichier de session. Pour réinitialiser la démo, exécuter `cargo run -p futago-cli -- set-mode 'GET|HEAD /' shadow`. La mesure historique Phase 7 de 200/200 correspondances et `ready=yes` utilisait le critère précédent (streak seul); Step 6 exige désormais également la diversité et la fenêtre temporelle, donc cette ancienne mesure ne valide pas les nouveaux critères. Les latences historiques restent un scénario local, pas un test de charge ni une conclusion de performance.
+
+## Corpus de trafic avec held-out (Step 7)
+
+Depuis la racine du dépôt, générer le corpus Ping CRM :
+
+```sh
+cargo run -p futago-cli -- corpus
+# Des captures HAR peuvent être ajoutées, y compris plusieurs fichiers :
+cargo run -p futago-cli -- corpus --har captures/pingcrm.har --output-dir .futago/corpus
+```
+
+La commande croise les routes phpgraph avec la table `[[routes]]` de la configuration active, extrait les appels HTTP littéraux des tests PHP et de `scripts/traffic.sh`, puis ajoute des cas invalides depuis les règles `required` des FormRequest reconnues. Chaque route reçoit au moins un exemple train et un held-out; l'affectation est déterministe. Les fichiers `manifest.json`, `train.jsonl` et `held-out.jsonl` sont générés sous `.futago/corpus/` (données locales ignorées par Git). Les en-têtes d'authentification/cookies, les paramètres sensibles connus et les champs de formulaire sensibles ne sont pas conservés dans les captures; les corps multipart et les corps HAR dépassant 64 Kio sont omis. Les appels PHP à arguments dynamiques ne sont pas extraits.
+
+Le replay utilise held-out par défaut, ne suit pas les redirections, signe l'identité avec `FUTAGO_IDENTITY_SECRET` (ou la valeur locale de `apps/legacy/.env`) et ajoute les comparaisons à `.futago/comparisons.sqlite` :
+
+```sh
+cargo run -p futago-cli -- replay \
+  --split held-out \
+  --legacy-url http://127.0.0.1:8000 \
+  --next-url http://127.0.0.1:8093
+```
+
+Les URL peuvent être omises pour reprendre les upstreams de la configuration active. Les écritures importées de HAR ou de tests PHP sont ignorées par défaut; `--allow-writes` ne doit être utilisé qu'avec des bases isolées. Les mutations Laravel Ignition (`POST /_ignition/execute-solution` et `POST /_ignition/update-config`) restent bloquées même avec cette option. Première mesure du 6 décembre 2026 : 32 routes, 37 exemples train et 34 held-out; 32 exemples held-out ont été envoyés aux deux apps, deux mutations Ignition ont été ignorées, avec 3 réponses correspondantes, 29 divergentes et aucune erreur de transport. Les écarts sont attendus puisque seul `GET /` est actuellement porté côté Rust; ils ne constituent pas encore un score de parité par comportement.
 
 ## Laravel Rust : première route
 
