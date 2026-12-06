@@ -219,3 +219,11 @@ Aucune mesure mémoire n'a été prise; la seule mesure de charge est celle du S
 
 - Le build PHP a nécessité le réseau hôte pour que `apt` résolve `deb.debian.org`; le build Docker isolé échouait à résoudre ce nom dans l'environnement de développement.
 - Le runtime PHP/Composer destiné à Ping CRM est dans Docker. Laravel CLI et Node sont installés sur l'hôte, mais PHP/Composer hôte ne sont pas utilisés comme runtime de Ping CRM.
+
+## Step 10 — Effets de bord au-delà de HTTP
+
+- `phpgraph 2.5.0` relie `POST /users` à `UsersController::store`. La lecture du code confirme le stockage facultatif de la photo sous `users`; `PUT /users/{user}` peut également remplacer la photo. Une recherche ciblée de l'application PHP trouve deux appels `->store(...)`, un événement `Lockout` émis lors d'une connexion échouée et aucun appel de mail, notification ou dispatch de job dans les fichiers PHP analysés.
+- Le graphe PHP contient 27 routes; les 32 motifs configurés incluent aussi les routes système sans nœud phpgraph. Aucune route Ping CRM existante ne satisfait le critère du plan qui exige un envoi de mail ou un job en file d'attente; aucun replay de mail/queue n'a donc été effectué.
+- La documentation locale bento, lue hors ligne pour `laravel-rust 0.2.0`, indique que `mail::fake()` enregistre les messages rendus et que `queue::fake()` intercepte les jobs. Ces API permettent des tests côté Rust, mais ne créent pas un comportement correspondant côté PHP.
+- Décision : ne pas ajouter de route de test ni modifier le comportement de Ping CRM. Le Step 10 reste bloqué jusqu'à l'identification d'un vrai comportement mail/job ou à une révision explicite du critère; la capture Mailpit et la comparaison des autres effets de bord restent à faire.
+- Vérification de cette session : `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` et `cargo test --workspace` réussissent. Ping CRM `/login` renvoie `200`, Postgres accepte les connexions sur `:5432` et Rust `/up` renvoie `200` sur `:8093` et `:8094`; ce sont des sondes de disponibilité, pas un replay d'effet de bord. `kekkai check` réussit pour les deux fichiers modifiés; `kekkai check_changes` n'existe pas dans cette installation.

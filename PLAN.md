@@ -297,7 +297,25 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
   replay.
 - Done when: a route that sends mail or queues a job is compared on its side effects, and a missing mail on the Rust
   side is reported as a mismatch.
-- Handoff:
+- Handoff (2026-12-06, partial — blocked; Step 10 remains incomplete):
+  - Done: inspected Ping CRM routes and handlers with phpgraph `2.5.0` and verified the relevant source. No existing
+    route sends mail or queues a job. `POST /users` stores an optional uploaded photo; `PUT /users/{user}` replaces
+    one; a throttled failed `POST /login` emits a `Lockout` event. Checked `laravel-rust` `0.2.0` docs via bento:
+    its mail fake records rendered messages and its queue fake intercepts dispatched jobs.
+  - Decision: at the user's request, do not add a test-only mail route or change Ping CRM behavior. No application
+    code was changed; the Step 10 completion criterion is not met, and no mail/queue side-effect replay was possible.
+  - Verification: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
+    `cargo fmt --all --check` and `cargo test --workspace` pass. Ping CRM `/login` returned `200`, Postgres `:5432`
+    accepted connections, and Rust `/up` returned `200` on `:8093` and `:8094`; these were smoke checks, not a
+    side-effect replay. `kekkai check` passed for both changed files. `kekkai check_changes` is not defined in this
+    installation.
+  - Files touched: `PLAN.md`, `FINDINGS.md` only. No user-facing README change.
+  - Open: existing Ping CRM has no mail/queued-job action to compare, so the required missing-Rust-mail mismatch
+    cannot be demonstrated without a real source behavior or a revised criterion. Mailpit setup and capture for jobs,
+    events and files remain unimplemented.
+  - First action next session: resume Step 10 by asking whether to revise its completion criterion to an existing
+    Ping CRM side effect or identify a non-probe route that genuinely sends mail/queues a job; do not begin Step 11
+    while this criterion remains unmet.
 
 ## Step 11: Target conventions in kekkai
 - Goal: kekkai rules for `apps/next`: layering (handlers → models/policies), naming, forbidden APIs, no hard-coded
