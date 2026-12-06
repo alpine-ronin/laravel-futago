@@ -11,6 +11,7 @@ pub fn routes(route: &mut Router) {
     route.post("/contacts", contacts::store);
     route.get("/reports", reports::index);
     route.get("/organizations", organizations::index);
+    route.get("/organizations/create", organizations::create);
     route.get("/users", users::index);
 
     route

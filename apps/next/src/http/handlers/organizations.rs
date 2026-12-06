@@ -75,6 +75,12 @@ pub async fn index(Query(filters): Query<OrganizationFilters>, request: Request)
     ))
 }
 
+pub async fn create(request: Request) -> laravel::Result<Page> {
+    identity::user_id(&request)?;
+
+    Ok(inertia::render("Organizations/Create", ()))
+}
+
 #[derive(serde::Serialize)]
 struct OrganizationRow {
     id: i64,
