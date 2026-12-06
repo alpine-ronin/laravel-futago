@@ -33,10 +33,7 @@ allow-widen: true
 # Run on the changed files by `kekkai check` and before the agent stops. A failing check sends the agent back to work.
 # $KEKKAI_CHANGED_FILES holds the changed files, one per line.
 checks:
-  # - name: architecture
-  #   run: phpgraph check
-  # - name: tests
-  #   run: vendor/bin/phpunit
-  #   timeout: 600
-  #   retry: 1         # send the agent back once more if it still fails (0 to 5, default 0)
-  #   on: [stop, ci]   # [ci]: only in `kekkai check`, not when the agent stops
+  - name: laravel-rust-conventions
+    run: python3 scripts/check-next-conventions.py
+    timeout: 30
+    on: [stop, ci]

@@ -18,6 +18,7 @@ Futago est un spike pour vérifier progressivement la parité entre une applicat
 | Step 7 — Corpus avec held-out | Terminée : corpus local couvrant 32 routes configurées, splits train/held-out et replay comparatif |
 | Step 8 — Inventaire comportemental | Terminée : parité held-out globale `9,4 %`, couverture comportementale `48,9 %`, détail par route |
 | Step 9 — Faisabilité de portage | Terminée : 27 routes évaluées, 26 estimées portables (`96,3 %`), traitement d'image Glide bloqué |
+| Step 11 — Conventions Laravel Rust | Vérifiées par `kekkai check` : refus d'une réponse texte brute, `apps/next` conforme; `check_changes` indisponible |
 
 ## Prérequis observés
 
@@ -116,6 +117,14 @@ cargo run -p futago-cli -- assess apps/legacy
 ```
 
 La commande actualise le graphe phpgraph s'il est absent ou plus ancien que les sources PHP. Elle classe chaque route avec son handler et une raison; un package d'exécution non catalogué ou explicitement incompatible bloque prudemment les routes, tandis que les dépendances `require-dev` sont exclues. Les appels SQL bruts reconnus dans les fichiers liés au handler et le traitement d'images Glide sont signalés comme blocages. Les autres routes sont des estimations de portabilité, pas des preuves de parité : l'authentification entre les deux runtimes, les bindings personnalisés et les filtres de soft-delete restent à adapter et à vérifier. Sur Ping CRM, le rapport évalué dans le Step 9 compte 26 routes portables sur 27 (`96,3 %`); `GET /img/{path}` est bloquée faute d'équivalent Glide documenté. Les détails et limites figurent dans [`FINDINGS.md`](FINDINGS.md).
+
+## Conventions de l'application Laravel Rust (Step 11)
+
+`kekkai check` lance `scripts/check-next-conventions.py` sur les sources de `apps/next`. Les routes câblent les handlers sans accéder directement aux modèles; les handlers peuvent dépendre des modèles et policies, tandis que ces derniers ne dépendent pas de la couche HTTP. Les modules utilisent `snake_case`; les actions publiques des handlers utilisent les noms CRUD `index`, `show`, `create`, `store`, `edit`, `update`, `destroy` ou `restore`.
+
+Le contrôle interdit dans les handlers les extracteurs Axum `Path<T>`, les créations Eloquent `Model::create`, les chaînes `.where()`, les requêtes SQLx brutes et les implémentations `todo!`/`unimplemented!`. Une réponse texte brute ou un corps JSON construit en ligne est également refusé : utiliser une page Inertia, une redirection ou un DTO typé. Les chaînes de contrat du framework (composant Inertia, chemin de redirection et clés/messages flash) restent autorisées. Ce contrôle statique par motifs complète les tests et la compilation; il ne remplace pas une analyse Rust syntaxique.
+
+Dans cette installation, `kekkai check_changes` n'existe pas; `kekkai check` est la commande disponible et exécute le contrôle configuré. Les cas synthétiques du checker peuvent être validés avec `python3 scripts/check-next-conventions.py --self-test`.
 
 ## Proxy : modes legacy, shadow et rust
 
