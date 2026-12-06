@@ -449,3 +449,28 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
   - First action next session: get an explicit yes/no on `futago port` spend (one route ~$0.7–5; all 23 ~$16–40,
     worst case ~$115). Without it, fix Open (3) — align Rust's 404 page with Ping CRM's — then re-run held-out
     replay/score.
+
+- Handoff (2026-12-06, partial — session 3; Step 13 remains incomplete):
+  - Done (no paid quota spent): closed Open (3) of session 2. `apps/next` no longer overrides
+    `inertia::Middleware::error_page`, so errors render Laravel Rust error views; new
+    `apps/next/resources/views/errors/{minimal,4xx,5xx,403,500}.html` reproduce Laravel's stock `minimal` error page
+    that Ping CRM uses (it has no own error views or exception rendering).
+  - Measured: held-out parity `4/32` (`12,5 %`) → `13/32` (`40,6 %`); Ping CRM `3/29` → `12/29` (`41,4 %`); coverage
+    unchanged `68/139` (`48,9 %`). Live (PHP `:8000`, Rust `:8099` with `SESSION_DRIVER=memory`): 404 body identical
+    to PHP after whitespace normalization. Caveat: the 9 new matches are write probes on missing ids of **unported**
+    routes (PHP 404 from binding, Rust 404 from no route): same response, different cause.
+    Remaining mismatches PHP/Rust: `200/404` 12, `302/404` 4, `500/404` 1, `204/404` 1, `302/419` 1 — all unported
+    routes.
+  - Decisions: keep `resources/js/pages/Error.tsx` (unused now; outside scope). JSON 404 differs in debug mode only
+    (PHP trace vs `{"message":"Not Found"}`); no held-out probe hits it, not addressed. Running `apps/next` by hand
+    needs `SESSION_DRIVER=memory` (the database session table does not exist in `pingcrm`).
+  - Verification: workspace build, clippy `-D warnings`, fmt, `cargo test --workspace` pass (111 tests). In
+    `apps/next`: clippy, fmt and `cargo test` pass (25 tests; new `tests/errors.rs`, 2 tests that fail without the
+    fix) against `futago_test`.
+  - Files touched: `apps/next/src/http/middleware/handle_inertia_requests.rs`,
+    `apps/next/resources/views/errors/*.html` (new), `apps/next/tests/errors.rs` (new), `PLAN.md`, `README.md`,
+    `FINDINGS.md`.
+  - First action next session: the recommended next move is a one-route `futago port` pilot (~$0.7–5), ideally
+    `GET /login` or `POST /contacts` (also unblocks CSRF priming for the held-out `POST /contacts`). The spend is
+    **not yet approved**: ask the user for an explicit yes and the route before running it; then review, re-run
+    held-out replay/score, and ask again before porting in batches.

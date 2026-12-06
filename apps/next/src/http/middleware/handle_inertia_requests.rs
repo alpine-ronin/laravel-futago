@@ -56,10 +56,6 @@ impl inertia::Middleware for HandleInertiaRequests {
     fn configure(&self, config: inertia::Config) -> inertia::Config {
         config.resolve_url_using(|request| inertia_url::page_url(request.url()))
     }
-
-    fn error_page(&self) -> Option<&str> {
-        Some("Error")
-    }
 }
 
 fn default_validation_errors(errors: Option<Value>) -> Value {

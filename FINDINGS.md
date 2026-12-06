@@ -265,3 +265,13 @@ Aucune mesure mémoire n'a été prise; la seule mesure de charge est celle du S
 - Shadow réel (2026-12-06, proxy `:8098`, config temporaire avec `/contacts` en `shadow`, PHP `:8000`, Rust `:8099`, `scripts/traffic.sh` deux fois) : `/contacts` 8/8 correspondances, dont `?search=a&trashed=with&page=2` qui divergeait sur `/url`; `/` 12/12.
 - Held-out inchangé : `4/32` (`12,5 %`), Ping CRM `3/29` (`10,3 %`), couverture `68/139` (`48,9 %`); la probe held-out de `/contacts` n'a pas de query.
 - Coût LLM de la session : `$0`; `futago port` non lancé, faute d'accord explicite sur la dépense.
+
+## Step 13 — Bout en bout sur Ping CRM (session 3, partielle)
+
+- Ping CRM ne définit ni vue `errors/*` ni rendu d'exception : ses `404`/`419`/`403` HTML sont les vues `minimal` du framework Laravel. `apps/next` renvoyait le composant Inertia `Error` (`error_page() = Some("Error")` du gabarit Laravel Rust). Avec `error_page` par défaut (`None`), Laravel Rust `0.2.0` rend `resources/views/errors/{status}.html`, puis `4xx.html`/`5xx.html` (doc bento `errors.md#error-pages`) : `apps/next` reprend la vue `minimal` de Laravel, avec `403.html` (titre `Forbidden`, message de l'erreur) et `500.html` (`Server Error` au lieu de la phrase HTTP).
+- Réel (2026-12-06, PHP `:8000`, Rust `:8099` avec `SESSION_DRIVER=memory`) : corps `404` identique à PHP après normalisation des espaces, statut `404` des deux côtés.
+- Held-out : `4/32` (`12,5 %`) → `13/32` (`40,6 %`); Ping CRM `3/29` → `12/29` (`41,4 %`); couverture inchangée `68/139` (`48,9 %`). Les 9 `404/404` correspondent.
+- Réserve : ces 9 correspondances sont des probes d'écriture (`PUT`/`DELETE` sur un identifiant absent) de routes **non portées** : PHP renvoie `404` par binding manquant, Rust parce que la route n'existe pas. Même réponse, cause différente; ces routes ne sont pas prêtes pour autant.
+- Divergences restantes PHP/Rust : `200/404` 12, `302/404` 4, `500/404` 1, `204/404` 1, `302/419` 1 — toutes dues à des routes non portées.
+- Non traité : en JSON, PHP (`APP_DEBUG=true`) renvoie la trace de l'exception, Rust `{"message":"Not Found"}`; aucune probe held-out ne le touche. `resources/js/pages/Error.tsx` n'est plus utilisé, laissé en place (hors périmètre).
+- Coût LLM de la session : `$0`.
