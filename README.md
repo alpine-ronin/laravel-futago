@@ -19,7 +19,7 @@ Futago est un spike pour vérifier progressivement la parité entre une applicat
 | Step 8 — Inventaire comportemental | Terminée : parité held-out globale `9,4 %`, couverture comportementale `48,9 %`, détail par route |
 | Step 9 — Faisabilité de portage | Terminée : 27 routes évaluées, 26 estimées portables (`96,3 %`), traitement d'image Glide bloqué |
 | Step 11 — Conventions Laravel Rust | Vérifiées par `kekkai check` : refus d'une réponse texte brute, `apps/next` conforme; `check_changes` indisponible |
-| Step 13 — Bout en bout | En cours : `Host` partagé entre PHP et Rust, `url` Inertia normalisée comme Laravel, pages d'erreur `minimal` de Laravel, `GET /login`, `GET /organizations`, `GET /users`, `GET /reports` et `GET /contacts/create` portés par `futago port` (`$5.73`), `POST /login`/`DELETE /logout` gardées sur PHP (`keep_legacy`), parité held-out `63,3 %` (`19/30`), 16 routes à porter |
+| Step 13 — Bout en bout | En cours : `Host` partagé, URL Inertia normalisée, erreurs Laravel `minimal`; 10 pages en plus du dashboard portées; `POST /login`/`DELETE /logout` gardées sur PHP; parité held-out `80,0 %` (`24/30`), Ping CRM `85,2 %` (`23/27`), couverture `48,9 %` (`68/139`); dépense connue `9,48 $` plus le coût inconnu d'un run interrompu (`2,796952 $` pour les quatre ports approuvés); `futago port` refuse un arbre sale et stoppe les retries sur une limite d'utilisation. 11 routes portables restent à porter. Ouverts : le prompt doit exécuter `vp check --fix` et le scope doit être dérivé du nom de composant Inertia. |
 
 ## Prérequis observés
 
