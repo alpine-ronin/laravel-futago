@@ -13,12 +13,18 @@ use serde::{Deserialize, Serialize};
 const ATTEMPT_CAP: usize = 3;
 const PORT_ARTIFACTS: &str = ".futago/ports";
 const MAX_FEEDBACK_CHARS: usize = 8_000;
+const RUNNER_PATHS: [&str; 3] = [
+    "crates/futago-cli/src/commands.rs",
+    "crates/futago-cli/src/main.rs",
+    "crates/futago-cli/src/port.rs",
+];
 
 pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
     let root = env::current_dir().context("could not determine the current directory")?;
     let test_database_url = test_database_url()?;
     let analysis = load_route(&root, route)?;
     let targets = route_scope(&analysis)?;
+    ensure_clean_working_tree(&root)?;
     declare_scope(&root, route, &targets)?;
 
     let artifact_directory = root.join(PORT_ARTIFACTS);
@@ -273,14 +279,39 @@ fn declare_scope(root: &Path, route: &str, paths: &[PathBuf]) -> anyhow::Result<
     Ok(())
 }
 
+// Kekkai checks every change since HEAD, so an earlier uncommitted port would make this one look out of scope.
+fn ensure_clean_working_tree(root: &Path) -> anyhow::Result<()> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(["status", "--porcelain"])
+        .output()
+        .context("could not inspect the working tree before porting")?;
+    ensure!(
+        output.status.success(),
+        "git status failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let blocking = blocking_changes(&String::from_utf8_lossy(&output.stdout));
+    ensure!(
+        blocking.is_empty(),
+        "the working tree has uncommitted changes outside the generator; commit or stash them (for example the previous port) before porting another route: {}",
+        blocking.join(", ")
+    );
+    Ok(())
+}
+
+fn blocking_changes(porcelain: &str) -> Vec<String> {
+    porcelain
+        .lines()
+        .filter_map(|line| line.get(3..))
+        .map(|path| path.rsplit(" -> ").next().unwrap_or(path).to_owned())
+        .filter(|path| !RUNNER_PATHS.contains(&path.as_str()))
+        .collect()
+}
+
 fn changed_runner_paths(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    let runner_paths = [
-        "crates/futago-cli/src/commands.rs",
-        "crates/futago-cli/src/main.rs",
-        "crates/futago-cli/src/port.rs",
-    ];
     let mut changed_paths = Vec::new();
-    for path in runner_paths {
+    for path in RUNNER_PATHS {
         let output = Command::new("git")
             .current_dir(root)
             .args(["status", "--short", "--"])
@@ -603,7 +634,8 @@ mod tests {
     use futago_graph::{GraphNode, RouteAnalysis};
 
     use super::{
-        is_blocked, is_ready, is_test_database_url, parse_agent_response, route_scope, route_slug,
+        blocking_changes, is_blocked, is_ready, is_test_database_url, parse_agent_response,
+        route_scope, route_slug,
     };
 
     #[test]
@@ -623,6 +655,21 @@ mod tests {
         assert!(!is_ready("FUTAGO_PORT_READY\nmore work"));
         assert!(!is_ready("FUTAGO_PORT_NEEDS_WORK"));
         assert!(is_ready("Review complete\n\nFUTAGO_PORT_READY\n"));
+    }
+
+    #[test]
+    fn refuses_uncommitted_changes_outside_the_generator() {
+        let porcelain = " M crates/futago-cli/src/port.rs\n M apps/next/src/routes/web.rs\n?? apps/next/tests/users.rs\nR  old.rs -> apps/next/src/new.rs\n";
+
+        assert_eq!(
+            blocking_changes(porcelain),
+            [
+                "apps/next/src/routes/web.rs",
+                "apps/next/tests/users.rs",
+                "apps/next/src/new.rs"
+            ]
+        );
+        assert!(blocking_changes(" M crates/futago-cli/src/port.rs\n").is_empty());
     }
 
     #[test]
