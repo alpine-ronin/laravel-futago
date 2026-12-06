@@ -23,7 +23,7 @@ pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
     let root = env::current_dir().context("could not determine the current directory")?;
     let test_database_url = test_database_url()?;
     let analysis = load_route(&root, route)?;
-    let targets = route_scope(&analysis)?;
+    let targets = route_scope(&root, &analysis)?;
     ensure_clean_working_tree(&root)?;
     declare_scope(&root, route, &targets)?;
 
@@ -187,7 +187,7 @@ fn load_route(root: &Path, label: &str) -> anyhow::Result<RouteAnalysis> {
         .with_context(|| format!("phpgraph has no route `{label}`"))
 }
 
-fn route_scope(analysis: &RouteAnalysis) -> anyhow::Result<Vec<PathBuf>> {
+fn route_scope(root: &Path, analysis: &RouteAnalysis) -> anyhow::Result<Vec<PathBuf>> {
     let route_path = analysis
         .route
         .label
@@ -216,6 +216,17 @@ fn route_scope(analysis: &RouteAnalysis) -> anyhow::Result<Vec<PathBuf>> {
         .and_then(|handler| handler.rsplit_once("::").map(|(_, action)| action))
         .unwrap_or("show");
     let component = pascal_case(&resource);
+    let get_route = analysis
+        .route
+        .label
+        .split_whitespace()
+        .next()
+        .is_some_and(|method| matches!(method, "GET" | "HEAD"));
+    let inertia_component = if get_route {
+        inertia_component_for_route(root, analysis)?
+    } else {
+        None
+    };
     let mut paths = BTreeSet::from([
         PathBuf::from(format!("apps/next/src/http/handlers/{resource}.rs")),
         PathBuf::from("apps/next/src/routes/web.rs"),
@@ -232,20 +243,133 @@ fn route_scope(analysis: &RouteAnalysis) -> anyhow::Result<Vec<PathBuf>> {
         }
     }
 
-    if analysis
-        .route
-        .label
-        .split_whitespace()
-        .next()
-        .is_some_and(|method| matches!(method, "GET" | "HEAD"))
-    {
-        paths.insert(PathBuf::from(format!(
-            "apps/next/resources/js/pages/{component}/{}.tsx",
-            pascal_case(action)
-        )));
+    if get_route {
+        let page_path = if let Some(inertia_component) = inertia_component.as_deref() {
+            inertia_page_path(inertia_component)?
+        } else {
+            PathBuf::from(format!(
+                "apps/next/resources/js/pages/{component}/{}.tsx",
+                pascal_case(action)
+            ))
+        };
+        paths.insert(page_path);
     }
 
     Ok(paths.into_iter().collect())
+}
+
+fn inertia_component_for_route(
+    root: &Path,
+    analysis: &RouteAnalysis,
+) -> anyhow::Result<Option<String>> {
+    let Some(handler) = analysis.handler.as_deref() else {
+        return Ok(None);
+    };
+    let Some((controller, action)) = handler.rsplit_once("::") else {
+        return Ok(None);
+    };
+    let Some(controller_path) = controller.strip_prefix("App\\") else {
+        return Ok(None);
+    };
+    if controller_path
+        .split('\\')
+        .any(|segment| segment.is_empty() || matches!(segment, "." | ".."))
+    {
+        return Ok(None);
+    }
+
+    let source_path = root
+        .join("apps/legacy/app")
+        .join(controller_path.replace('\\', "/"))
+        .with_extension("php");
+    let source = match fs::read_to_string(&source_path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("could not read PHP handler at {}", source_path.display())
+            });
+        }
+    };
+
+    Ok(inertia_component_for_action(&source, action))
+}
+
+fn inertia_component_for_action(source: &str, action: &str) -> Option<String> {
+    let lines = source.lines().collect::<Vec<_>>();
+    let (method_index, method_indent) = lines.iter().enumerate().find_map(|(index, line)| {
+        (php_method_name(line) == Some(action))
+            .then_some((index, line.len() - line.trim_start().len()))
+    })?;
+    let method_end = lines
+        .iter()
+        .enumerate()
+        .skip(method_index + 1)
+        .find_map(|(index, line)| {
+            (line.len() - line.trim_start().len() == method_indent
+                && php_method_name(line).is_some())
+            .then_some(index)
+        })
+        .unwrap_or(lines.len());
+    let method = lines[method_index..method_end].join("\n");
+    let call = method.find("Inertia::render")?;
+    let arguments = method[call + "Inertia::render".len()..]
+        .trim_start()
+        .strip_prefix('(')?
+        .trim_start();
+    let mut characters = arguments.chars();
+    let quote = characters.next()?;
+    if !matches!(quote, '\'' | '"') {
+        return None;
+    }
+
+    let mut component = String::new();
+    while let Some(character) = characters.next() {
+        if character == quote {
+            return Some(component);
+        }
+        if character == '\\' {
+            let escaped = characters.next()?;
+            if escaped == quote || escaped == '\\' {
+                component.push(escaped);
+            } else {
+                component.push('\\');
+                component.push(escaped);
+            }
+        } else {
+            component.push(character);
+        }
+    }
+    None
+}
+
+fn php_method_name(line: &str) -> Option<&str> {
+    let declaration = line.trim_start();
+    if declaration.starts_with("//") || declaration.starts_with('*') || declaration.starts_with('#')
+    {
+        return None;
+    }
+    let after_function = declaration
+        .strip_prefix("function ")
+        .or_else(|| declaration.split_once(" function ").map(|(_, rest)| rest))?
+        .trim_start();
+    let after_reference = after_function.strip_prefix('&').unwrap_or(after_function);
+    let name = after_reference.split(['(', ' ', '\t']).next()?;
+    (!name.is_empty()).then_some(name)
+}
+
+fn inertia_page_path(component: &str) -> anyhow::Result<PathBuf> {
+    ensure!(
+        !component.is_empty()
+            && !component.contains('\\')
+            && component
+                .split('/')
+                .all(|segment| !segment.is_empty() && !matches!(segment, "." | "..")),
+        "invalid Inertia component name `{component}` from the PHP handler"
+    );
+    Ok(PathBuf::from(format!(
+        "apps/next/resources/js/pages/{component}.tsx"
+    )))
 }
 
 fn declare_scope(root: &Path, route: &str, paths: &[PathBuf]) -> anyhow::Result<()> {
@@ -442,7 +566,7 @@ fn agent_prompt(
         "Port `{route}` from `apps/legacy` to `apps/next`. This is attempt {attempt}/{ATTEMPT_CAP}.\n\
          Before editing, inspect this route and its source/tests with the phpgraph MCP tools, then use bento MCP tools for the exact `laravel-rust` version in `apps/next/Cargo.lock`. Read `apps/next/AGENTS.md` and follow the existing conventions.\n\
          phpgraph handler: {}; models: {}; reachable methods: {}.\n\
-         Implement only this route inside the Kekkai-declared scope. Do not edit `crates/futago-cli/`; those paths are temporarily included only because this step is modifying the generator itself. Add or extend focused feature tests, preserve signed identity behavior, and do not add dependencies, migrations, or unrelated routes. For GET routes, match the PHP Inertia component and all behaviorally relevant props. Run the relevant tests and review your diff. Do not commit.\n\
+         Implement only this route inside the Kekkai-declared scope. Do not edit `crates/futago-cli/`; those paths are temporarily included only because this step is modifying the generator itself. Add or extend focused feature tests, preserve signed identity behavior, and do not add dependencies, migrations, or unrelated routes. For GET routes, match the PHP Inertia component and all behaviorally relevant props. If frontend files are added or changed, run `vp check --fix` in `apps/next` and confirm it passes. Run the relevant tests and review your diff. Do not commit.\n\
          If the route is implemented, reviewed, and its relevant tests pass, end your response with the exact line `FUTAGO_PORT_READY`. If tool permissions or Kekkai scope prevent progress, stop immediately and end with `FUTAGO_PORT_BLOCKED`. Otherwise end with `FUTAGO_PORT_NEEDS_WORK` and state the remaining blockers.\n\
          {feedback}",
         analysis.handler.as_deref().unwrap_or("unresolved"),
@@ -632,14 +756,57 @@ struct PortAttemptReport {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, path::Path};
 
     use futago_graph::{GraphNode, RouteAnalysis};
 
     use super::{
-        blocking_changes, is_blocked, is_ready, is_test_database_url, parse_agent_response,
-        route_scope, route_slug,
+        agent_prompt, blocking_changes, inertia_component_for_action, inertia_page_path,
+        is_blocked, is_ready, is_test_database_url, parse_agent_response, route_scope, route_slug,
     };
+
+    fn route_analysis(route: &str, controller: &str, handler: &str) -> RouteAnalysis {
+        RouteAnalysis {
+            route: GraphNode {
+                id: format!("route:{route}"),
+                label: route.to_owned(),
+                kind: "route".to_owned(),
+                file: None,
+                line: None,
+                alias: None,
+                extra: BTreeMap::new(),
+            },
+            controller: Some(controller.to_owned()),
+            handler: Some(handler.to_owned()),
+            methods: Vec::new(),
+            models: Vec::new(),
+            dependencies: Vec::new(),
+            has_writes: false,
+            write_reasons: Vec::new(),
+            coupling_score: 0,
+        }
+    }
+
+    fn project_root() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("crate should be under the project root")
+            .to_path_buf()
+    }
+
+    #[test]
+    fn prompt_runs_frontend_formatting_checks() {
+        let analysis = route_analysis(
+            "GET /login",
+            "App\\Http\\Controllers\\Auth\\AuthenticatedSessionController",
+            "App\\Http\\Controllers\\Auth\\AuthenticatedSessionController::create",
+        );
+
+        let prompt = agent_prompt("GET /login", &analysis, 1, None);
+
+        assert!(prompt.contains("vp check --fix"));
+    }
 
     #[test]
     fn parses_claude_cost_and_ready_marker() {
@@ -700,6 +867,39 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_component_in_the_selected_php_handler_method() {
+        let source = r#"
+class ExampleController
+{
+    public function create(): Response
+    {
+        return Inertia::render('Auth/Login');
+    }
+
+    public function index(): Response
+    {
+        return Inertia::render('Contacts/Index');
+    }
+}
+"#;
+
+        assert_eq!(
+            inertia_component_for_action(source, "create").as_deref(),
+            Some("Auth/Login")
+        );
+        assert_eq!(
+            inertia_component_for_action(source, "index").as_deref(),
+            Some("Contacts/Index")
+        );
+        assert_eq!(inertia_component_for_action(source, "destroy"), None);
+    }
+
+    #[test]
+    fn rejects_unsafe_inertia_component_paths() {
+        assert!(inertia_page_path("../Secret").is_err());
+    }
+
+    #[test]
     fn derives_a_route_specific_scope_from_phpgraph() {
         let analysis = RouteAnalysis {
             route: GraphNode {
@@ -724,7 +924,7 @@ mod tests {
             coupling_score: 0,
         };
 
-        let paths = route_scope(&analysis)
+        let paths = route_scope(&project_root(), &analysis)
             .expect("derive scope")
             .into_iter()
             .map(|path| path.display().to_string())
@@ -740,6 +940,28 @@ mod tests {
                 "apps/next/src/routes/web.rs",
                 "apps/next/tests/contacts.rs",
             ]
+        );
+    }
+
+    #[test]
+    fn derives_the_frontend_scope_from_the_inertia_component() {
+        let analysis = route_analysis(
+            "GET /login",
+            "App\\Http\\Controllers\\Auth\\AuthenticatedSessionController",
+            "App\\Http\\Controllers\\Auth\\AuthenticatedSessionController::create",
+        );
+
+        let paths = route_scope(&project_root(), &analysis)
+            .expect("derive scope")
+            .into_iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>();
+
+        assert!(paths.contains(&"apps/next/resources/js/pages/Auth/Login.tsx".to_owned()));
+        assert!(
+            !paths.contains(
+                &"apps/next/resources/js/pages/AuthenticatedSession/Create.tsx".to_owned()
+            )
         );
     }
 

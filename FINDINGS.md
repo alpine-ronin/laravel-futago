@@ -312,3 +312,10 @@ Aucune mesure mémoire n'a été prise; la seule mesure de charge est celle du S
 - Vérification : dans `apps/next`, `cargo test` (58 tests), `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` et `npm run types:check` passent avec les deux URL de test sur `futago_test`; `npx vp check` passe pour les cinq nouvelles pages. Le workspace passe `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` et `cargo test --workspace` (115 tests). `kekkai check` réussit aussi pour les trois documents modifiés et le contrôle de conventions.
 - Ouverts : le prompt `futago port` doit exécuter `vp check --fix`; la dérivation de scope doit utiliser le nom de composant Inertia plutôt que le contrôleur; Step 13 reste partiel, aucune autre batch payante n'est lancée sans accord explicite.
 
+## Step 13 — Bout en bout sur Ping CRM (session 8, partielle)
+
+- Correctifs non payants : le prompt `futago port` demande `vp check --fix` si des fichiers frontend sont ajoutés ou modifiés. Le scope Kekkai des routes GET/HEAD lit le composant `Inertia::render(...)` dans la méthode PHP exacte du handler; `GET /login` inclut désormais `pages/Auth/Login.tsx`, pas `pages/AuthenticatedSession/Create.tsx`. Les routes sans composant Inertia gardent le comportement de repli précédent.
+- Tests : les deux régressions du prompt et du scope échouaient avant le correctif; les quatre nouveaux tests ciblés passent séparément, ainsi que les 11 tests de `port`.
+- Vérification : `cargo test --workspace` passe (119 tests); `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` et `kekkai check` passent pour les trois fichiers déclarés; le checker Laravel Rust passe.
+- Aucun `futago port` n'a été lancé et aucun crédit LLM n'a été dépensé. Step 13 reste partiel; 11 routes portables restent. Pas de nouveau run payant sans accord explicite.
+
