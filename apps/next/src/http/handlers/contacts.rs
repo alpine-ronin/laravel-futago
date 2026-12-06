@@ -133,9 +133,59 @@ fn laravel_timestamp<S: serde::Serializer>(timestamp: &Option<Timestamp>, serial
 pub async fn create(request: Request) -> laravel::Result<Page> {
     let user_id = identity::user_id(&request)?;
     let user = PingCrmUser::find_or_fail(user_id).await?;
+    let organizations = organization_options(user.account_id).await?;
 
-    let organizations: Vec<OrganizationOption> = Organization::query()
-        .filter(Organization::account_id.eq(user.account_id) & Organization::deleted_at.is_null())
+    Ok(inertia::render("Contacts/Create", props! { organizations }))
+}
+
+/// The contact is bound before the account is checked and with trashed rows, like the PHP route binding.
+pub async fn edit(Params(contact): Params<String>, request: Request) -> laravel::Result<Page> {
+    let user_id = identity::user_id(&request)?;
+    let Ok(contact_id) = contact.parse::<i64>() else {
+        laravel::abort!(404);
+    };
+    let contact = Contact::find_or_fail(contact_id).await?;
+    let user = PingCrmUser::find_or_fail(user_id).await?;
+    let organizations = organization_options(user.account_id).await?;
+
+    let contact = EditableContact {
+        id: contact.id,
+        first_name: contact.first_name,
+        last_name: contact.last_name,
+        organization_id: contact.organization_id,
+        email: contact.email,
+        phone: contact.phone,
+        address: contact.address,
+        city: contact.city,
+        region: contact.region,
+        country: contact.country,
+        postal_code: contact.postal_code,
+        deleted_at: contact.deleted_at,
+    };
+
+    Ok(inertia::render("Contacts/Edit", props! { contact, organizations }))
+}
+
+#[derive(serde::Serialize)]
+struct EditableContact {
+    id: i64,
+    first_name: String,
+    last_name: String,
+    organization_id: Option<i64>,
+    email: Option<String>,
+    phone: Option<String>,
+    address: Option<String>,
+    city: Option<String>,
+    region: Option<String>,
+    country: Option<String>,
+    postal_code: Option<String>,
+    #[serde(serialize_with = "laravel_timestamp")]
+    deleted_at: Option<Timestamp>,
+}
+
+async fn organization_options(account_id: i64) -> laravel::Result<Vec<OrganizationOption>> {
+    Ok(Organization::query()
+        .filter(Organization::account_id.eq(account_id) & Organization::deleted_at.is_null())
         .order_by(Organization::name)
         .get()
         .await?
@@ -144,9 +194,7 @@ pub async fn create(request: Request) -> laravel::Result<Page> {
             id: organization.id,
             name: organization.name,
         })
-        .collect();
-
-    Ok(inertia::render("Contacts/Create", props! { organizations }))
+        .collect())
 }
 
 #[derive(serde::Serialize)]

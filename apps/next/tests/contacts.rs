@@ -75,6 +75,138 @@ async fn seed_organizations() -> laravel::Result<i64> {
     Ok(1)
 }
 
+/// Adds Ping CRM's `contacts` table with a live contact (20), a trashed one (21) and another account's (22).
+async fn seed_contacts() -> laravel::Result<i64> {
+    let user_id = seed_organizations().await?;
+    db::default_connection()?
+        .schema()
+        .create("contacts", |table| {
+            table.id();
+            table.big_integer("account_id");
+            table.big_integer("organization_id").nullable();
+            table.string("first_name");
+            table.string("last_name");
+            table.string("email").nullable();
+            table.string("phone").nullable();
+            table.string("address").nullable();
+            table.string("city").nullable();
+            table.string("region").nullable();
+            table.string("country").nullable();
+            table.string("postal_code").nullable();
+            table.timestamps();
+            table.soft_deletes();
+        })
+        .await?;
+    db::query!(
+        "INSERT INTO contacts (id, account_id, organization_id, first_name, last_name, email, phone,
+                               address, city, region, country, postal_code, deleted_at) VALUES
+         (20, 1, 10, 'Martin', 'Abbott', 'martin@example.com', '555-1234',
+          '1 Main St', 'Toronto', 'ON', 'CA', 'M5V 1A1', NULL),
+         (21, 1, NULL, 'Gone', 'Away', NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+          '2024-01-02 03:04:05.123456'),
+         (22, 2, 13, 'Other', 'Person', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"
+    )
+    .insert()
+    .await?;
+    Ok(user_id)
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_contact_edit_page_requires_a_signed_identity(app: Application) {
+    app.get("/contacts/20/edit").await.assert_status(401);
+    app.get("/contacts/abc/edit")
+        .header("X-Futago-Identity", "1")
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_contact_edit_page_shows_the_contact_and_the_accounts_live_organizations(
+    app: Application,
+) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+
+    app.get("/contacts/20/edit")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .await
+        .assert_status(200)
+        .assert_inertia()
+        .component("Contacts/Edit")
+        .equals(
+            "contact",
+            json!({
+                "id": 20,
+                "first_name": "Martin",
+                "last_name": "Abbott",
+                "organization_id": 10,
+                "email": "martin@example.com",
+                "phone": "555-1234",
+                "address": "1 Main St",
+                "city": "Toronto",
+                "region": "ON",
+                "country": "CA",
+                "postal_code": "M5V 1A1",
+                "deleted_at": null,
+            }),
+        )
+        .equals(
+            "organizations",
+            json!([{"id": 11, "name": "Apple"}, {"id": 10, "name": "Microsoft"}]),
+        );
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_contact_edit_page_binds_trashed_contacts(app: Application) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+
+    app.get("/contacts/21/edit")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .await
+        .assert_status(200)
+        .assert_inertia()
+        .component("Contacts/Edit")
+        .equals("contact.organization_id", json!(null))
+        .equals("contact.deleted_at", json!("2024-01-02T03:04:05.123456Z"));
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_contact_edit_page_binds_any_contact_by_id_like_the_php_route(app: Application) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+
+    app.get("/contacts/22/edit")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .await
+        .assert_status(200)
+        .assert_inertia()
+        .equals("contact.first_name", json!("Other"))
+        .equals(
+            "organizations",
+            json!([{"id": 11, "name": "Apple"}, {"id": 10, "name": "Microsoft"}]),
+        );
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_contact_edit_page_is_not_found_for_a_missing_or_malformed_contact(
+    app: Application,
+) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+
+    for uri in ["/contacts/999/edit", "/contacts/abc/edit"] {
+        app.get(uri)
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .await
+            .assert_status(404);
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = app_with_identity_secret)]
 async fn the_contact_create_page_requires_a_signed_identity(app: Application) {
     app.get("/contacts/create").await.assert_status(401);
