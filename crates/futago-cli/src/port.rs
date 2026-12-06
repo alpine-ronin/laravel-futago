@@ -1,0 +1,697 @@
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, bail, ensure};
+use futago_graph::{PhpGraph, RouteAnalysis, plan_routes};
+use serde::{Deserialize, Serialize};
+
+const ATTEMPT_CAP: usize = 3;
+const PORT_ARTIFACTS: &str = ".futago/ports";
+const MAX_FEEDBACK_CHARS: usize = 8_000;
+
+pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
+    let root = env::current_dir().context("could not determine the current directory")?;
+    let test_database_url = test_database_url()?;
+    let analysis = load_route(&root, route)?;
+    let targets = route_scope(&analysis)?;
+    declare_scope(&root, route, &targets)?;
+
+    let artifact_directory = root.join(PORT_ARTIFACTS);
+    fs::create_dir_all(&artifact_directory)
+        .with_context(|| format!("could not create {}", artifact_directory.display()))?;
+    let slug = route_slug(route);
+    let run_id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("system clock is before the Unix epoch")?
+        .as_micros();
+    let report_path = artifact_directory.join(format!("{slug}-{run_id}.json"));
+    let diff_path = artifact_directory.join(format!("{slug}-{run_id}.diff"));
+    let relative_diff_path = diff_path
+        .strip_prefix(&root)
+        .unwrap_or(&diff_path)
+        .display()
+        .to_string();
+    let mut report = PortRunReport {
+        route: route.to_owned(),
+        run_id: run_id.to_string(),
+        status: "in_progress".to_owned(),
+        attempt_cap: ATTEMPT_CAP,
+        total_cost_usd: 0.0,
+        attempts: Vec::new(),
+        diff_path: relative_diff_path,
+    };
+    let mut previous_feedback = None;
+
+    for attempt in 1..=ATTEMPT_CAP {
+        println!("Porting {route}: attempt {attempt}/{ATTEMPT_CAP}");
+        let prompt = agent_prompt(route, &analysis, attempt, previous_feedback.as_deref());
+        let invocation = invoke_agent(&root, &prompt, &test_database_url);
+        let (mut attempt_report, agent_ready) = match invocation {
+            Ok((process_succeeded, response)) => {
+                let ready = process_succeeded && !response.is_error && is_ready(&response.result);
+                let attempt_status = if ready {
+                    "ready"
+                } else if process_succeeded && !response.is_error {
+                    "needs_iteration"
+                } else {
+                    "agent_error"
+                };
+                let feedback = response.result.clone();
+                let cost = response.total_cost_usd.unwrap_or_default();
+                (
+                    PortAttemptReport {
+                        attempt,
+                        status: attempt_status.to_owned(),
+                        cost_usd: cost,
+                        response: feedback.clone(),
+                    },
+                    ready,
+                )
+            }
+            Err(error) => (
+                PortAttemptReport {
+                    attempt,
+                    status: "agent_error".to_owned(),
+                    cost_usd: 0.0,
+                    response: format!("{error:#}"),
+                },
+                false,
+            ),
+        };
+        let ready = if agent_ready {
+            match verify_candidate(&root, &test_database_url) {
+                Ok(()) => {
+                    attempt_report
+                        .response
+                        .push_str("\nExternal validation passed: apps/next cargo test and Laravel Rust conventions.");
+                    true
+                }
+                Err(error) => {
+                    attempt_report.status = "verification_failed".to_owned();
+                    attempt_report
+                        .response
+                        .push_str(&format!("\nExternal validation failed:\n{error:#}"));
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        let blocked = !ready && is_blocked(&attempt_report.response);
+        if blocked {
+            attempt_report.status = "blocked".to_owned();
+        }
+
+        report.total_cost_usd += attempt_report.cost_usd;
+        report.attempts.push(attempt_report.clone());
+        save_artifacts(&report_path, &diff_path, &report, "")?;
+        let diff = collect_diff(&root, &targets).with_context(|| {
+            format!(
+                "could not capture the route diff; attempt cost is recorded at {}",
+                report_path.display()
+            )
+        })?;
+        if ready {
+            report.status = "ready_for_human_review".to_owned();
+        } else if blocked {
+            report.status = "blocked".to_owned();
+        } else if attempt == ATTEMPT_CAP {
+            report.status = "attempt_cap_reached".to_owned();
+        }
+        save_artifacts(&report_path, &diff_path, &report, &diff)?;
+
+        if ready {
+            println!(
+                "Ready for human review: {route} ({} attempt(s), ${:.6} total).\nDiff: {}\nReport: {}",
+                report.attempts.len(),
+                report.total_cost_usd,
+                diff_path.display(),
+                report_path.display()
+            );
+            return Ok(());
+        }
+        if blocked {
+            break;
+        }
+        previous_feedback = Some(truncate_feedback(&attempt_report.response));
+    }
+
+    bail!(
+        "{route} did not become ready after {} attempt(s) ({}; ${:.6} total); last diff: {}; report: {}",
+        report.attempts.len(),
+        report.status,
+        report.total_cost_usd,
+        diff_path.display(),
+        report_path.display()
+    )
+}
+
+fn load_route(root: &Path, label: &str) -> anyhow::Result<RouteAnalysis> {
+    let legacy_directory = root.join(crate::LEGACY_DIRECTORY);
+    let graph_path = root.join(crate::GRAPH_FILE);
+    if crate::graph_is_stale(&legacy_directory, &graph_path)? {
+        let output = Command::new("phpgraph")
+            .current_dir(root)
+            .args([
+                "build",
+                crate::LEGACY_DIRECTORY,
+                "-o",
+                crate::GRAPH_DIRECTORY,
+            ])
+            .output()
+            .context("could not run `phpgraph`; install it and ensure it is in PATH")?;
+        ensure!(
+            output.status.success(),
+            "phpgraph build failed with status {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+
+    let graph = PhpGraph::from_path(&graph_path)
+        .with_context(|| format!("could not load phpgraph output at {}", graph_path.display()))?;
+    plan_routes(&graph)
+        .into_iter()
+        .find(|analysis| analysis.route.label == label)
+        .with_context(|| format!("phpgraph has no route `{label}`"))
+}
+
+fn route_scope(analysis: &RouteAnalysis) -> anyhow::Result<Vec<PathBuf>> {
+    let route_path = analysis
+        .route
+        .label
+        .split_whitespace()
+        .nth(1)
+        .context("phpgraph route has no path")?;
+    let resource = analysis
+        .controller
+        .as_deref()
+        .and_then(|controller| controller.rsplit(['\\', '/']).next())
+        .map(|controller| controller.strip_suffix("Controller").unwrap_or(controller))
+        .map(snake_case)
+        .filter(|resource| !resource.is_empty())
+        .or_else(|| {
+            route_path
+                .trim_matches('/')
+                .split('/')
+                .find(|segment| !segment.starts_with('{'))
+                .map(snake_case)
+                .filter(|resource| !resource.is_empty())
+        })
+        .context("could not derive a resource name for the PHP route")?;
+    let action = analysis
+        .handler
+        .as_deref()
+        .and_then(|handler| handler.rsplit_once("::").map(|(_, action)| action))
+        .unwrap_or("show");
+    let component = pascal_case(&resource);
+    let mut paths = BTreeSet::from([
+        PathBuf::from(format!("apps/next/src/http/handlers/{resource}.rs")),
+        PathBuf::from("apps/next/src/routes/web.rs"),
+        PathBuf::from(format!("apps/next/tests/{resource}.rs")),
+    ]);
+
+    for model in &analysis.models {
+        let name = model.rsplit(['\\', '/']).next().unwrap_or(model);
+        let file_name = snake_case(name);
+        if !file_name.is_empty() {
+            paths.insert(PathBuf::from(format!(
+                "apps/next/src/models/{file_name}.rs"
+            )));
+        }
+    }
+
+    if analysis
+        .route
+        .label
+        .split_whitespace()
+        .next()
+        .is_some_and(|method| matches!(method, "GET" | "HEAD"))
+    {
+        paths.insert(PathBuf::from(format!(
+            "apps/next/resources/js/pages/{component}/{}.tsx",
+            pascal_case(action)
+        )));
+    }
+
+    Ok(paths.into_iter().collect())
+}
+
+fn declare_scope(root: &Path, route: &str, paths: &[PathBuf]) -> anyhow::Result<()> {
+    let runner_paths = changed_runner_paths(root)?;
+    let mut command = Command::new("kekkai");
+    command.current_dir(root).args(["scope", "declare"]);
+    for path in paths {
+        command.arg(path);
+    }
+    for path in &runner_paths {
+        command.arg(path);
+    }
+    let message = if runner_paths.is_empty() {
+        format!("Port {route} from Ping CRM to Laravel Rust")
+    } else {
+        format!(
+            "Port {route}; include the modified generator files because they are part of this step and Kekkai checks the full working tree"
+        )
+    };
+    let output = command
+        .arg("-m")
+        .arg(message)
+        .output()
+        .context("could not declare the route scope with Kekkai")?;
+    ensure!(
+        output.status.success(),
+        "Kekkai scope declaration failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    Ok(())
+}
+
+fn changed_runner_paths(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let runner_paths = [
+        "crates/futago-cli/src/commands.rs",
+        "crates/futago-cli/src/main.rs",
+        "crates/futago-cli/src/port.rs",
+    ];
+    let mut changed_paths = Vec::new();
+    for path in runner_paths {
+        let output = Command::new("git")
+            .current_dir(root)
+            .args(["status", "--short", "--"])
+            .arg(path)
+            .output()
+            .context("could not inspect the generator's working-tree changes")?;
+        ensure!(
+            output.status.success(),
+            "git status failed while preparing the Kekkai scope"
+        );
+        if !output.stdout.is_empty() {
+            changed_paths.push(PathBuf::from(path));
+        }
+    }
+    Ok(changed_paths)
+}
+
+fn invoke_agent(
+    root: &Path,
+    prompt: &str,
+    test_database_url: &str,
+) -> anyhow::Result<(bool, ClaudeResponse)> {
+    let output = Command::new("claude")
+        .current_dir(root)
+        .arg("--print")
+        .arg(prompt)
+        .args([
+            "--output-format",
+            "json",
+            "--permission-mode",
+            "acceptEdits",
+            "--permission-prompts",
+            "none",
+            "--mcp-config",
+            ".mcp.json",
+            "--strict-mcp-config",
+            "--allowedTools",
+            "Read",
+            "Edit",
+            "Write",
+            "Bash(cargo *)",
+            "Bash(kekkai *)",
+            "Bash(phpgraph *)",
+            "Bash(npm *)",
+            "Bash(git diff *)",
+            "Bash(git status *)",
+            "Glob",
+            "Grep",
+            "mcp__phpgraph__*",
+            "mcp__bento__*",
+            "mcp__kekkai__*",
+        ])
+        .env("DATABASE_URL", test_database_url)
+        .env("FUTAGO_TEST_DATABASE_URL", test_database_url)
+        .output()
+        .context("could not run Claude Code; install `claude` and authenticate it")?;
+    let response = parse_agent_response(&String::from_utf8_lossy(&output.stdout))?;
+    Ok((output.status.success(), response))
+}
+
+fn verify_candidate(root: &Path, test_database_url: &str) -> anyhow::Result<()> {
+    let app_directory = root.join("apps/next");
+    let test_output = Command::new("cargo")
+        .current_dir(&app_directory)
+        .arg("test")
+        .env("DATABASE_URL", test_database_url)
+        .output()
+        .context("could not run `cargo test` in apps/next")?;
+    ensure!(
+        test_output.status.success(),
+        "apps/next cargo test failed:\n{}{}",
+        String::from_utf8_lossy(&test_output.stdout),
+        String::from_utf8_lossy(&test_output.stderr)
+    );
+
+    let convention_output = Command::new("python3")
+        .current_dir(root)
+        .arg("scripts/check-next-conventions.py")
+        .output()
+        .context("could not run the Laravel Rust convention checker")?;
+    ensure!(
+        convention_output.status.success(),
+        "Laravel Rust convention check failed:\n{}{}",
+        String::from_utf8_lossy(&convention_output.stdout),
+        String::from_utf8_lossy(&convention_output.stderr)
+    );
+    Ok(())
+}
+
+fn test_database_url() -> anyhow::Result<String> {
+    let url = env::var("FUTAGO_TEST_DATABASE_URL").context(
+        "set FUTAGO_TEST_DATABASE_URL to an isolated PostgreSQL test database; apps/next refreshes its database during tests",
+    )?;
+    ensure!(
+        is_test_database_url(&url),
+        "FUTAGO_TEST_DATABASE_URL must be a PostgreSQL URL whose database name contains `test`; do not use the shared `pingcrm` database"
+    );
+    Ok(url)
+}
+
+fn is_test_database_url(url: &str) -> bool {
+    let Some((scheme, remainder)) = url.split_once("://") else {
+        return false;
+    };
+    if !matches!(scheme, "postgres" | "postgresql") {
+        return false;
+    }
+    remainder
+        .split('?')
+        .next()
+        .unwrap_or_default()
+        .rsplit('/')
+        .next()
+        .is_some_and(|database| database.to_ascii_lowercase().contains("test"))
+}
+
+fn agent_prompt(
+    route: &str,
+    analysis: &RouteAnalysis,
+    attempt: usize,
+    previous_feedback: Option<&str>,
+) -> String {
+    let feedback = previous_feedback.map_or_else(
+        || "This is the first attempt.".to_owned(),
+        |feedback| format!("Previous attempt feedback:\n{feedback}"),
+    );
+    format!(
+        "Port `{route}` from `apps/legacy` to `apps/next`. This is attempt {attempt}/{ATTEMPT_CAP}.\n\
+         Before editing, inspect this route and its source/tests with the phpgraph MCP tools, then use bento MCP tools for the exact `laravel-rust` version in `apps/next/Cargo.lock`. Read `apps/next/AGENTS.md` and follow the existing conventions.\n\
+         phpgraph handler: {}; models: {}; reachable methods: {}.\n\
+         Implement only this route inside the Kekkai-declared scope. Do not edit `crates/futago-cli/`; those paths are temporarily included only because this step is modifying the generator itself. Add or extend focused feature tests, preserve signed identity behavior, and do not add dependencies, migrations, or unrelated routes. For GET routes, match the PHP Inertia component and all behaviorally relevant props. Run the relevant tests and review your diff. Do not commit.\n\
+         If the route is implemented, reviewed, and its relevant tests pass, end your response with the exact line `FUTAGO_PORT_READY`. If tool permissions or Kekkai scope prevent progress, stop immediately and end with `FUTAGO_PORT_BLOCKED`. Otherwise end with `FUTAGO_PORT_NEEDS_WORK` and state the remaining blockers.\n\
+         {feedback}",
+        analysis.handler.as_deref().unwrap_or("unresolved"),
+        analysis.models.join(", "),
+        analysis.methods.join(", ")
+    )
+}
+
+fn parse_agent_response(output: &str) -> anyhow::Result<ClaudeResponse> {
+    let json_start = output
+        .find('{')
+        .context("Claude Code did not return JSON output")?;
+    serde_json::from_str(&output[json_start..]).context("could not parse Claude Code JSON output")
+}
+
+fn is_ready(response: &str) -> bool {
+    response
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .is_some_and(|line| line.trim() == "FUTAGO_PORT_READY")
+}
+
+fn is_blocked(response: &str) -> bool {
+    let response = response.to_ascii_lowercase();
+    [
+        "futago_port_blocked",
+        "lack of approval",
+        "auto-denied",
+        "auto denied",
+        "outside the port scope",
+        "outside the declared scope",
+    ]
+    .iter()
+    .any(|blocker| response.contains(blocker))
+}
+
+fn save_artifacts(
+    report_path: &Path,
+    diff_path: &Path,
+    report: &PortRunReport,
+    diff: &str,
+) -> anyhow::Result<()> {
+    let report_bytes =
+        serde_json::to_vec_pretty(report).context("could not serialize the route port report")?;
+    fs::write(report_path, report_bytes)
+        .with_context(|| format!("could not write {}", report_path.display()))?;
+    fs::write(diff_path, diff)
+        .with_context(|| format!("could not write {}", diff_path.display()))?;
+    Ok(())
+}
+
+fn collect_diff(root: &Path, paths: &[PathBuf]) -> anyhow::Result<String> {
+    let mut tracked = Vec::new();
+    let mut untracked = Vec::new();
+    for path in paths {
+        if !root.join(path).exists() {
+            continue;
+        }
+        let status = Command::new("git")
+            .current_dir(root)
+            .args(["ls-files", "--error-unmatch"])
+            .arg(path)
+            .output()
+            .context("could not inspect Git-tracked route files")?;
+        if status.status.success() {
+            tracked.push(path.clone());
+        } else {
+            untracked.push(path.clone());
+        }
+    }
+
+    let mut diff = String::new();
+    if !tracked.is_empty() {
+        let output = Command::new("git")
+            .current_dir(root)
+            .args(["diff", "--binary", "--"])
+            .args(&tracked)
+            .output()
+            .context("could not capture the route diff")?;
+        ensure!(
+            output.status.success(),
+            "git diff failed: {}",
+            output.status
+        );
+        diff.push_str(&String::from_utf8_lossy(&output.stdout));
+    }
+    for path in untracked {
+        let output = Command::new("git")
+            .current_dir(root)
+            .args(["diff", "--binary", "--no-index", "--", "/dev/null"])
+            .arg(&path)
+            .output()
+            .context("could not capture a new route file")?;
+        ensure!(
+            output.status.success() || output.status.code() == Some(1),
+            "git diff failed for {}: {}",
+            path.display(),
+            output.status
+        );
+        diff.push_str(&String::from_utf8_lossy(&output.stdout));
+    }
+    Ok(diff)
+}
+
+fn truncate_feedback(feedback: &str) -> String {
+    let mut chars = feedback.chars();
+    let prefix: String = chars.by_ref().take(MAX_FEEDBACK_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}\n[previous response truncated]")
+    } else {
+        prefix
+    }
+}
+
+fn route_slug(route: &str) -> String {
+    let mut slug = String::new();
+    for character in route.chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.trim_matches('-').to_owned()
+}
+
+fn snake_case(value: &str) -> String {
+    let mut result = String::new();
+    for character in value.chars() {
+        if character.is_ascii_alphanumeric() {
+            if character.is_ascii_uppercase() && !result.is_empty() {
+                result.push('_');
+            }
+            result.push(character.to_ascii_lowercase());
+        } else if !result.is_empty() && !result.ends_with('_') {
+            result.push('_');
+        }
+    }
+    result.trim_matches('_').to_owned()
+}
+
+fn pascal_case(value: &str) -> String {
+    value
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_ascii_uppercase().to_string() + chars.as_str()
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Deserialize)]
+struct ClaudeResponse {
+    #[serde(default)]
+    result: String,
+    #[serde(default)]
+    total_cost_usd: Option<f64>,
+    #[serde(default)]
+    is_error: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct PortRunReport {
+    route: String,
+    run_id: String,
+    status: String,
+    attempt_cap: usize,
+    total_cost_usd: f64,
+    attempts: Vec<PortAttemptReport>,
+    diff_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PortAttemptReport {
+    attempt: usize,
+    status: String,
+    cost_usd: f64,
+    response: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use futago_graph::{GraphNode, RouteAnalysis};
+
+    use super::{
+        is_blocked, is_ready, is_test_database_url, parse_agent_response, route_scope, route_slug,
+    };
+
+    #[test]
+    fn parses_claude_cost_and_ready_marker() {
+        let response = parse_agent_response(
+            r#"{"result":"Reviewed the route.\nFUTAGO_PORT_READY","total_cost_usd":0.125,"is_error":false}"#,
+        )
+        .expect("parse Claude response");
+
+        assert_eq!(response.total_cost_usd, Some(0.125));
+        assert!(is_ready(&response.result));
+        assert!(!response.is_error);
+    }
+
+    #[test]
+    fn requires_the_ready_marker_on_the_final_nonempty_line() {
+        assert!(!is_ready("FUTAGO_PORT_READY\nmore work"));
+        assert!(!is_ready("FUTAGO_PORT_NEEDS_WORK"));
+        assert!(is_ready("Review complete\n\nFUTAGO_PORT_READY\n"));
+    }
+
+    #[test]
+    fn stops_retries_on_permission_or_scope_blockers() {
+        assert!(is_blocked("MCP tools were refused for lack of approval"));
+        assert!(is_blocked("Kekkai flagged files outside the port scope"));
+        assert!(!is_blocked("The relevant test failed and needs a code fix"));
+    }
+
+    #[test]
+    fn accepts_only_postgres_urls_for_named_test_databases() {
+        assert!(is_test_database_url(
+            "postgres://pingcrm:pingcrm@127.0.0.1:5432/futago_test"
+        ));
+        assert!(is_test_database_url(
+            "postgresql://user:pass@localhost/app_test?sslmode=disable"
+        ));
+        assert!(!is_test_database_url(
+            "postgres://pingcrm:pingcrm@127.0.0.1:5432/pingcrm"
+        ));
+        assert!(!is_test_database_url("sqlite://:memory:test"));
+    }
+
+    #[test]
+    fn derives_a_route_specific_scope_from_phpgraph() {
+        let analysis = RouteAnalysis {
+            route: GraphNode {
+                id: "route:GET /contacts".to_owned(),
+                label: "GET /contacts".to_owned(),
+                kind: "route".to_owned(),
+                file: None,
+                line: None,
+                alias: None,
+                extra: BTreeMap::new(),
+            },
+            controller: Some("App\\Http\\Controllers\\ContactsController".to_owned()),
+            handler: Some("App\\Http\\Controllers\\ContactsController::index".to_owned()),
+            methods: Vec::new(),
+            models: vec![
+                "App\\Models\\Contact".to_owned(),
+                "App\\Models\\Organization".to_owned(),
+            ],
+            dependencies: Vec::new(),
+            has_writes: false,
+            write_reasons: Vec::new(),
+            coupling_score: 0,
+        };
+
+        let paths = route_scope(&analysis)
+            .expect("derive scope")
+            .into_iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            paths,
+            [
+                "apps/next/resources/js/pages/Contacts/Index.tsx",
+                "apps/next/src/http/handlers/contacts.rs",
+                "apps/next/src/models/contact.rs",
+                "apps/next/src/models/organization.rs",
+                "apps/next/src/routes/web.rs",
+                "apps/next/tests/contacts.rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn creates_a_filesystem_safe_route_slug() {
+        assert_eq!(route_slug("GET /contacts"), "get-contacts");
+    }
+}

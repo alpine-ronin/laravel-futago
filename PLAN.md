@@ -356,7 +356,39 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
   logged.
 - Done when: `futago port 'GET /contacts'` produces a reviewed, ready route on Ping CRM within the cap; a route that
   fails stops at the cap with its last diff and cost recorded.
-- Handoff:
+- Handoff (2026-12-06, done):
+  - Done: added `futago port <route>` with phpgraph graph refresh, route-derived Kekkai scope, Claude Code MCP context
+    for phpgraph/bento/kekkai, a three-attempt cap, fail-fast handling for scope/permission blockers, candidate tests
+    and convention checks, and timestamped per-run JSON/diff artifacts. A ready marker is only accepted after
+    `apps/next` tests and the Laravel Rust convention checker pass. `GET /contacts` is registered and reviewed against
+    `ContactsController::index`, `Contact::filter` and the Vue page; the React page includes the missing `Trashed:`
+    label and row-action chevron found during manual review.
+  - Measured: phpgraph `2.5.0`; Laravel Rust `0.2.0`; latest generator report
+    `.futago/ports/get-contacts-1796566316603078.json` is `ready_for_human_review` after one attempt at `$0.7109178`.
+    Four local reports record six calls and `$4.0042078` total: two ready runs (`$0.8295152`, `$0.7109178`) and two
+    blocked runs (`$1.6569490`, `$0.8068258`). On live PHP `:8000` / Postgres `:5432` / Rust `:8096`, signed GETs
+    returned `200`; all 10 default contact rows and filters were identical. A no-match `search` plus `trashed=only`
+    returned zero rows on Rust. Direct-upstream pagination URL origins differ because the proxy strips `Host`; labels
+    and relative paths match.
+  - Decisions: require `FUTAGO_TEST_DATABASE_URL` with a PostgreSQL database name containing `test`, and pass it to
+    candidate tests instead of resetting shared `pingcrm`. Leave `GET /contacts` in `legacy` mode; do not address the
+    proxy Host behavior until Step 13. No migration or database write was added.
+  - Verification: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
+    `cargo fmt --all --check`, and `cargo test --workspace` pass (109 tests); `cargo test` in `apps/next` passes (17
+    tests) against `futago_test`. Live data comparison passed. `npm run types:check` could not run (`npm` is absent).
+    `kekkai check_changes` returned “Command is not defined”; the supported `kekkai check` passed for all 10 changed
+    files, including the configured Laravel Rust convention checker.
+  - Files touched: `crates/futago-cli/src/commands.rs`, `crates/futago-cli/src/main.rs`,
+    `crates/futago-cli/src/port.rs`, `apps/next/src/http/handlers/contacts.rs`,
+    `apps/next/src/routes/web.rs`, `apps/next/tests/contacts.rs`,
+    `apps/next/resources/js/pages/Contacts/Index.tsx`, `README.md`, `FINDINGS.md`, and `PLAN.md`. Local attempt
+    reports/diffs are ignored under `.futago/ports/`.
+  - Open: no automated test currently seeds the Ping CRM contact schema in `apps/next`; the positive list query was
+    verified read-only against the real PHP/Rust apps. The frontend type check remains unverified because npm is
+    unavailable. Pagination link origins need normalization or proxy forwarding before shadow parity. Step 10's
+    partial handoff remains unchanged.
+  - First action next session: begin Step 13 with `futago assess apps/legacy`, then use `futago env up` and the held-out
+    replay/score flow; investigate the pagination Host mismatch before enabling `/contacts` in `shadow` or `rust`.
 
 ## Step 13: End-to-end on Ping CRM
 - Goal: run assess → env up → corpus → port every portable route → score, with human review per route.

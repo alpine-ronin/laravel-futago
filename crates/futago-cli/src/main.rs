@@ -7,12 +7,13 @@ mod assess;
 mod commands;
 mod corpus;
 mod environment;
+mod port;
 mod routes;
 mod score;
 
 pub(crate) const LEGACY_DIRECTORY: &str = "apps/legacy";
-const GRAPH_DIRECTORY: &str = "apps/legacy/phpgraph-out";
-const GRAPH_FILE: &str = "apps/legacy/phpgraph-out/graph.json";
+pub(crate) const GRAPH_DIRECTORY: &str = "apps/legacy/phpgraph-out";
+pub(crate) const GRAPH_FILE: &str = "apps/legacy/phpgraph-out/graph.json";
 
 #[tokio::main]
 async fn main() {
@@ -48,6 +49,7 @@ async fn run() -> anyhow::Result<()> {
         commands::Command::Replay(options) => corpus::run_replay(options).await,
         commands::Command::Score => score::run_score(),
         commands::Command::Assess(path) => assess::run_assess(&path),
+        commands::Command::Port(route) => port::run_port(&route),
     }
 }
 

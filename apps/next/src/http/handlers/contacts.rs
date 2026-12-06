@@ -1,11 +1,134 @@
+use std::collections::HashMap;
+
+use laravel::db::col;
 use laravel::http::{Redirect, Request};
+use laravel::inertia::{self, Page, props};
 use laravel::model::create;
+use laravel::prelude::*;
+use laravel::time::Timestamp;
 use laravel::validation::{Field, RuleError, Validate, ValidatesRequest, ValidationRule};
 
 use crate::{
     http::identity,
     models::{Contact, Organization, PingCrmUser},
 };
+
+#[laravel::query]
+#[derive(serde::Serialize)]
+pub struct ContactFilters {
+    search: Option<String>,
+    trashed: Option<String>,
+}
+
+impl ContactFilters {
+    /// Laravel's global TrimStrings and ConvertEmptyStringsToNull middleware run before the PHP controller.
+    fn normalized(self) -> Self {
+        Self {
+            search: trimmed_or_null(self.search),
+            trashed: trimmed_or_null(self.trashed),
+        }
+    }
+
+    /// PHP's `when()` skips falsy values, and `"0"` is falsy.
+    fn search_term(&self) -> Option<&str> {
+        self.search.as_deref().filter(|search| *search != "0")
+    }
+}
+
+fn trimmed_or_null(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| {
+            value
+                .trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{FEFF}' | '\u{200B}' | '\u{200E}'))
+                .to_owned()
+        })
+        .filter(|value| !value.is_empty())
+}
+
+pub async fn index(Query(filters): Query<ContactFilters>, request: Request) -> laravel::Result<Page> {
+    let user_id = identity::user_id(&request)?;
+    let user = PingCrmUser::find_or_fail(user_id).await?;
+    let filters = filters.normalized();
+
+    let mut contacts = Contact::query().filter(Contact::account_id.eq(user.account_id));
+    if let Some(search) = filters.search_term() {
+        // PHP's `like` on PostgreSQL is case-sensitive and keeps `%`/`_` as wildcards.
+        let pattern = format!("%{search}%");
+        let organization_ids: Vec<i64> = Organization::query()
+            .filter(Organization::name.like_case_sensitive(&pattern) & col("deleted_at").is_null())
+            .pluck(Organization::id)
+            .await?;
+        contacts = contacts.filter(
+            Contact::first_name.like_case_sensitive(&pattern)
+                | Contact::last_name.like_case_sensitive(&pattern)
+                | Contact::email.like_case_sensitive(&pattern)
+                | Contact::organization_id.is_in(organization_ids),
+        );
+    }
+    contacts = match filters.trashed.as_deref() {
+        Some("with") => contacts,
+        Some("only") => contacts.filter(Contact::deleted_at.is_not_null()),
+        _ => contacts.filter(Contact::deleted_at.is_null()),
+    };
+
+    let page = contacts
+        .order_by(Contact::last_name)
+        .order_by(Contact::first_name)
+        .paginate(10)
+        .await?
+        .with_query_string();
+
+    let organization_ids: Vec<i64> = page
+        .items()
+        .iter()
+        .filter_map(|contact| contact.organization_id)
+        .collect();
+    let organizations: HashMap<i64, String> = Organization::query()
+        .filter(Organization::id.is_in(organization_ids) & col("deleted_at").is_null())
+        .get()
+        .await?
+        .into_iter()
+        .map(|organization| (organization.id, organization.name))
+        .collect();
+
+    let contacts = page.map(|contact| ContactRow {
+        id: contact.id,
+        name: format!("{} {}", contact.first_name, contact.last_name),
+        phone: contact.phone,
+        city: contact.city,
+        deleted_at: contact.deleted_at,
+        organization: contact
+            .organization_id
+            .and_then(|id| organizations.get(&id))
+            .map(|name| OrganizationName { name: name.clone() }),
+    });
+
+    Ok(inertia::render("Contacts/Index", props! { filters, contacts }))
+}
+
+#[derive(serde::Serialize)]
+struct ContactRow {
+    id: i64,
+    name: String,
+    phone: Option<String>,
+    city: Option<String>,
+    #[serde(serialize_with = "laravel_timestamp")]
+    deleted_at: Option<Timestamp>,
+    organization: Option<OrganizationName>,
+}
+
+#[derive(serde::Serialize)]
+struct OrganizationName {
+    name: String,
+}
+
+/// Laravel's JSON form of a date: microseconds, UTC, `Z` suffix.
+fn laravel_timestamp<S: serde::Serializer>(timestamp: &Option<Timestamp>, serializer: S) -> Result<S::Ok, S::Error> {
+    match timestamp {
+        Some(timestamp) => serializer.collect_str(&timestamp.strftime("%Y-%m-%dT%H:%M:%S%.6fZ")),
+        None => serializer.serialize_none(),
+    }
+}
 
 #[derive(serde::Deserialize, Validate)]
 struct StoreContactInput {
@@ -91,7 +214,7 @@ pub async fn store(request: Request) -> laravel::Result<Redirect> {
 
 #[cfg(test)]
 mod tests {
-    use super::StoreContactInput;
+    use super::{ContactFilters, ContactRow, StoreContactInput};
     use laravel::validation::Validate;
 
     #[tokio::test]
@@ -117,5 +240,48 @@ mod tests {
             ..valid
         };
         assert!(invalid.validate().await.is_err());
+    }
+
+    fn filters(search: Option<&str>, trashed: Option<&str>) -> ContactFilters {
+        ContactFilters {
+            search: search.map(str::to_owned),
+            trashed: trashed.map(str::to_owned),
+        }
+        .normalized()
+    }
+
+    #[test]
+    fn contact_filters_are_trimmed_and_empty_values_become_null() {
+        let normalized = filters(Some("  Martin \u{200B}"), Some(" with "));
+        assert_eq!(normalized.search.as_deref(), Some("Martin"));
+        assert_eq!(normalized.trashed.as_deref(), Some("with"));
+        assert_eq!(normalized.search_term(), Some("Martin"));
+
+        let empty = filters(Some("   "), Some(""));
+        assert_eq!(empty.search, None);
+        assert_eq!(empty.trashed, None);
+    }
+
+    #[test]
+    fn a_falsy_search_is_kept_in_the_filters_but_not_applied() {
+        let zero = filters(Some("0"), None);
+        assert_eq!(zero.search.as_deref(), Some("0"));
+        assert_eq!(zero.search_term(), None);
+    }
+
+    #[test]
+    fn deleted_at_serializes_like_laravel_dates() {
+        let row = ContactRow {
+            id: 1,
+            name: "Martin Abbott".to_owned(),
+            phone: None,
+            city: None,
+            deleted_at: Some("2024-01-02T03:04:05.123456Z".parse().unwrap()),
+            organization: None,
+        };
+        assert_eq!(
+            serde_json::to_value(row).unwrap()["deleted_at"],
+            "2024-01-02T03:04:05.123456Z"
+        );
     }
 }

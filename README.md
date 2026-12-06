@@ -126,6 +126,21 @@ Le contrôle interdit dans les handlers les extracteurs Axum `Path<T>`, les cré
 
 Dans cette installation, `kekkai check_changes` n'existe pas; `kekkai check` est la commande disponible et exécute le contrôle configuré. Les cas synthétiques du checker peuvent être validés avec `python3 scripts/check-next-conventions.py --self-test`.
 
+## Boucle de portage de routes (Step 12)
+
+`futago port <route>` charge le graphe phpgraph, déclare le scope Kekkai correspondant et lance Claude Code avec les contextes MCP phpgraph et bento. Le générateur effectue au plus trois tentatives, vérifie les tests et les conventions Laravel Rust, puis marque la route pour revue humaine; il ne commit pas. Les blocages de permissions ou de scope arrêtent les tentatives immédiatement.
+
+La commande peut déclencher des appels LLM payants : demander l'autorisation avant de l'exécuter. Son coût et le dernier diff sont conservés par exécution sous `.futago/ports/` dans des fichiers horodatés `.json` et `.diff`; un échec au plafond laisse ces artefacts disponibles.
+
+Les tests de `apps/next` rafraîchissent leur base. Fournir une base PostgreSQL dédiée, dont le nom contient `test`; ne jamais utiliser la base partagée `pingcrm` :
+
+```sh
+export FUTAGO_TEST_DATABASE_URL='postgres://pingcrm:pingcrm@127.0.0.1:5432/futago_test'
+cargo run -p futago-cli -- port 'GET /contacts'
+```
+
+La vérification du nom par la commande ne garantit pas à elle seule l'isolation : l'URL doit réellement pointer vers une base jetable distincte. La route `GET /contacts` reste en mode `legacy` dans `futago.toml` jusqu'à une validation de parité ultérieure.
+
 ## Proxy : modes legacy, shadow et rust
 
 La configuration initiale est dans [`futago.toml`](futago.toml). Démarrer d'abord Ping CRM, puis lancer le proxy à la racine du dépôt :
@@ -313,7 +328,7 @@ cargo test --workspace
 ## Limites actuelles
 
 - `apps/legacy` contient le checkout Ping CRM ignoré par le dépôt; le middleware d'identité signée est versionné comme patch et réappliqué par `scripts/setup-legacy.sh`. Un checkout qui porte encore l'ancien patch `pingcrm-local-auth.patch` doit d'abord retrouver son état épinglé : `git -C apps/legacy checkout bootstrap/app.php` et supprimer `apps/legacy/app/Http/Middleware/FutagoUserHeader.php`.
-- Seule `GET /` est portée côté Rust; `GET /login` reste en shadow sans portage et n'est pas couverte par la parité validée. Les listes et pages d'édition restent en mode legacy.
+- `GET /` et `GET /contacts` sont portées côté Rust; `GET /login` reste en shadow sans portage et n'est pas couverte par la parité validée. `GET /contacts` reste configurée `legacy` dans le proxy jusqu'à sa validation de parité; les autres listes et pages d'édition ne sont pas encore portées.
 - Le proxy ne réplique que `GET` et `HEAD`; les écritures (`POST`, `PUT`, `PATCH`, `DELETE`) restent toujours sur PHP pour éviter les doubles effets de bord.
 - L'identité vient de la session PHP via le proxy; Rust ne lit pas lui-même le cookie Laravel et ne gère que les ids utilisateur entiers du driver `file` (sérialisation PHP). Le kit bento cible toujours Laravel Rust `0.1.4`, alors que l'app validée utilise `0.2.0`.
 - En mode `rust`, le client peut recevoir la réponse Rust avant que le miroir PHP ait fini de réécrire sa session. La lecture sans verrou du fichier peut alors produire un header signé absent et un `401` Rust; la piste `flock` documentée dans `FINDINGS.md` reste à traiter.

@@ -37,6 +37,7 @@ pub(crate) enum Command {
     Replay(ReplayOptions),
     Score,
     Assess(PathBuf),
+    Port(String),
 }
 
 pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
@@ -77,6 +78,7 @@ pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::R
         "corpus" => parse_corpus_args(&mut args),
         "replay" => parse_replay_args(&mut args),
         "assess" => parse_assess_args(&mut args),
+        "port" => parse_port_args(&mut args),
         "score" => match args.next() {
             None => Ok(Command::Score),
             Some(argument) if argument == "--help" || argument == "-h" => {
@@ -105,6 +107,22 @@ fn parse_assess_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<
         "unexpected extra argument\n\n{USAGE}"
     );
     Ok(Command::Assess(PathBuf::from(path)))
+}
+
+fn parse_port_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
+    const USAGE: &str = "Usage: futago port <route> [--help]";
+    let Some(route) = args.next() else {
+        bail!("missing route\n\n{USAGE}");
+    };
+    if route == "--help" || route == "-h" {
+        ensure!(args.next().is_none(), "unexpected argument after help");
+        return Ok(Command::Help(Some("port".to_owned())));
+    }
+    ensure!(
+        args.next().is_none(),
+        "unexpected extra argument\n\n{USAGE}"
+    );
+    Ok(Command::Port(route))
 }
 
 fn parse_corpus_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
@@ -329,11 +347,14 @@ pub(crate) fn print_help(command: Option<&str>) {
         Some("assess") => println!(
             "Usage: futago assess <php-path> [--help]\n\nBuilds or refreshes phpgraph output and estimates route portability from the PHP application, composer.json, and the local Laravel Rust capability baseline."
         ),
+        Some("port") => println!(
+            "Usage: futago port <route> [--help]\n\nRuns Claude Code with phpgraph and bento context, declares the route's Kekkai scope, and retries up to three times. Results and cost are saved under .futago/ports/ for human review."
+        ),
         None => println!(
-            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  assess    Estimate route portability before generation\n  report    Show comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  corpus    Collect requests and create a held-out split\n  replay    Compare corpus requests against both apps\n  score     Score held-out parity and behavior coverage\n  --help    Show this help"
+            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  assess    Estimate route portability before generation\n  port      Generate a route with bounded agent retries\n  report    Show comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  corpus    Collect requests and create a held-out split\n  replay    Compare corpus requests against both apps\n  score     Score held-out parity and behavior coverage\n  --help    Show this help"
         ),
         _ => println!(
-            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  report    Show shadow comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  corpus    Collect requests and create a held-out split\n  replay    Compare corpus requests against both apps\n  score     Score held-out parity and behavior coverage\n  --help    Show this help"
+            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  assess    Estimate route portability before generation\n  port      Generate a route with bounded agent retries\n  report    Show shadow comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  corpus    Collect requests and create a held-out split\n  replay    Compare corpus requests against both apps\n  score     Score held-out parity and behavior coverage\n  --help    Show this help"
         ),
     }
 }
@@ -704,6 +725,18 @@ mod tests {
 
     #[test]
     fn parses_diff_limit_and_forced_mode_switch() {
+        assert!(matches!(
+            parse_command(args(&["port", "GET /contacts"]))
+                .expect("parse port"),
+            Command::Port(route) if route == "GET /contacts"
+        ));
+        assert!(matches!(
+            parse_command(args(&["port", "--help"]))
+                .expect("parse port help"),
+            Command::Help(Some(command)) if command == "port"
+        ));
+        assert!(parse_command(args(&["port"])).is_err());
+        assert!(parse_command(args(&["port", "GET /contacts", "extra"])).is_err());
         assert!(matches!(
             parse_command(args(&["assess", "apps/legacy"]))
                 .expect("parse assess"),
