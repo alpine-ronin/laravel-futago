@@ -100,6 +100,12 @@ pub async fn index(Query(filters): Query<UserFilters>, request: Request) -> lara
     Ok(inertia::render("Users/Index", props! { filters, users }))
 }
 
+pub async fn create(request: Request) -> laravel::Result<Page> {
+    identity::user_id(&request)?;
+
+    Ok(inertia::render("Users/Create", ()))
+}
+
 #[derive(serde::Serialize)]
 struct UserRow {
     id: i64,

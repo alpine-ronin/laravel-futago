@@ -73,6 +73,29 @@ async fn the_users_index_requires_a_signed_identity(app: Application) {
 }
 
 #[laravel::test(app = app_with_identity_secret)]
+async fn the_user_create_page_requires_a_signed_identity(app: Application) {
+    app.get("/users/create").await.assert_status(401);
+    app.get("/users/create")
+        .header("X-Futago-Identity", "1")
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_sees_the_user_create_page(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+
+    app.get("/users/create")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .await
+        .assert_status(200)
+        .assert_inertia()
+        .component("Users/Create");
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
 async fn a_user_sees_their_accounts_users_ordered_by_name(app: Application) -> laravel::Result<()> {
     let user_id = seed_ping_crm().await?;
 
