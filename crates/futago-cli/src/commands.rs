@@ -36,6 +36,7 @@ pub(crate) enum Command {
     Corpus(CorpusOptions),
     Replay(ReplayOptions),
     Score,
+    Assess(PathBuf),
 }
 
 pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
@@ -75,6 +76,7 @@ pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::R
         "env" => parse_env_args(&mut args),
         "corpus" => parse_corpus_args(&mut args),
         "replay" => parse_replay_args(&mut args),
+        "assess" => parse_assess_args(&mut args),
         "score" => match args.next() {
             None => Ok(Command::Score),
             Some(argument) if argument == "--help" || argument == "-h" => {
@@ -87,6 +89,22 @@ pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::R
         },
         command => bail!("unknown command `{command}`\n\nRun `futago --help` for usage."),
     }
+}
+
+fn parse_assess_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
+    const USAGE: &str = "Usage: futago assess <php-path> [--help]";
+    let Some(path) = args.next() else {
+        bail!("missing PHP application path\n\n{USAGE}");
+    };
+    if path == "--help" || path == "-h" {
+        ensure!(args.next().is_none(), "unexpected argument after help");
+        return Ok(Command::Help(Some("assess".to_owned())));
+    }
+    ensure!(
+        args.next().is_none(),
+        "unexpected extra argument\n\n{USAGE}"
+    );
+    Ok(Command::Assess(PathBuf::from(path)))
 }
 
 fn parse_corpus_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
@@ -307,6 +325,12 @@ pub(crate) fn print_help(command: Option<&str>) {
         ),
         Some("score") => println!(
             "Usage: futago score [--help]\n\nReports response parity and probe-based behavior coverage for the held-out corpus. Run `futago replay --split held-out` first; results are correlated by corpus record ID."
+        ),
+        Some("assess") => println!(
+            "Usage: futago assess <php-path> [--help]\n\nBuilds or refreshes phpgraph output and estimates route portability from the PHP application, composer.json, and the local Laravel Rust capability baseline."
+        ),
+        None => println!(
+            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  assess    Estimate route portability before generation\n  report    Show comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  corpus    Collect requests and create a held-out split\n  replay    Compare corpus requests against both apps\n  score     Score held-out parity and behavior coverage\n  --help    Show this help"
         ),
         _ => println!(
             "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  report    Show shadow comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  corpus    Collect requests and create a held-out split\n  replay    Compare corpus requests against both apps\n  score     Score held-out parity and behavior coverage\n  --help    Show this help"
@@ -667,7 +691,7 @@ mod tests {
     use futago_proxy::{RouteMode, RouteStats, StoredComparison};
     use std::{
         fs,
-        path::PathBuf,
+        path::{Path, PathBuf},
         time::{SystemTime, UNIX_EPOCH},
     };
 
@@ -680,6 +704,18 @@ mod tests {
 
     #[test]
     fn parses_diff_limit_and_forced_mode_switch() {
+        assert!(matches!(
+            parse_command(args(&["assess", "apps/legacy"]))
+                .expect("parse assess"),
+            Command::Assess(path) if path.as_path() == Path::new("apps/legacy")
+        ));
+        assert!(matches!(
+            parse_command(args(&["assess", "--help"]))
+                .expect("parse assess help"),
+            Command::Help(Some(command)) if command == "assess"
+        ));
+        assert!(parse_command(args(&["assess"])).is_err());
+        assert!(parse_command(args(&["assess", "apps/legacy", "extra"])).is_err());
         assert!(matches!(
             parse_command(args(&["diff", "GET /contacts", "--last", "3"]))
                 .expect("parse diff"),

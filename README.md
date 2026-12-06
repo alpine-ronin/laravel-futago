@@ -1,6 +1,6 @@
 # Futago
 
-Futago est un spike pour vérifier progressivement la parité entre une application Laravel PHP et son portage Laravel Rust : le proxy sert PHP en mode `shadow` et compare en arrière-plan les réponses Rust. Les Phases 0 à 7 ont préparé l'environnement, implémenté `futago-diff`, installé Ping CRM, ajouté `futago-graph` avec `futago plan`, construit le proxy shadow, porté les premières routes et validé le trafic réel. Les Steps 6 à 8 du plan courant ajoutent la readiness et le rollback, le corpus held-out, puis le score de parité et de couverture comportementale.
+Futago est un spike pour vérifier progressivement la parité entre une application Laravel PHP et son portage Laravel Rust : le proxy sert PHP en mode `shadow` et compare en arrière-plan les réponses Rust. Les Phases 0 à 7 ont préparé l'environnement, implémenté `futago-diff`, installé Ping CRM, ajouté `futago-graph` avec `futago plan`, construit le proxy shadow, porté les premières routes et validé le trafic réel. Les Steps 6 à 9 du plan courant ajoutent la readiness et le rollback, le corpus held-out, le score de parité et de couverture comportementale, puis l'estimation de faisabilité avant génération.
 
 ## État du spike
 
@@ -17,6 +17,7 @@ Futago est un spike pour vérifier progressivement la parité entre une applicat
 | Step 6 — Readiness et rollback | Terminée : couverture multi-utilisateur/HTML/Inertia/query/temps, miroir PHP en mode `rust` et retour automatique en `legacy` |
 | Step 7 — Corpus avec held-out | Terminée : corpus local couvrant 32 routes configurées, splits train/held-out et replay comparatif |
 | Step 8 — Inventaire comportemental | Terminée : parité held-out globale `9,4 %`, couverture comportementale `48,9 %`, détail par route |
+| Step 9 — Faisabilité de portage | Terminée : 27 routes évaluées, 26 estimées portables (`96,3 %`), traitement d'image Glide bloqué |
 
 ## Prérequis observés
 
@@ -105,6 +106,16 @@ cargo run -p futago-cli -- plan
 La commande lit `apps/legacy/phpgraph-out/graph.json`. Si le fichier est absent ou plus ancien que le dernier fichier PHP détecté sous `apps/legacy`, elle lance `phpgraph build apps/legacy -o apps/legacy/phpgraph-out` avant de calculer le plan. Chaque route affiche son handler, les méthodes atteignables par les arêtes `calls`, les modèles touchés, les dépendances, le score et les raisons de classement en écriture.
 
 Le score est volontairement explicable : nombre de cibles de dépendances non-modèles distinctes + deux points par modèle touché. Les routes autres que `GET`/`HEAD` sont classées comme écritures et placées après toutes les routes en lecture; des noms de méthodes d'écriture reconnus constituent un signal supplémentaire. Cette détection est heuristique : les méthodes appelées ne sont suivies que lorsque phpgraph fournit un nœud de méthode, et les écritures cachées derrière des appels non résolus ou inconnus peuvent ne pas être détectées. L'ordre observé pour Ping CRM et le détail des heuristiques sont consignés dans [`FINDINGS.md`](FINDINGS.md).
+
+## Faisabilité de portage : `futago assess` (Step 9)
+
+Avant de générer un portage, évaluer les routes à partir de Ping CRM, de phpgraph, de `composer.json` et des capacités documentées par bento pour la version `laravel-rust` verrouillée :
+
+```sh
+cargo run -p futago-cli -- assess apps/legacy
+```
+
+La commande actualise le graphe phpgraph s'il est absent ou plus ancien que les sources PHP. Elle classe chaque route avec son handler et une raison; un package d'exécution non catalogué ou explicitement incompatible bloque prudemment les routes, tandis que les dépendances `require-dev` sont exclues. Les appels SQL bruts reconnus dans les fichiers liés au handler et le traitement d'images Glide sont signalés comme blocages. Les autres routes sont des estimations de portabilité, pas des preuves de parité : l'authentification entre les deux runtimes, les bindings personnalisés et les filtres de soft-delete restent à adapter et à vérifier. Sur Ping CRM, le rapport évalué dans le Step 9 compte 26 routes portables sur 27 (`96,3 %`); `GET /img/{path}` est bloquée faute d'équivalent Glide documenté. Les détails et limites figurent dans [`FINDINGS.md`](FINDINGS.md).
 
 ## Proxy : modes legacy, shadow et rust
 

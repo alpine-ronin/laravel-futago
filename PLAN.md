@@ -266,7 +266,31 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
   generation.
 - Done when: the report on Ping CRM lists every route as portable or blocked with a reason, and a test app with one
   unsupported package is flagged.
-- Handoff:
+- Handoff (2026-12-06, done):
+  - Done: added `futago assess <php-path>` with stale-graph refresh, Composer runtime/development dependency handling,
+    phpgraph handler/source traversal, blockers for unknown or explicitly unsupported packages, unresolved/multiple
+    handlers, common raw-SQL escape hatches and Glide image processing, plus route-specific adaptation notes.
+    The unsupported-package fixture is covered by CLI tests.
+  - Measured: phpgraph `2.5.0` found 27 Ping CRM routes; 26 are estimated portable (`96.3%`) and
+    `GET /img/{path}` is blocked by `league/glide-symfony`, `ext-gd` and `ext-exif`. Seven `require-dev` packages are
+    excluded. Laravel Rust `0.2.0` was read from `apps/next/Cargo.lock`; bento supplied the framework capability facts.
+  - Decisions: unknown runtime Composer packages block all routes conservatively; PHP extensions and `require-dev` do
+    not. CRUD soft-delete/model-binding work and cross-language session verification are adaptation notes, not
+    automatic blockers. The share is a static estimate, never a parity claim.
+  - Verification: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
+    `cargo fmt --all --check` and `cargo test --workspace` pass (102 tests). On the live apps, PHP `/login` returned
+    `200`, Postgres accepted connections, and Rust `:8094` returned `/up` `200`, `/login` `404`, `/` `401` without
+    identity. `:8080` was occupied; the existing Rust service was on `:8093`. `apps/next` was not changed, so its
+    separate tests were not applicable. `kekkai check` passed for all six scoped files; `kekkai check_changes` is not
+    defined in this installation. The scope was declared after implementation edits, a workflow deviation.
+  - Files touched: `crates/futago-cli/src/assess.rs`, `crates/futago-cli/src/commands.rs`,
+    `crates/futago-cli/src/main.rs`, `README.md`, `FINDINGS.md`, `PLAN.md`.
+  - Open: phpgraph's dynamic-call blind spots and file-level raw-SQL scan can miss or overstate behavior; no route
+    migration or HTTP/data parity is proven. Step 8's unrelated session-file race, the existing 29 response mismatches,
+    and missing route probes remain open; they did not block this static feasibility report. Route-specific Composer
+    mappings and exact method-level SQL analysis remain possible refinements.
+  - Next: Step 10, inspect the PHP routes/handlers and Rust counterparts for mail, queued jobs, events and stored-file
+    effects; identify a safe Mailpit/queue setup and a read-only or disposable replay before implementing capture.
 
 ## Step 10: Side effects beyond HTTP
 - Goal: capture and compare mail (Mailpit), queued job payloads, events and stored files for both apps during a

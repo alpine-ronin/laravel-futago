@@ -3,6 +3,7 @@ use std::{env, fs, path::Path, process::Command, time::SystemTime};
 use anyhow::{Context, ensure};
 use futago_graph::{PhpGraph, RouteAnalysis, plan_routes};
 
+mod assess;
 mod commands;
 mod corpus;
 mod environment;
@@ -46,6 +47,7 @@ async fn run() -> anyhow::Result<()> {
         commands::Command::Corpus(options) => corpus::run_corpus(options),
         commands::Command::Replay(options) => corpus::run_replay(options).await,
         commands::Command::Score => score::run_score(),
+        commands::Command::Assess(path) => assess::run_assess(&path),
     }
 }
 
@@ -74,7 +76,7 @@ fn run_plan() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn graph_is_stale(legacy_directory: &Path, graph_path: &Path) -> anyhow::Result<bool> {
+pub(crate) fn graph_is_stale(legacy_directory: &Path, graph_path: &Path) -> anyhow::Result<bool> {
     let graph_modified = match fs::metadata(graph_path) {
         Ok(metadata) => Some(metadata.modified().with_context(|| {
             format!(
