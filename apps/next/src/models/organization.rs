@@ -6,7 +6,12 @@ pub struct Organization {
     pub id: i64,
     pub account_id: i64,
     pub name: String,
+    pub email: Option<String>,
     pub phone: Option<String>,
+    pub address: Option<String>,
     pub city: Option<String>,
+    pub region: Option<String>,
+    pub country: Option<String>,
+    pub postal_code: Option<String>,
     pub deleted_at: Option<Timestamp>,
 }

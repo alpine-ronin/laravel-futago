@@ -5,7 +5,7 @@ use laravel::time::Timestamp;
 
 use crate::{
     http::identity,
-    models::{Organization, PingCrmUser},
+    models::{Contact, Organization, PingCrmUser},
 };
 
 #[laravel::query]
@@ -79,6 +79,69 @@ pub async fn create(request: Request) -> laravel::Result<Page> {
     identity::user_id(&request)?;
 
     Ok(inertia::render("Organizations/Create", ()))
+}
+
+pub async fn edit(Params(organization): Params<String>, request: Request) -> laravel::Result<Page> {
+    identity::user_id(&request)?;
+    let Ok(organization_id) = organization.parse::<i64>() else {
+        laravel::abort!(404);
+    };
+    let organization = Organization::find_or_fail(organization_id).await?;
+
+    let contacts = Contact::query()
+        .filter(Contact::organization_id.eq(organization.id) & Contact::deleted_at.is_null())
+        .order_by(Contact::last_name)
+        .order_by(Contact::first_name)
+        .get()
+        .await?
+        .into_iter()
+        .map(|contact| OrganizationContact {
+            id: contact.id,
+            name: format!("{} {}", contact.first_name, contact.last_name),
+            city: contact.city,
+            phone: contact.phone,
+        })
+        .collect();
+
+    let organization = EditableOrganization {
+        id: organization.id,
+        name: organization.name,
+        email: organization.email,
+        phone: organization.phone,
+        address: organization.address,
+        city: organization.city,
+        region: organization.region,
+        country: organization.country,
+        postal_code: organization.postal_code,
+        deleted_at: organization.deleted_at,
+        contacts,
+    };
+
+    Ok(inertia::render("Organizations/Edit", props! { organization }))
+}
+
+#[derive(serde::Serialize)]
+struct EditableOrganization {
+    id: i64,
+    name: String,
+    email: Option<String>,
+    phone: Option<String>,
+    address: Option<String>,
+    city: Option<String>,
+    region: Option<String>,
+    country: Option<String>,
+    postal_code: Option<String>,
+    #[serde(serialize_with = "laravel_timestamp")]
+    deleted_at: Option<Timestamp>,
+    contacts: Vec<OrganizationContact>,
+}
+
+#[derive(serde::Serialize)]
+struct OrganizationContact {
+    id: i64,
+    name: String,
+    city: Option<String>,
+    phone: Option<String>,
 }
 
 #[derive(serde::Serialize)]

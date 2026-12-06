@@ -45,8 +45,13 @@ async fn seed_ping_crm() -> laravel::Result<i64> {
             table.id();
             table.big_integer("account_id");
             table.string("name");
+            table.string("email").nullable();
             table.string("phone").nullable();
+            table.string("address").nullable();
             table.string("city").nullable();
+            table.string("region").nullable();
+            table.string("country").nullable();
+            table.string("postal_code").nullable();
             table.soft_deletes();
         })
         .await?;
@@ -74,6 +79,150 @@ async fn delete_microsoft() -> laravel::Result<()> {
     db::query!("UPDATE organizations SET deleted_at = CURRENT_TIMESTAMP WHERE name = 'Microsoft'")
         .update()
         .await?;
+    Ok(())
+}
+
+async fn seed_organization_with_contacts() -> laravel::Result<i64> {
+    let user_id = seed_ping_crm().await?;
+    let connection = db::default_connection()?;
+    connection
+        .schema()
+        .create("contacts", |table| {
+            table.id();
+            table.big_integer("account_id");
+            table.big_integer("organization_id").nullable();
+            table.string("first_name");
+            table.string("last_name");
+            table.string("email").nullable();
+            table.string("phone").nullable();
+            table.string("address").nullable();
+            table.string("city").nullable();
+            table.string("region").nullable();
+            table.string("country").nullable();
+            table.string("postal_code").nullable();
+            table.timestamps();
+            table.soft_deletes();
+        })
+        .await?;
+    db::query!(
+        "INSERT INTO organizations (id, account_id, name, email, phone, address, city, region, country,
+                                    postal_code, deleted_at) VALUES
+         (10, 1, 'Globex', 'info@globex.test', '555-0100', '1 Main St', 'Springfield', 'IL', 'US',
+          '62701', NULL),
+         (11, 1, 'Gone Corp', NULL, NULL, NULL, NULL, NULL, NULL, NULL, '2024-01-02 03:04:05.123456'),
+         (12, 2, 'Elsewhere Inc', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO contacts (id, account_id, organization_id, first_name, last_name, phone, city, deleted_at)
+         VALUES
+         (20, 1, 10, 'Zoe', 'Abbott', '555-0001', 'Chicago', NULL),
+         (21, 1, 10, 'Adam', 'Abbott', NULL, NULL, NULL),
+         (22, 1, 10, 'Bea', 'Young', '555-0002', 'Peoria', NULL),
+         (23, 1, 10, 'Deleted', 'Contact', NULL, NULL, CURRENT_TIMESTAMP),
+         (24, 1, NULL, 'No', 'Organization', NULL, NULL, NULL),
+         (25, 2, 12, 'Other', 'Account', NULL, NULL, NULL)"
+    )
+    .insert()
+    .await?;
+    Ok(user_id)
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_organization_edit_page_requires_a_signed_identity(app: Application) {
+    app.get("/organizations/10/edit").await.assert_status(401);
+    app.get("/organizations/abc/edit")
+        .header("X-Futago-Identity", "1")
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_organization_edit_page_shows_the_organization_and_its_live_contacts_by_name(
+    app: Application,
+) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+
+    app.get("/organizations/10/edit")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .await
+        .assert_status(200)
+        .assert_inertia()
+        .component("Organizations/Edit")
+        .equals(
+            "organization",
+            json!({
+                "id": 10,
+                "name": "Globex",
+                "email": "info@globex.test",
+                "phone": "555-0100",
+                "address": "1 Main St",
+                "city": "Springfield",
+                "region": "IL",
+                "country": "US",
+                "postal_code": "62701",
+                "deleted_at": null,
+                "contacts": [
+                    {"id": 21, "name": "Adam Abbott", "city": null, "phone": null},
+                    {"id": 20, "name": "Zoe Abbott", "city": "Chicago", "phone": "555-0001"},
+                    {"id": 22, "name": "Bea Young", "city": "Peoria", "phone": "555-0002"},
+                ],
+            }),
+        );
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_organization_edit_page_binds_trashed_organizations(app: Application) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+
+    app.get("/organizations/11/edit")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .await
+        .assert_status(200)
+        .assert_inertia()
+        .component("Organizations/Edit")
+        .equals("organization.deleted_at", json!("2024-01-02T03:04:05.123456Z"))
+        .equals("organization.contacts", json!([]));
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_organization_edit_page_binds_any_organization_by_id_like_the_php_route(
+    app: Application,
+) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+
+    app.get("/organizations/12/edit")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .await
+        .assert_status(200)
+        .assert_inertia()
+        .equals("organization.name", json!("Elsewhere Inc"))
+        .equals(
+            "organization.contacts",
+            json!([{"id": 25, "name": "Other Account", "city": null, "phone": null}]),
+        );
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_organization_edit_page_is_not_found_for_a_missing_or_malformed_organization(
+    app: Application,
+) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+
+    for uri in ["/organizations/999/edit", "/organizations/abc/edit"] {
+        app.get(uri)
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .await
+            .assert_status(404);
+    }
+
     Ok(())
 }
 

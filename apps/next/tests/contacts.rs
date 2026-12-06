@@ -49,8 +49,13 @@ async fn seed_organizations() -> laravel::Result<i64> {
             table.id();
             table.big_integer("account_id");
             table.string("name");
+            table.string("email").nullable();
             table.string("phone").nullable();
+            table.string("address").nullable();
             table.string("city").nullable();
+            table.string("region").nullable();
+            table.string("country").nullable();
+            table.string("postal_code").nullable();
             table.soft_deletes();
         })
         .await?;
