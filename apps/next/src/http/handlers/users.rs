@@ -92,7 +92,7 @@ pub async fn index(Query(filters): Query<UserFilters>, request: Request) -> lara
             name: format!("{} {}", user.first_name, user.last_name),
             email: user.email,
             owner: user.owner,
-            photo: photo_url(user.photo_path),
+            photo: photo_url(user.photo_path, 40),
             deleted_at: user.deleted_at,
         })
         .collect();
@@ -106,6 +106,39 @@ pub async fn create(request: Request) -> laravel::Result<Page> {
     Ok(inertia::render("Users/Create", ()))
 }
 
+/// PHP binds the user `withTrashed()` and from any account.
+pub async fn edit(Params(user): Params<String>, request: Request) -> laravel::Result<Page> {
+    identity::user_id(&request)?;
+    let Ok(user_id) = user.parse::<i64>() else {
+        laravel::abort!(404);
+    };
+    let user = AccountUser::find_or_fail(user_id).await?;
+
+    let user = EditableUser {
+        id: user.id,
+        first_name: user.first_name,
+        last_name: user.last_name,
+        email: user.email,
+        owner: user.owner,
+        photo: photo_url(user.photo_path, 60),
+        deleted_at: user.deleted_at,
+    };
+
+    Ok(inertia::render("Users/Edit", props! { user }))
+}
+
+#[derive(serde::Serialize)]
+struct EditableUser {
+    id: i64,
+    first_name: String,
+    last_name: String,
+    email: String,
+    owner: bool,
+    photo: Option<String>,
+    #[serde(serialize_with = "laravel_timestamp")]
+    deleted_at: Option<Timestamp>,
+}
+
 #[derive(serde::Serialize)]
 struct UserRow {
     id: i64,
@@ -117,9 +150,10 @@ struct UserRow {
     deleted_at: Option<Timestamp>,
 }
 
-/// PHP's `URL::route('image', ...)`, skipped for a falsy path. Laravel encodes the route path with
-/// `rawurlencode()`, then restores its `dontEncode` characters.
-fn photo_url(photo_path: Option<String>) -> Option<String> {
+/// PHP's `URL::route('image', [..., 'w' => $size, 'h' => $size, 'fit' => 'crop'])`, skipped for a
+/// falsy path. Laravel encodes the route path with `rawurlencode()`, then restores its `dontEncode`
+/// characters.
+fn photo_url(photo_path: Option<String>, size: u32) -> Option<String> {
     let path = photo_path.filter(|path| !path.is_empty() && path != "0")?;
     let encoded: String = path
         .bytes()
@@ -131,7 +165,7 @@ fn photo_url(photo_path: Option<String>) -> Option<String> {
             }
         })
         .collect();
-    Some(url::to(&format!("/img/{encoded}?w=40&h=40&fit=crop")))
+    Some(url::to(&format!("/img/{encoded}?w={size}&h={size}&fit=crop")))
 }
 
 /// Laravel's JSON form of a date: microseconds, UTC, `Z` suffix.

@@ -16,6 +16,7 @@ pub fn routes(route: &mut Router) {
     route.get("/organizations/{organization}/edit", organizations::edit);
     route.get("/users", users::index);
     route.get("/users/create", users::create);
+    route.get("/users/{user}/edit", users::edit);
 
     route
         .fallback(async || laravel::abort(404))

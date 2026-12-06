@@ -96,6 +96,89 @@ async fn a_user_sees_the_user_create_page(app: Application) -> laravel::Result<(
 }
 
 #[laravel::test(app = app_with_identity_secret)]
+async fn the_user_edit_page_requires_a_signed_identity(app: Application) {
+    app.get("/users/2/edit").await.assert_status(401);
+    app.get("/users/abc/edit")
+        .header("X-Futago-Identity", "1")
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_user_edit_page_shows_the_user_with_a_60px_photo(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+
+    app.get("/users/2/edit")
+        .header("Host", "crm.test")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .await
+        .assert_status(200)
+        .assert_inertia()
+        .component("Users/Edit")
+        .equals(
+            "user",
+            json!({
+                "id": 2,
+                "first_name": "Jane",
+                "last_name": "Adams",
+                "email": "jane@example.com",
+                "owner": false,
+                "photo": "http://crm.test/img/users/jane.jpg?w=60&h=60&fit=crop",
+                "deleted_at": null,
+            }),
+        );
+
+    app.get("/users/1/edit")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .await
+        .assert_status(200)
+        .assert_inertia()
+        .equals("user.owner", json!(true))
+        .equals("user.photo", json!(null));
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_user_edit_page_binds_trashed_users_from_any_account(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+    db::query!("UPDATE users SET deleted_at = '2024-01-02 03:04:05.123456' WHERE id = 3")
+        .update()
+        .await?;
+
+    app.get("/users/3/edit")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .await
+        .assert_status(200)
+        .assert_inertia()
+        .component("Users/Edit")
+        .equals("user.deleted_at", json!("2024-01-02T03:04:05.123456Z"));
+
+    app.get("/users/4/edit")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .await
+        .assert_status(200)
+        .assert_inertia()
+        .equals("user.first_name", json!("Other"));
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_user_edit_page_is_not_found_for_a_missing_or_malformed_user(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+
+    for uri in ["/users/999/edit", "/users/abc/edit"] {
+        app.get(uri)
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .await
+            .assert_status(404);
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
 async fn a_user_sees_their_accounts_users_ordered_by_name(app: Application) -> laravel::Result<()> {
     let user_id = seed_ping_crm().await?;
 
