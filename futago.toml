@@ -150,6 +150,6 @@ session_cookie = "laravel_session"
 
 [diff]
 ignore_headers_except = ["content-type", "x-inertia", "x-inertia-location", "location"]
-ignore_json_pointers = ["/version", "/props/**/updated_at", "/props/**/created_at"]
+ignore_json_pointers = ["/version", "/props/**/updated_at", "/props/**/created_at", "/props/**/links/*/page"]
 float_tolerance = 0.0001
 array_order_sensitive = true

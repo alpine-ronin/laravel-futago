@@ -272,6 +272,8 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         .unwrap_or(&config.upstreams.next);
     validate_base_url(legacy_url, "legacy")?;
     validate_base_url(next_url, "next")?;
+    // Both apps build absolute URLs (pagination, redirects) from `Host`: give them the same one.
+    let public_host = public_host(legacy_url)?;
 
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -303,6 +305,7 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         let legacy = capture_request(
             &client,
             legacy_url,
+            &public_host,
             record,
             signer.as_ref(),
             &mut legacy_cookies,
@@ -311,6 +314,7 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         let next = capture_request(
             &client,
             next_url,
+            &public_host,
             record,
             signer.as_ref(),
             &mut next_cookies,
@@ -1438,6 +1442,7 @@ struct ReplayResponse {
 async fn capture_request(
     client: &Client,
     base_url: &str,
+    host: &HeaderValue,
     record: &CorpusRecord,
     signer: Option<&IdentitySigner>,
     cookies: &mut CookieJar,
@@ -1457,6 +1462,7 @@ async fn capture_request(
         };
         request = request.header(name, value);
     }
+    request = request.header(reqwest::header::HOST, host.clone());
     if let (Some(user_id), Some(signer)) = (record.user_id, signer) {
         let issued_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1528,6 +1534,19 @@ fn failed_response(error: String, latency: Duration) -> ReplayResponse {
         response: CapturedResponse::new(599, Vec::new(), error, latency),
         failed: true,
     }
+}
+
+fn public_host(base_url: &str) -> anyhow::Result<HeaderValue> {
+    let url = Url::parse(base_url)
+        .with_context(|| format!("invalid legacy upstream URL `{base_url}`"))?;
+    let host = url
+        .host_str()
+        .with_context(|| format!("legacy upstream URL `{base_url}` has no host"))?;
+    let authority = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    HeaderValue::from_str(&authority).context("legacy upstream host is not a valid header value")
 }
 
 fn join_url(base_url: &str, target: &str) -> String {
@@ -1607,13 +1626,25 @@ fn is_blocked_route(route: &str) -> bool {
 mod tests {
     use super::{
         CorpusBuilder, PhpGraph, ProxyConfig, StoredSplit, add_configured_routes, add_route_probes,
-        contains_required_rule, is_blocked_route, php_http_calls, query_shape,
+        contains_required_rule, is_blocked_route, php_http_calls, public_host, query_shape,
         required_form_fields, route_for, route_specs, sanitize_har_body, split_requests,
     };
 
     const GRAPH: &str =
         include_str!("../../futago-graph/tests/fixtures/pingcrm-minimal-graph.json");
     const CONFIG: &str = include_str!("../../../futago.toml");
+
+    #[test]
+    fn replay_host_is_the_legacy_authority() {
+        assert_eq!(
+            public_host("http://127.0.0.1:8000/").expect("host"),
+            "127.0.0.1:8000"
+        );
+        assert_eq!(
+            public_host("https://crm.example.test").expect("host"),
+            "crm.example.test"
+        );
+    }
 
     #[test]
     fn derives_get_and_head_routes_from_phpgraph_and_keeps_each_in_both_splits() {

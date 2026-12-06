@@ -394,4 +394,33 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
 - Goal: run assess → env up → corpus → port every portable route → score, with human review per route.
 - Done when: `futago score` reports at least 95% parity on the held-out corpus with coverage stated, and
   `FINDINGS.md` records total time, cost, blockers and what a second app would need.
-- Handoff:
+- Handoff (2026-12-06, partial — session 1; Step 13 remains incomplete):
+  - Done (no paid quota spent): the proxy now forwards the client's `Host` to both upstreams (it used to strip it),
+    and `futago replay` sends the legacy URL's authority as `Host` to both apps, so absolute URLs (pagination,
+    redirects) are built from the same origin. Fixed a `futago-diff` bug: a key present on one side only skipped the
+    ignored-pointer check (arrays already applied it). Added `/props/**/links/*/page` to `[diff].ignore_json_pointers`:
+    Laravel Rust's paginator always emits `links[*].page`, Ping CRM's Laravel does not and its Vue page never reads it.
+  - Measured: held-out parity `3/32` (`9,4 %`) → `4/32` (`12,5 %`); Ping CRM routes `2/29` → `3/29`; coverage
+    unchanged `68/139` (`48,9 %`). `GET /contacts` held-out now matches. Live proxy shadow (`:8098`, temp config with
+    `/contacts` in `shadow`, PHP `:8000`, Rust `:8097`, `scripts/traffic.sh` once): `/` 24/24 match; plain
+    `/contacts` matches; `/contacts?search=a&trashed=with&page=2` differs only on `/url` (query key order).
+    Remaining held-out mismatches by PHP/Rust status: `200/404` 12, `404/404` 9, `302/404` 4, `500/404` 1,
+    `204/404` 1, `302/419` 1 (`POST /contacts`), `200/200` 0.
+  - Decisions: ignoring `links/*/page` is a framework serialization difference, like `props.head`; every other
+    pagination field stays strict. The `/url` query order is a real prop difference and is **not** ignored.
+  - Verification: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
+    `cargo fmt --all --check`, `cargo test --workspace` pass (111 tests; new: proxy Host test, which fails without the
+    fix, replay host test, diff one-sided ignore test). `apps/next` untouched. `futago.toml` keeps `/contacts` in
+    `legacy`.
+  - Files touched: `crates/futago-proxy/src/proxy.rs`, `crates/futago-proxy/tests/shadow.rs`,
+    `crates/futago-cli/src/corpus.rs`, `crates/futago-diff/src/json.rs`, `futago.toml`, `PLAN.md`, `README.md`,
+    `FINDINGS.md`.
+  - Open: (1) PHP's Inertia `url` sorts query keys (Symfony `normalizeQueryString`), Rust keeps request order;
+    bento documents no `url` override in `inertia::Middleware`, so it needs a Rust-side fix before `/contacts` can be
+    ready in shadow. (2) Held-out `POST /contacts` gets `419` from Rust: replay primes CSRF cookies via a route Rust
+    does not serve yet (`/login` → `404`). (3) `404/404` mismatches: Rust's 404 body differs from PHP's.
+    (4) 23 portable routes remain unported; `futago port` was **not** run this session (no explicit approval).
+  - First action next session: ask the user to approve `futago port` on one route (estimate $0.7–5 for one route,
+    ~$16–40 for the remaining 23, worst case ~$115 at the 3-attempt cap); meanwhile fix the Inertia `url` query
+    order in `apps/next`, then re-run held-out replay/score.
+

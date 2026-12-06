@@ -54,10 +54,14 @@ fn compare_value(
                         differences,
                     ),
                     (Some(left_value), None) => {
-                        push_difference(path, Some(left_value.clone()), None, differences)
+                        if !ignored(path, differ, ignore_inertia_version) {
+                            push_difference(path, Some(left_value.clone()), None, differences);
+                        }
                     }
                     (None, Some(right_value)) => {
-                        push_difference(path, None, Some(right_value.clone()), differences)
+                        if !ignored(path, differ, ignore_inertia_version) {
+                            push_difference(path, None, Some(right_value.clone()), differences);
+                        }
                     }
                     (None, None) => unreachable!("key came from one of the objects"),
                 }
@@ -267,6 +271,30 @@ mod tests {
             false,
         );
         assert!(differences.is_empty());
+    }
+
+    #[test]
+    fn ignored_pointer_skips_a_key_present_on_one_side_only() {
+        let differ = Differ::new(DiffConfig {
+            ignore_json_pointers: vec!["/props/**/links/*/page".to_owned()],
+            ..DiffConfig::default()
+        })
+        .unwrap();
+        let differences = compare_json(
+            &json!({"props": {"contacts": {"links": [{"label": "1"}]}}}),
+            &json!({"props": {"contacts": {"links": [{"label": "1", "page": 1}]}}}),
+            &differ,
+            false,
+        );
+        assert!(differences.is_empty());
+
+        let differences = compare_json(
+            &json!({"props": {"contacts": {"links": [{"label": "1"}]}}}),
+            &json!({"props": {"contacts": {"links": [{"label": "1", "url": "/"}]}}}),
+            &differ,
+            false,
+        );
+        assert_eq!(differences.len(), 1);
     }
 
     #[test]

@@ -361,6 +361,10 @@ async fn proxy_request(State(state): State<ProxyState>, request: Request<Body>) 
     let (parts, body) = request.into_parts();
     let mut request_headers = filter_hop_by_hop_headers(&parts.headers);
     request_headers.remove(IDENTITY_HEADER);
+    // Both apps build absolute URLs (pagination, redirects) from `Host`: keep the client's one.
+    if let Some(host) = parts.headers.get(axum::http::header::HOST) {
+        request_headers.insert(axum::http::header::HOST, host.clone());
+    }
     let user_id = if let Some(identity) = &state.identity {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)

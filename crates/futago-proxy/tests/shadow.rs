@@ -89,6 +89,14 @@ async fn upstream_response(
                 .expect("build failing Rust response");
         }
         "/large" => return text_response("x".repeat(LARGE_BODY)),
+        "/host" => {
+            let host = request
+                .headers()
+                .get("host")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("<missing>");
+            return text_response(format!("host:{host}"));
+        }
         "/stream" => {
             let gate = state.gate.clone();
             let chunks = stream::unfold(0_u8, move |step| {
@@ -177,6 +185,10 @@ mode = "shadow"
 
 [[routes]]
 pattern = "GET /different"
+mode = "shadow"
+
+[[routes]]
+pattern = "GET /host"
 mode = "shadow"
 
 [[routes]]
@@ -275,6 +287,30 @@ async fn shadow_returns_legacy_and_persists_matched_and_mismatched_comparisons()
     assert_eq!(comparisons.len(), 1);
     assert!(!comparisons[0].outcome.matched);
     assert!(!comparisons[0].outcome.differences.is_empty());
+
+    stop_servers(tasks);
+}
+
+#[tokio::test]
+async fn both_upstreams_receive_the_client_host() {
+    let (proxy, service, tasks) = start_service(4, 1_000, None).await;
+
+    let body = reqwest::Client::new()
+        .get(format!("{proxy}/host"))
+        .header("host", "crm.example.test")
+        .send()
+        .await
+        .expect("legacy response reaches client")
+        .text()
+        .await
+        .expect("legacy body reaches client");
+    assert_eq!(body, "host:crm.example.test");
+
+    let stats = service
+        .wait_for_route_comparisons("GET /host", 1, Duration::from_secs(2))
+        .await
+        .expect("host comparison persisted");
+    assert_eq!(stats.matched, 1);
 
     stop_servers(tasks);
 }
