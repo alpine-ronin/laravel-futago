@@ -475,6 +475,9 @@ fn is_blocked(response: &str) -> bool {
         "auto denied",
         "outside the port scope",
         "outside the declared scope",
+        "hit your 5-hour limit",
+        "usage limit",
+        "rate limit",
     ]
     .iter()
     .any(|blocker| response.contains(blocker))
@@ -676,6 +679,9 @@ mod tests {
     fn stops_retries_on_permission_or_scope_blockers() {
         assert!(is_blocked("MCP tools were refused for lack of approval"));
         assert!(is_blocked("Kekkai flagged files outside the port scope"));
+        assert!(is_blocked(
+            "You've hit your 5-hour limit · resets 7:30pm (Europe/Paris)"
+        ));
         assert!(!is_blocked("The relevant test failed and needs a code fix"));
     }
 
