@@ -233,7 +233,32 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
 - Goal: from phpgraph, list known behaviours per route (validation rules, policies, branches, 404/403 paths) as the
   denominator; `futago score` reports parity and coverage separately, per route and overall, on the held-out corpus.
 - Done when: `futago score` on Ping CRM prints parity %, coverage % and the uncovered behaviours of each route.
-- Handoff:
+- Handoff (2026-12-06, done):
+  - Done: added `futago score` with a Ping CRM behaviour catalog built from phpgraph route aliases, handlers and model
+    binding methods, completed by source-verified middleware, validation, list filters, login/throttling, demo-user,
+    image and 404 behavior. `futago replay` now writes held-out/train result JSONL correlated by stable record ID;
+    scoring rejects incomplete, stale, wrong-route or wrong-split result sets and separates probe coverage from parity.
+  - Measured: live replay against Ping CRM Docker `:8000`, Postgres `:5432` and Rust `:8093`: 34 held-out records,
+    32 comparisons, 2 blocked Ignition mutations, 3 matches, 29 mismatches, no upstream failures. Full held-out parity
+    is `3/32` (`9.4%`); phpgraph-backed Ping CRM parity is `2/29` (`6.9%`); behavior coverage is `68/139` (`48.9%`).
+    Ping CRM mismatch path categories: HTTP status 18, body/props 17, headers 5 (categories overlap).
+  - Decisions: score all held-out routes separately from phpgraph-backed Ping CRM routes; exclude skipped records from
+    parity and non-phpgraph routes from the behavior denominator. Coverage is probe-based, not line/branch
+    instrumentation. phpgraph exposed no policy class and `LoginRequest::authorize()` has no denial branch, so no
+    explicit policy `403` behavior is inferred. Missing model binding is scored only when PHP returns `404`.
+  - Verification: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
+    `cargo fmt --all --check` and `cargo test --workspace` pass (97 tests). The live replay and `futago score` both
+    completed. Ping CRM `/login` returned `200`, Postgres accepted connections and Rust `:8093` returned `401` without
+    an identity header. No `apps/next` files changed, so its independent tests were not applicable. `kekkai check`
+    passed for all seven changed files; the user-approved widening covered `corpus.rs` and result JSONL files.
+  - Files touched: `crates/futago-cli/src/commands.rs`, `crates/futago-cli/src/corpus.rs`,
+    `crates/futago-cli/src/main.rs`, `crates/futago-cli/src/score.rs`, `README.md`, `FINDINGS.md`, `PLAN.md`. Local
+    replay artifacts: `.futago/corpus/held-out-results.jsonl` and `.futago/comparisons.sqlite` (ignored by Git).
+  - Open: only `GET /` is ported; 29 Ping CRM response mismatches remain and behavior coverage is 48.9%. No anonymous
+    protected-route, soft-deleted-binding, explicit policy-denial, login-lockout or demo-user-guard probe was in the
+    held-out set. The Step 1 PHP session read/write race remains unrelated and was not changed. No real HAR was supplied.
+  - Next: Step 9, first inspect `apps/legacy/composer.json` and use bento's `laravel-rust` package knowledge to classify
+    all Ping CRM routes as portable or blocked, with a reason for each.
 
 ## Step 9: Feasibility report
 - Goal: `futago assess <php-path>` crosses phpgraph, `composer.json` and bento's knowledge of laravel-rust to report

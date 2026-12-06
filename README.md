@@ -1,6 +1,6 @@
 # Futago
 
-Futago est un spike pour vérifier progressivement la parité entre une application Laravel PHP et son portage Laravel Rust : le proxy sert PHP en mode `shadow` et compare en arrière-plan les réponses Rust. Les Phases 0 à 7 ont préparé l'environnement, implémenté `futago-diff`, installé Ping CRM, ajouté `futago-graph` avec `futago plan`, construit le proxy shadow, porté les premières routes et validé le trafic réel. Le Step 6 du plan courant ajoute la readiness par couverture et le rollback automatique vers PHP.
+Futago est un spike pour vérifier progressivement la parité entre une application Laravel PHP et son portage Laravel Rust : le proxy sert PHP en mode `shadow` et compare en arrière-plan les réponses Rust. Les Phases 0 à 7 ont préparé l'environnement, implémenté `futago-diff`, installé Ping CRM, ajouté `futago-graph` avec `futago plan`, construit le proxy shadow, porté les premières routes et validé le trafic réel. Les Steps 6 à 8 du plan courant ajoutent la readiness et le rollback, le corpus held-out, puis le score de parité et de couverture comportementale.
 
 ## État du spike
 
@@ -16,6 +16,7 @@ Futago est un spike pour vérifier progressivement la parité entre une applicat
 | 7 — Démo | Terminée : parité réelle `GET /` à 100 % sur 200 comparaisons, état `ready`, bascule à chaud en mode `rust` vérifiée |
 | Step 6 — Readiness et rollback | Terminée : couverture multi-utilisateur/HTML/Inertia/query/temps, miroir PHP en mode `rust` et retour automatique en `legacy` |
 | Step 7 — Corpus avec held-out | Terminée : corpus local couvrant 32 routes configurées, splits train/held-out et replay comparatif |
+| Step 8 — Inventaire comportemental | Terminée : parité held-out globale `9,4 %`, couverture comportementale `48,9 %`, détail par route |
 
 ## Prérequis observés
 
@@ -234,16 +235,25 @@ cargo run -p futago-cli -- corpus --har captures/pingcrm.har --output-dir .futag
 
 La commande croise les routes phpgraph avec la table `[[routes]]` de la configuration active, extrait les appels HTTP littéraux des tests PHP et de `scripts/traffic.sh`, puis ajoute des cas invalides depuis les règles `required` des FormRequest reconnues. Chaque route reçoit au moins un exemple train et un held-out; l'affectation est déterministe. Les fichiers `manifest.json`, `train.jsonl` et `held-out.jsonl` sont générés sous `.futago/corpus/` (données locales ignorées par Git). Les en-têtes d'authentification/cookies, les paramètres sensibles connus et les champs de formulaire sensibles ne sont pas conservés dans les captures; les corps multipart et les corps HAR dépassant 64 Kio sont omis. Les appels PHP à arguments dynamiques ne sont pas extraits.
 
-Le replay utilise held-out par défaut, ne suit pas les redirections, signe l'identité avec `FUTAGO_IDENTITY_SECRET` (ou la valeur locale de `apps/legacy/.env`) et ajoute les comparaisons à `.futago/comparisons.sqlite` :
+Le replay utilise held-out par défaut, ne suit pas les redirections, signe l'identité avec `FUTAGO_IDENTITY_SECRET` (ou la valeur locale de `apps/legacy/.env`) et ajoute les comparaisons à `.futago/comparisons.sqlite`. Il écrit aussi `.futago/corpus/held-out-results.jsonl`, corrélé aux identifiants stables du corpus, pour isoler le score du trafic shadow sans rapport :
 
 ```sh
 cargo run -p futago-cli -- replay \
   --split held-out \
   --legacy-url http://127.0.0.1:8000 \
   --next-url http://127.0.0.1:8093
+cargo run -p futago-cli -- score
 ```
 
-Les URL peuvent être omises pour reprendre les upstreams de la configuration active. Les écritures importées de HAR ou de tests PHP sont ignorées par défaut; `--allow-writes` ne doit être utilisé qu'avec des bases isolées. Les mutations Laravel Ignition (`POST /_ignition/execute-solution` et `POST /_ignition/update-config`) restent bloquées même avec cette option. Première mesure du 6 décembre 2026 : 32 routes, 37 exemples train et 34 held-out; 32 exemples held-out ont été envoyés aux deux apps, deux mutations Ignition ont été ignorées, avec 3 réponses correspondantes, 29 divergentes et aucune erreur de transport. Les écarts sont attendus puisque seul `GET /` est actuellement porté côté Rust; ils ne constituent pas encore un score de parité par comportement.
+Les URL peuvent être omises pour reprendre les upstreams de la configuration active. Les écritures importées de HAR ou de tests PHP sont ignorées par défaut; `--allow-writes` ne doit être utilisé qu'avec des bases isolées. Les mutations Laravel Ignition (`POST /_ignition/execute-solution` et `POST /_ignition/update-config`) restent bloquées même avec cette option. Première mesure du 6 décembre 2026 : 32 routes, 37 exemples train et 34 held-out; 32 exemples held-out ont été envoyés aux deux apps, deux mutations Ignition ont été ignorées, avec 3 réponses correspondantes, 29 divergentes et aucune erreur de transport.
+
+## Score de parité et couverture comportementale (Step 8)
+
+Après `replay --split held-out`, lancer `cargo run -p futago-cli -- score`. La commande vérifie que chaque identifiant du fichier held-out courant a exactement un résultat du même split et de la même route; elle refuse donc un score fondé sur un replay absent, incomplet ou obsolète. Relancer le replay après chaque régénération du corpus.
+
+Le score du 6 décembre 2026 est de `3/32` (`9,4 %`) pour tous les enregistrements held-out comparés, dont `2/29` (`6,9 %`) sur les seules routes Ping CRM reliées par phpgraph. Deux mutations Ignition sont exclues des comparaisons. La couverture comportementale est `68/139` (`48,9 %`) sur les 27 routes phpgraph; la sortie donne les comportements non exercés de chaque route, sa parité et les catégories de divergence. Les catégories (statut HTTP, corps/props, en-têtes) peuvent se chevaucher pour une même réponse.
+
+Le dénominateur combine les routes, handlers et méthodes de binding du graphe phpgraph avec les comportements Ping CRM vérifiés dans les contrôleurs et les routes : middleware auth/guest, validations, filtres de listes, binding existant/manquant (`404`), branches de login et garde du compte démo. La couverture est fondée sur les probes held-out et les réponses PHP, pas sur une instrumentation des lignes ou branches. Aucune classe de policy n'a été trouvée dans le graphe et `LoginRequest::authorize()` autorise toujours la requête; aucun chemin `403` de policy n'est donc inventé. Les routes système absentes du graphe sont affichées, mais exclues du dénominateur comportemental.
 
 ## Laravel Rust : première route
 

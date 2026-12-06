@@ -68,6 +68,18 @@ struct CorpusRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct ReplayResult {
+    id: String,
+    route: String,
+    split: StoredSplit,
+    matched: Option<bool>,
+    legacy_status: Option<u16>,
+    next_status: Option<u16>,
+    difference_paths: Vec<String>,
+    skipped: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct CorpusManifest {
     format_version: u32,
     routes: Vec<String>,
@@ -213,11 +225,33 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         }
     }
     ensure!(!records.is_empty(), "the selected corpus split is empty");
-    let before = records.len();
-    records.retain(|record| {
-        !is_blocked_route(&record.route) && (options.allow_writes || safe_to_replay(record))
-    });
-    let skipped_requests = before - records.len();
+    let mut skipped_results = Vec::new();
+    let mut replay_records = Vec::new();
+    for record in records {
+        let skip_reason = if is_blocked_route(&record.route) {
+            Some("blocked mutation route")
+        } else if !options.allow_writes && !safe_to_replay(&record) {
+            Some("potentially mutating request requires --allow-writes")
+        } else {
+            None
+        };
+        if let Some(reason) = skip_reason {
+            skipped_results.push(ReplayResult {
+                id: record.id,
+                route: record.route,
+                split: record.split,
+                matched: None,
+                legacy_status: None,
+                next_status: None,
+                difference_paths: Vec::new(),
+                skipped: Some(reason.to_owned()),
+            });
+        } else {
+            replay_records.push(record);
+        }
+    }
+    let skipped_requests = skipped_results.len();
+    let records = replay_records;
     ensure!(
         !records.is_empty(),
         "the selected split has no safe requests; pass `--allow-writes` only when using isolated databases"
@@ -261,6 +295,7 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         .await
         .context("could not open proxy comparison database")?;
 
+    let mut replay_results = skipped_results;
     let mut matched = 0usize;
     let mut mismatched = 0usize;
     let mut failed_requests = 0usize;
@@ -288,6 +323,11 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         } else {
             mismatched += 1;
         }
+        let difference_paths = outcome
+            .differences
+            .iter()
+            .map(|difference| difference.path.clone())
+            .collect();
         let coverage = RequestCoverage {
             user_id: record.user_id,
             representation: request_representation(record),
@@ -308,7 +348,19 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
                     record.method, record.target
                 )
             })?;
+        replay_results.push(ReplayResult {
+            id: record.id.clone(),
+            route: record.route.clone(),
+            split: record.split,
+            matched: Some(outcome.matched),
+            legacy_status: Some(legacy.response.status),
+            next_status: Some(next.response.status),
+            difference_paths,
+            skipped: None,
+        });
     }
+
+    let result_paths = write_replay_results(&corpus_directory, options.split, &replay_results)?;
 
     println!(
         "Replay: split={}, requests={}, skipped unsafe={}, matched={}, mismatched={}, upstream failures={}",
@@ -320,7 +372,46 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         failed_requests
     );
     println!("Comparison results saved in {COMPARISON_DATABASE}");
+    for path in result_paths {
+        println!("Record-correlated results saved in {}", path.display());
+    }
     Ok(())
+}
+
+fn write_replay_results(
+    corpus_directory: &Path,
+    selected_split: ReplaySplit,
+    results: &[ReplayResult],
+) -> anyhow::Result<Vec<PathBuf>> {
+    fs::create_dir_all(corpus_directory).with_context(|| {
+        format!(
+            "could not create corpus directory {}",
+            corpus_directory.display()
+        )
+    })?;
+    let splits: &[StoredSplit] = match selected_split {
+        ReplaySplit::Train => &[StoredSplit::Train],
+        ReplaySplit::HeldOut => &[StoredSplit::HeldOut],
+        ReplaySplit::All => &[StoredSplit::Train, StoredSplit::HeldOut],
+    };
+    let mut paths = Vec::with_capacity(splits.len());
+    for split in splits {
+        let mut output = String::new();
+        for result in results.iter().filter(|result| result.split == *split) {
+            output.push_str(
+                &serde_json::to_string(result).context("could not encode replay result")?,
+            );
+            output.push('\n');
+        }
+        let name = match split {
+            StoredSplit::Train => "train-results.jsonl",
+            StoredSplit::HeldOut => "held-out-results.jsonl",
+        };
+        let path = corpus_directory.join(name);
+        crate::commands::write_config_atomically(&path, output.as_bytes())?;
+        paths.push(path);
+    }
+    Ok(paths)
 }
 
 #[derive(Debug, Deserialize)]

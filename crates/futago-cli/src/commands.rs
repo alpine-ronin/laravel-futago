@@ -35,6 +35,7 @@ pub(crate) enum Command {
     Env(EnvAction),
     Corpus(CorpusOptions),
     Replay(ReplayOptions),
+    Score,
 }
 
 pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
@@ -74,6 +75,16 @@ pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::R
         "env" => parse_env_args(&mut args),
         "corpus" => parse_corpus_args(&mut args),
         "replay" => parse_replay_args(&mut args),
+        "score" => match args.next() {
+            None => Ok(Command::Score),
+            Some(argument) if argument == "--help" || argument == "-h" => {
+                ensure!(args.next().is_none(), "unexpected argument after help");
+                Ok(Command::Help(Some("score".to_owned())))
+            }
+            Some(argument) => {
+                bail!("unexpected argument `{argument}`\n\nUsage: futago score [--help]")
+            }
+        },
         command => bail!("unknown command `{command}`\n\nRun `futago --help` for usage."),
     }
 }
@@ -294,8 +305,11 @@ pub(crate) fn print_help(command: Option<&str>) {
         Some("replay") => println!(
             "Usage: futago replay [--split train|held-out|all] [--corpus-dir DIR] [--legacy-url URL] [--next-url URL] [--allow-writes]\n\nReplays the held-out split by default against both upstreams and stores response comparisons in .futago/comparisons.sqlite. Potentially mutating HAR and feature-test requests are skipped unless --allow-writes is set; only use it with isolated databases."
         ),
+        Some("score") => println!(
+            "Usage: futago score [--help]\n\nReports response parity and probe-based behavior coverage for the held-out corpus. Run `futago replay --split held-out` first; results are correlated by corpus record ID."
+        ),
         _ => println!(
-            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  report    Show shadow comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  corpus    Collect requests and create a held-out split\n  replay    Compare corpus requests against both apps\n  --help    Show this help"
+            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  report    Show shadow comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  corpus    Collect requests and create a held-out split\n  replay    Compare corpus requests against both apps\n  score     Score held-out parity and behavior coverage\n  --help    Show this help"
         ),
     }
 }
@@ -733,6 +747,15 @@ mod tests {
                     && options.allow_writes
         ));
         assert!(parse_command(args(&["replay", "--split", "validation"])).is_err());
+        assert!(matches!(
+            parse_command(args(&["score"])).expect("parse score"),
+            Command::Score
+        ));
+        assert!(matches!(
+            parse_command(args(&["score", "--help"])).expect("parse score help"),
+            Command::Help(Some(command)) if command == "score"
+        ));
+        assert!(parse_command(args(&["score", "--unknown"])).is_err());
     }
 
     #[test]

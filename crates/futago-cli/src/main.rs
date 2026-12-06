@@ -7,6 +7,7 @@ mod commands;
 mod corpus;
 mod environment;
 mod routes;
+mod score;
 
 pub(crate) const LEGACY_DIRECTORY: &str = "apps/legacy";
 const GRAPH_DIRECTORY: &str = "apps/legacy/phpgraph-out";
@@ -44,6 +45,7 @@ async fn run() -> anyhow::Result<()> {
         }
         commands::Command::Corpus(options) => corpus::run_corpus(options),
         commands::Command::Replay(options) => corpus::run_replay(options).await,
+        commands::Command::Score => score::run_score(),
     }
 }
 
