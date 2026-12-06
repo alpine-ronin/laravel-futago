@@ -424,3 +424,28 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
     ~$16–40 for the remaining 23, worst case ~$115 at the 3-attempt cap); meanwhile fix the Inertia `url` query
     order in `apps/next`, then re-run held-out replay/score.
 
+- Handoff (2026-12-06, partial — session 2; Step 13 remains incomplete):
+  - Done (no paid quota spent): `apps/next` now builds the Inertia page `url` like Laravel's `Request::fullUrl()`
+    (trailing `/` trimmed, query rebuilt by Symfony `normalizeQueryString`: `parseQuery` with nested brackets,
+    top-level `ksort` with PHP 8 numeric comparison, `http_build_query` RFC 3986). Wired through
+    `inertia::Middleware::configure` → `Config::resolve_url_using` (found with bento; Laravel Rust `0.2.0`). This closes
+    Open item (1) of session 1.
+  - Measured: the 8 unit cases give the same output as `Symfony\…\Request::normalizeQueryString` run in the Ping CRM
+    container. Live shadow (proxy `:8098`, temp config with `/contacts` in `shadow`, PHP `:8000`, Rust `:8099`,
+    `scripts/traffic.sh` twice): `/contacts` 8/8 match, including `?search=a&trashed=with&page=2` (was a `/url`
+    mismatch); `/` 12/12 match. Held-out replay/score unchanged: `4/32` (`12,5 %`), Ping CRM `3/29`, coverage
+    `68/139` (`48,9 %`). The held-out `/contacts` probe has no query, so this fix does not move the held-out number.
+  - Decisions: the normalizer is a hand-written module (no new crate) to avoid touching `Cargo.toml`. `futago port`
+    was **not** run: the user's reply ("done go") did not explicitly approve the paid spend. `futago.toml` still keeps
+    `/contacts` in `legacy` (readiness needs 200 comparisons; not attempted).
+  - Verification: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
+    `cargo fmt --all --check`, `cargo test --workspace` pass (111 tests). In `apps/next`: clippy `-D warnings`, fmt
+    and `cargo test` pass (23 tests, 6 new) against `futago_test`.
+  - Files touched: `apps/next/src/http/inertia_url.rs` (new), `apps/next/src/http/mod.rs`,
+    `apps/next/src/http/middleware/handle_inertia_requests.rs`, `PLAN.md`, `README.md`, `FINDINGS.md`.
+  - Open: (2) held-out `POST /contacts` gets `419` from Rust (CSRF priming via `/login`, not ported); (3) Rust `404`
+    body differs from PHP's (9 held-out `404/404` mismatches — likely the cheapest held-out gain); (4) 23 portable
+    routes unported; parity can't approach 95 % without them. Total time/cost and second-app needs still unmeasured.
+  - First action next session: get an explicit yes/no on `futago port` spend (one route ~$0.7–5; all 23 ~$16–40,
+    worst case ~$115). Without it, fix Open (3) — align Rust's 404 page with Ping CRM's — then re-run held-out
+    replay/score.

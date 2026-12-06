@@ -19,7 +19,7 @@ Futago est un spike pour vérifier progressivement la parité entre une applicat
 | Step 8 — Inventaire comportemental | Terminée : parité held-out globale `9,4 %`, couverture comportementale `48,9 %`, détail par route |
 | Step 9 — Faisabilité de portage | Terminée : 27 routes évaluées, 26 estimées portables (`96,3 %`), traitement d'image Glide bloqué |
 | Step 11 — Conventions Laravel Rust | Vérifiées par `kekkai check` : refus d'une réponse texte brute, `apps/next` conforme; `check_changes` indisponible |
-| Step 13 — Bout en bout | En cours : `Host` partagé entre PHP et Rust, parité held-out `12,5 %` (`4/32`), 23 routes à porter |
+| Step 13 — Bout en bout | En cours : `Host` partagé entre PHP et Rust, `url` Inertia normalisée comme Laravel, parité held-out `12,5 %` (`4/32`), 23 routes à porter |
 
 ## Prérequis observés
 
@@ -280,6 +280,8 @@ cargo run -p futago-cli -- replay \
   --next-url http://127.0.0.1:8093
 cargo run -p futago-cli -- score
 ```
+
+Côté Rust, l'`url` de la page Inertia est reconstruite comme `Request::fullUrl()` de Laravel : slash final retiré, clés de query triées et réencodées en RFC 3986 (`normalizeQueryString` de Symfony). `/contacts?search=a&trashed=with&page=2` donne donc `/contacts?page=2&search=a&trashed=with` des deux côtés.
 
 Le replay envoie aux deux apps le même en-tête `Host` (celui de l'URL legacy), et le proxy transmet le `Host` du client aux deux upstreams : les URL absolues de pagination et de redirection sont donc comparables. Les URL peuvent être omises pour reprendre les upstreams de la configuration active. Les écritures importées de HAR ou de tests PHP sont ignorées par défaut; `--allow-writes` ne doit être utilisé qu'avec des bases isolées. Les mutations Laravel Ignition (`POST /_ignition/execute-solution` et `POST /_ignition/update-config`) restent bloquées même avec cette option. Première mesure du 6 décembre 2026 : 32 routes, 37 exemples train et 34 held-out; 32 exemples held-out ont été envoyés aux deux apps, deux mutations Ignition ont été ignorées, avec 3 réponses correspondantes, 29 divergentes et aucune erreur de transport.
 

@@ -6,7 +6,7 @@ use md5::{Digest, Md5};
 use serde_json::{Value, json};
 
 use crate::{
-    http::identity,
+    http::{identity, inertia_url},
     models::{Account, PingCrmUser},
 };
 
@@ -51,6 +51,10 @@ impl inertia::Middleware for HandleInertiaRequests {
             return Some(version);
         }
         manifest_version(&legacy_public_path())
+    }
+
+    fn configure(&self, config: inertia::Config) -> inertia::Config {
+        config.resolve_url_using(|request| inertia_url::page_url(request.url()))
     }
 
     fn error_page(&self) -> Option<&str> {

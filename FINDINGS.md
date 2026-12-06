@@ -257,3 +257,11 @@ Aucune mesure mémoire n'a été prise; la seule mesure de charge est celle du S
 - Le `POST /contacts` held-out reçoit `419` de Rust : le replay amorce les cookies CSRF via une route non portée côté Rust. Les réponses `404` diffèrent aussi par leur corps.
 - Coût LLM de cette session : `$0` (aucun `futago port` lancé, faute d'accord explicite). Temps total, coût total et besoins pour une seconde app restent à mesurer.
 
+
+## Step 13 — Bout en bout sur Ping CRM (session 2, partielle)
+
+- L'`url` Inertia de Ping CRM vient de `Request::fullUrl()` : slash final retiré et query normalisée par Symfony (`HeaderUtils::parseQuery` avec crochets imbriqués, `ksort` au premier niveau avec comparaison numérique PHP 8, `http_build_query` RFC 3986). Laravel Rust `0.2.0` garde la query reçue, mais expose `Config::resolve_url_using` via `inertia::Middleware::configure` (trouvé avec bento) : `apps/next` y branche un module dédié, sans nouvelle dépendance.
+- Les 8 cas des tests unitaires donnent exactement la sortie de `normalizeQueryString` exécutée dans le conteneur Ping CRM (doublons, clés vides, `+`, `%` invalide, tableaux `[]`, clés imbriquées, crochet non fermé, clés numériques).
+- Shadow réel (2026-12-06, proxy `:8098`, config temporaire avec `/contacts` en `shadow`, PHP `:8000`, Rust `:8099`, `scripts/traffic.sh` deux fois) : `/contacts` 8/8 correspondances, dont `?search=a&trashed=with&page=2` qui divergeait sur `/url`; `/` 12/12.
+- Held-out inchangé : `4/32` (`12,5 %`), Ping CRM `3/29` (`10,3 %`), couverture `68/139` (`48,9 %`); la probe held-out de `/contacts` n'a pas de query.
+- Coût LLM de la session : `$0`; `futago port` non lancé, faute d'accord explicite sur la dépense.
