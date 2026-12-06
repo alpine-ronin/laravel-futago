@@ -86,7 +86,7 @@ fn sync_toml(input: &str, patterns: &[String]) -> anyhow::Result<String> {
         .filter_map(|route| {
             RoutePattern::parse(&route.pattern)
                 .ok()
-                .map(|pattern| (pattern, route.mode))
+                .map(|pattern| (pattern, route.mode, route.keep_legacy))
         })
         .collect::<Vec<_>>();
 
@@ -102,13 +102,16 @@ fn sync_toml(input: &str, patterns: &[String]) -> anyhow::Result<String> {
     for pattern in patterns {
         let candidate = RoutePattern::parse(pattern)
             .with_context(|| format!("invalid generated route pattern `{pattern}`"))?;
-        let mode = existing
+        let (mode, keep_legacy) = existing
             .iter()
-            .find(|(previous, _)| previous.overlaps(&candidate))
-            .map_or(RouteMode::Legacy, |(_, mode)| *mode);
+            .find(|(previous, _, _)| previous.overlaps(&candidate))
+            .map_or((RouteMode::Legacy, false), |(_, mode, keep)| (*mode, *keep));
         let mut table = Table::new();
         table["pattern"] = value(pattern);
         table["mode"] = value(mode_name(mode));
+        if keep_legacy {
+            table["keep_legacy"] = value(true);
+        }
         tables.push(table);
     }
 
@@ -240,6 +243,26 @@ mode = "rust"
             mode("PUT /contacts/{contact}"),
             Some(futago_proxy::RouteMode::Legacy)
         );
+    }
+
+    #[test]
+    fn sync_keeps_keep_legacy_marker() {
+        let input = format!(
+            "{CONFIG}\n[[routes]]\npattern = \"POST /login\"\nmode = \"legacy\"\nkeep_legacy = true\n"
+        );
+        let patterns = patterns_from_route_list(ROUTE_LIST).expect("valid route list");
+        let updated = sync_toml(&input, &patterns).expect("valid sync");
+        let config = futago_proxy::ProxyConfig::from_toml(&updated).expect("updated config");
+        let keep = |pattern: &str| {
+            config
+                .routes
+                .iter()
+                .find(|route| route.pattern == pattern)
+                .map(|route| route.keep_legacy)
+        };
+
+        assert_eq!(keep("POST /login"), Some(true));
+        assert_eq!(keep("GET|HEAD /login"), Some(false));
     }
 
     #[test]

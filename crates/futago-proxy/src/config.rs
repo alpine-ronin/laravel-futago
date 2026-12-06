@@ -100,6 +100,8 @@ pub struct RouteConfig {
     pub pattern: String,
     /// Requested mode for the route.
     pub mode: RouteMode,
+    /// The route stays on PHP by design and is not a port target.
+    pub keep_legacy: bool,
     matcher: RoutePattern,
 }
 
@@ -168,6 +170,9 @@ pub enum ConfigError {
     /// Route patterns must be unique within the configuration.
     #[error("duplicate route pattern `{0}`")]
     DuplicateRoute(String),
+    /// A route kept on PHP by design cannot be routed to Laravel Rust.
+    #[error("route `{0}` has keep_legacy = true and must stay in legacy mode")]
+    KeepLegacyMode(String),
 }
 
 #[derive(Deserialize)]
@@ -186,6 +191,8 @@ struct RawConfig {
 struct RawRouteConfig {
     pattern: String,
     mode: RouteMode,
+    #[serde(default)]
+    keep_legacy: bool,
 }
 
 impl ProxyConfig {
@@ -231,6 +238,9 @@ impl ProxyConfig {
                 if !patterns.insert(route.pattern.clone()) {
                     return Err(ConfigError::DuplicateRoute(route.pattern));
                 }
+                if route.keep_legacy && route.mode != RouteMode::Legacy {
+                    return Err(ConfigError::KeepLegacyMode(route.pattern));
+                }
                 let matcher = RoutePattern::parse(&route.pattern).map_err(|source| {
                     ConfigError::InvalidRoutePattern {
                         pattern: route.pattern.clone(),
@@ -240,6 +250,7 @@ impl ProxyConfig {
                 Ok(RouteConfig {
                     pattern: route.pattern,
                     mode: route.mode,
+                    keep_legacy: route.keep_legacy,
                     matcher,
                 })
             })
@@ -321,6 +332,25 @@ mode = "rust"
         assert_eq!(config.mode_for("POST", "/contacts/42"), RouteMode::Legacy);
         assert_eq!(config.shadow.channel_capacity, 1_000);
         assert_eq!(config.diff.float_tolerance, 0.0001);
+    }
+
+    #[test]
+    fn keep_legacy_routes_must_stay_in_legacy_mode() {
+        let kept = format!(
+            "{CONFIG}\n[[routes]]\npattern = \"POST /login\"\nmode = \"legacy\"\nkeep_legacy = true\n"
+        );
+        let config = ProxyConfig::from_toml(&kept).unwrap();
+        assert!(config.route_for("POST", "/login").unwrap().keep_legacy);
+        assert!(!config.route_for("GET", "/contacts/42").unwrap().keep_legacy);
+
+        let shadowed = kept.replace(
+            "mode = \"legacy\"\nkeep_legacy",
+            "mode = \"shadow\"\nkeep_legacy",
+        );
+        assert!(matches!(
+            ProxyConfig::from_toml(&shadowed),
+            Err(ConfigError::KeepLegacyMode(pattern)) if pattern == "POST /login"
+        ));
     }
 
     #[test]

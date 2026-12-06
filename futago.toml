@@ -68,10 +68,12 @@ mode = "shadow"
 [[routes]]
 pattern = "POST /login"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "DELETE /logout"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "GET|HEAD /organizations"

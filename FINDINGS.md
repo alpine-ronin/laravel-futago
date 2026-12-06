@@ -284,3 +284,13 @@ Aucune mesure mémoire n'a été prise; la seule mesure de charge est celle du S
 - Held-out : `13/32` (`40,6 %`) → `14/32` (`43,8 %`); Ping CRM `12/29` → `13/29` (`44,8 %`); couverture inchangée `68/139` (`48,9 %`).
 - Le `POST /contacts` held-out reste en `419`. Cause mesurée à la main : un `404` de route absente côté Rust pose un nouveau `XSRF-TOKEN` sans persister la session correspondante; le jar du replay l'absorbe et l'écriture suivante échoue. Avec des cookies issus de `GET /login` ou `GET /contacts`, Rust répond `302` comme PHP. Le problème disparaît avec le portage des routes; non corrigé.
 - Coût LLM de la session : `$2.18`.
+
+## Step 13 — Bout en bout sur Ping CRM (session 5, partielle)
+
+- `futago port "POST /login"`, avec accord explicite : **bloqué** en 2 tentatives, `$0.689382` (`$0.4225856` + `$0.2667966`), aucune modification. Rapport : `.futago/ports/post-login-1796573816465549.json`.
+- Cause : le proxy ne reconnaît l'utilisateur qu'à partir du cookie `laravel_session` chiffré et de la session fichier de PHP (`crates/futago-proxy/src/identity.rs`). Un login fait en Rust (`auth.attempt` de Laravel Rust, sa propre session) répondrait `302` mais laisserait l'utilisateur déconnecté sur les deux apps. L'agent s'est arrêté correctement au lieu de livrer ce faux succès.
+- Décision (utilisateur) : la connexion reste sur PHP. `POST /login` et `DELETE /logout` portent `keep_legacy = true` dans `futago.toml`; la configuration refuse tout autre mode pour ces routes, `routes sync` conserve le marqueur, `futago score` les exclut de la parité et les affiche à part (couverture inchangée).
+- Held-out : `14/32` (`43,8 %`) → `14/30` (`46,7 %`); Ping CRM `13/29` → `13/27` (`48,1 %`); routes gardées sur PHP `0/2`; couverture `68/139` (`48,9 %`). Gain purement comptable : aucune réponse Rust n'a changé.
+- Conséquence pour une seconde app : l'authentification par session reste du côté de l'app d'origine tant que l'identité partagée lit la session PHP; `futago assess` devrait la signaler non portable d'emblée.
+- Coût LLM de la session : `$0.69`; Step 13 au total : `$2.87`.
+

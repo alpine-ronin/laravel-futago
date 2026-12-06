@@ -72,6 +72,7 @@ enum Probe {
 struct RouteScore {
     pattern: String,
     phpgraph_route: bool,
+    keep_legacy: bool,
     compared: usize,
     matched: usize,
     skipped: usize,
@@ -96,6 +97,8 @@ struct ScoreSummary {
     app_behavior_count: usize,
     framework_compared: usize,
     framework_skipped: usize,
+    kept_legacy_matched: usize,
+    kept_legacy_compared: usize,
     mismatch_categories: BTreeMap<String, usize>,
     policy_nodes: usize,
 }
@@ -115,7 +118,16 @@ pub(crate) fn run_score() -> anyhow::Result<()> {
             )
         },
     )?;
-    let summary = calculate_score(&graph, &corpus, &results)?;
+    let config_path = crate::commands::config_path();
+    let config = futago_proxy::ProxyConfig::from_path(&config_path)
+        .with_context(|| format!("could not load {}", config_path.display()))?;
+    let kept_legacy: BTreeSet<String> = config
+        .routes
+        .into_iter()
+        .filter(|route| route.keep_legacy)
+        .map(|route| route.pattern)
+        .collect();
+    let summary = calculate_score(&graph, &corpus, &results, &kept_legacy)?;
     print!("{}", format_score(&summary));
     Ok(())
 }
@@ -138,6 +150,7 @@ fn calculate_score(
     graph: &PhpGraph,
     corpus: &[CorpusRecord],
     results: &[ReplayResult],
+    kept_legacy: &BTreeSet<String>,
 ) -> anyhow::Result<ScoreSummary> {
     ensure!(!corpus.is_empty(), "the held-out corpus is empty");
     let mut result_by_id = HashMap::with_capacity(results.len());
@@ -202,6 +215,7 @@ fn calculate_score(
         let route_records = records_by_route.get(pattern.as_str());
         let route_records = route_records.map_or(&[][..], Vec::as_slice);
         let mut score = RouteScore {
+            keep_legacy: kept_legacy.contains(&pattern),
             pattern,
             phpgraph_route: route.is_some(),
             compared: 0,
@@ -252,6 +266,8 @@ fn calculate_score(
         app_behavior_count: 0,
         framework_compared: 0,
         framework_skipped: 0,
+        kept_legacy_matched: 0,
+        kept_legacy_compared: 0,
         mismatch_categories: BTreeMap::new(),
         routes: route_scores,
         policy_nodes: graph
@@ -267,6 +283,15 @@ fn calculate_score(
         held_out_skipped: 0,
     };
     for route in &summary.routes {
+        if route.phpgraph_route {
+            summary.app_behaviors_covered += route.covered_behaviors;
+            summary.app_behavior_count += route.behavior_count;
+        }
+        if route.keep_legacy {
+            summary.kept_legacy_matched += route.matched;
+            summary.kept_legacy_compared += route.compared;
+            continue;
+        }
         summary.held_out_matched += route.matched;
         summary.held_out_compared += route.compared;
         summary.held_out_skipped += route.skipped;
@@ -274,8 +299,6 @@ fn calculate_score(
             summary.app_matched += route.matched;
             summary.app_compared += route.compared;
             summary.app_skipped += route.skipped;
-            summary.app_behaviors_covered += route.covered_behaviors;
-            summary.app_behavior_count += route.behavior_count;
             for (category, count) in &route.mismatch_categories {
                 *summary
                     .mismatch_categories
@@ -650,6 +673,10 @@ fn format_score(summary: &ScoreSummary) -> String {
         summary.framework_compared, summary.framework_skipped
     ));
     output.push_str(&format!(
+        "Kept on PHP (keep_legacy; excluded from parity, not from coverage): {}/{} matched\n",
+        summary.kept_legacy_matched, summary.kept_legacy_compared
+    ));
+    output.push_str(&format!(
         "phpgraph policy classes: {}; no explicit policy 403 path is inferred\n",
         summary.policy_nodes
     ));
@@ -657,8 +684,13 @@ fn format_score(summary: &ScoreSummary) -> String {
     for route in &summary.routes {
         if route.phpgraph_route {
             output.push_str(&format!(
-                "{}: parity {}/{} ({}), behavior {}/{} ({})\n",
+                "{}{}: parity {}/{} ({}), behavior {}/{} ({})\n",
                 route.pattern,
+                if route.keep_legacy {
+                    " [kept on PHP]"
+                } else {
+                    ""
+                },
                 route.matched,
                 route.compared,
                 percent(route.matched, route.compared),
@@ -717,11 +749,11 @@ fn percent(numerator: usize, denominator: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use futago_graph::{GraphEdge, GraphMeta, GraphNode};
 
-    use super::{CorpusRecord, PhpGraph, ReplayResult, calculate_score};
+    use super::{CorpusRecord, PhpGraph, ReplayResult, calculate_score, format_score};
 
     fn graph(route: &str, alias: &str, binding: bool) -> PhpGraph {
         let mut nodes = vec![GraphNode {
@@ -793,6 +825,32 @@ mod tests {
     }
 
     #[test]
+    fn kept_legacy_routes_are_excluded_from_parity_but_not_coverage() {
+        let graph = graph("GET /contacts", "contacts", false);
+        let corpus = vec![
+            corpus_record("one", "GET|HEAD /contacts", "/contacts", Some(1)),
+            corpus_record("two", "GET|HEAD /up", "/up", None),
+        ];
+        let results = vec![
+            replay_result("one", "GET|HEAD /contacts", Some(false), Some(200), None),
+            replay_result("two", "GET|HEAD /up", Some(true), Some(200), None),
+        ];
+        let kept = BTreeSet::from(["GET|HEAD /contacts".to_owned()]);
+
+        let score = calculate_score(&graph, &corpus, &results, &kept).expect("score is valid");
+
+        assert_eq!((score.held_out_matched, score.held_out_compared), (1, 1));
+        assert_eq!((score.app_matched, score.app_compared), (0, 0));
+        assert_eq!(
+            (score.kept_legacy_matched, score.kept_legacy_compared),
+            (0, 1)
+        );
+        assert!(score.app_behavior_count > 0);
+        assert!(score.mismatch_categories.is_empty());
+        assert!(format_score(&score).contains("GET|HEAD /contacts [kept on PHP]: parity 0/1"));
+    }
+
+    #[test]
     fn held_out_parity_is_separate_from_probe_coverage_and_skips() {
         let graph = graph("GET /contacts", "contacts", false);
         let corpus = vec![
@@ -811,7 +869,8 @@ mod tests {
             replay_result("three", "GET|HEAD /up", Some(true), Some(200), None),
         ];
 
-        let score = calculate_score(&graph, &corpus, &results).expect("score is valid");
+        let score =
+            calculate_score(&graph, &corpus, &results, &BTreeSet::new()).expect("score is valid");
         let route = score
             .routes
             .iter()
@@ -851,7 +910,8 @@ mod tests {
             Some(404),
             None,
         );
-        let score = calculate_score(&graph, &[record], &[result]).expect("score is valid");
+        let score = calculate_score(&graph, &[record], &[result], &BTreeSet::new())
+            .expect("score is valid");
         let route = score.routes.first().expect("route score exists");
         assert!(
             !route
@@ -892,6 +952,7 @@ mod tests {
                 Some(1),
             )],
             &[result],
+            &BTreeSet::new(),
         )
         .expect("score is valid");
         let route = score.routes.first().expect("route score exists");
@@ -912,6 +973,6 @@ mod tests {
         let wrong_result =
             replay_result("other", "GET|HEAD /contacts", Some(true), Some(200), None);
 
-        assert!(calculate_score(&graph, &[record], &[wrong_result]).is_err());
+        assert!(calculate_score(&graph, &[record], &[wrong_result], &BTreeSet::new()).is_err());
     }
 }

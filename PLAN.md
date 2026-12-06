@@ -504,3 +504,25 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
   - First action next session: ask the user to approve the next paid port (recommended `POST /login`, ~$1–4: it
     closes the `302/405` probe and the auth flow), or a batch of the 22 remaining routes (~$2.2/route measured → ~$50,
     worst case ~$140). Step 13 LLM spend so far: `$2.18`.
+
+- Handoff (2026-12-06, partial — session 5; Step 13 remains incomplete):
+  - Done: paid `futago port "POST /login"` with explicit approval → **blocked** after 2 attempts, `$0.689382`, no edits
+    (report `.futago/ports/post-login-1796573816465549.json`). Cause: proxy identity reads only PHP's encrypted file
+    session, so a Rust login would `302` but leave the user signed out. User decision: login stays on PHP.
+    Added `keep_legacy` to `[[routes]]` (`futago-proxy` config: only valid with `mode = "legacy"`, so `set-mode`
+    refuses it); `routes sync` keeps it; `futago score` excludes kept routes from parity (not coverage) and prints
+    them as `[kept on PHP]`. `POST /login` and `DELETE /logout` are marked in `futago.toml`.
+  - Measured: held-out `14/32` (`43,8 %`) → `14/30` (`46,7 %`); Ping CRM `13/29` → `13/27` (`48,1 %`); kept on PHP
+    `0/2`; coverage `68/139` (`48,9 %`). Accounting change only, no Rust response changed. Live: `futago score` on the
+    current held-out results; `set-mode "POST /login" shadow` on a config copy refused; `routes sync` on a copy against
+    Ping CRM leaves `futago.toml` byte-identical.
+  - Decisions: kept routes stay in the behaviour-coverage denominator (their behaviours are still known and probed).
+    `futago assess`/`plan` do not read `keep_legacy` yet: 20 portable routes remain, but assess still lists 22.
+  - Verification: workspace build, clippy `-D warnings`, fmt, `cargo test --workspace` pass (114 tests; 3 new: config
+    validation, sync keeps marker, score exclusion). `apps/next` untouched.
+  - Files touched: `crates/futago-proxy/src/config.rs`, `crates/futago-cli/src/{routes.rs,score.rs}`, `futago.toml`,
+    `PLAN.md`, `README.md`, `FINDINGS.md`.
+  - First action next session: ask the user to approve the next paid port. Recommended: a batch of the read routes
+    with the most held-out `200/404` probes (`GET /organizations`, `GET /users`, `GET /reports`, edit pages), measured
+    ~$0.7–2.2/route; ask before each batch. Step 13 LLM spend so far: `$2.87`.
+
