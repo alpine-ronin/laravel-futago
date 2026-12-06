@@ -19,7 +19,7 @@ Futago est un spike pour vérifier progressivement la parité entre une applicat
 | Step 8 — Inventaire comportemental | Terminée : parité held-out globale `9,4 %`, couverture comportementale `48,9 %`, détail par route |
 | Step 9 — Faisabilité de portage | Terminée : 27 routes évaluées, 26 estimées portables (`96,3 %`), traitement d'image Glide bloqué |
 | Step 11 — Conventions Laravel Rust | Vérifiées par `kekkai check` : refus d'une réponse texte brute, `apps/next` conforme; `check_changes` indisponible |
-| Step 13 — Bout en bout | En cours : `Host` partagé entre PHP et Rust, `url` Inertia normalisée comme Laravel, pages d'erreur `minimal` de Laravel, parité held-out `40,6 %` (`13/32`), 23 routes à porter |
+| Step 13 — Bout en bout | En cours : `Host` partagé entre PHP et Rust, `url` Inertia normalisée comme Laravel, pages d'erreur `minimal` de Laravel, `GET /login` porté par `futago port` (`$2.18`), parité held-out `43,8 %` (`14/32`), 22 routes à porter |
 
 ## Prérequis observés
 

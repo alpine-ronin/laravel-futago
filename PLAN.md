@@ -474,3 +474,33 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
     `GET /login` or `POST /contacts` (also unblocks CSRF priming for the held-out `POST /contacts`). The spend is
     **not yet approved**: ask the user for an explicit yes and the route before running it; then review, re-run
     held-out replay/score, and ask again before porting in batches.
+
+- Handoff (2026-12-06, partial — session 4; Step 13 remains incomplete):
+  - Done: first paid `futago port` pilot, `GET /login`, with explicit user approval. `ready_for_human_review` after
+    2 attempts, `$2.1751688` (attempt 1 `$1.2138802` needs_iteration, attempt 2 ready); report
+    `.futago/ports/get-login-1796572982448845.json`. Reviewed: `authenticated_session::create` renders `Auth/Login`
+    with no own props and redirects a valid signed identity to `/` (Laravel `guest` middleware → `HOME`); forged or
+    unsigned identity stays guest. React `pages/Auth/Login.tsx` mirrors `Login.vue`. 3 new tests in
+    `apps/next/tests/authenticated_session.rs` (the signed-in test creates Ping CRM's `accounts`/user columns in the
+    test DB, since the starter migrations lack them). Session 3 work committed first as `8c1f98e`.
+  - Scope: the port's derived Kekkai scope named `pages/AuthenticatedSession/Create.tsx`; PHP renders `Auth/Login`, so
+    the agent widened to `pages/Auth/Login.tsx` and `handlers/mod.rs`. `futago port`'s scope derivation should use
+    the Inertia component name from phpgraph, not the controller name.
+  - Measured: held-out parity `13/32` (`40,6 %`) → `14/32` (`43,8 %`); Ping CRM `12/29` → `13/29` (`44,8 %`);
+    coverage unchanged `68/139` (`48,9 %`). `GET /login` 1/1. Remaining mismatches PHP/Rust: `200/404` 11, `302/404` 3,
+    `500/404` 1, `204/404` 1, `302/405` 1 (`POST /login`), `302/419` 1 (`POST /contacts`).
+  - Found: held-out `POST /contacts` still `419`, no longer because of `/login` priming. By hand (Rust `:8099`,
+    `SESSION_DRIVER=memory`, signed identity): cookies from `GET /login` or `GET /contacts` → POST `302` like PHP;
+    cookies from an unmatched route (`GET /organizations`, `404`) → `419`. Rust's 404 sets a fresh `XSRF-TOKEN` but
+    does not persist that session; replay's jar absorbs it. Disappears once the routes are ported; not fixed.
+  - Verification: workspace build, clippy `-D warnings`, fmt, `cargo test --workspace` pass (111 tests). In
+    `apps/next`: clippy, fmt, `cargo test` pass (28 tests) against `futago_test`; conventions checker passes. Live:
+    `/login` `200` on both apps, held-out replay above. Vite warns "entry not found in the manifest" for
+    `Auth/Login.tsx` (front not rebuilt; HTML/props unaffected).
+  - Run note: background shells lack `~/.cargo/bin` on PATH; export it before `cargo`.
+  - Files touched: `apps/next/src/http/handlers/{authenticated_session.rs (new),mod.rs}`,
+    `apps/next/src/routes/web.rs`, `apps/next/resources/js/pages/Auth/Login.tsx` (new),
+    `apps/next/tests/authenticated_session.rs` (new), `PLAN.md`, `README.md`, `FINDINGS.md`. Not committed.
+  - First action next session: ask the user to approve the next paid port (recommended `POST /login`, ~$1–4: it
+    closes the `302/405` probe and the auth flow), or a batch of the 22 remaining routes (~$2.2/route measured → ~$50,
+    worst case ~$140). Step 13 LLM spend so far: `$2.18`.

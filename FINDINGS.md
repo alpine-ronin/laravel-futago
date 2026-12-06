@@ -275,3 +275,12 @@ Aucune mesure mémoire n'a été prise; la seule mesure de charge est celle du S
 - Divergences restantes PHP/Rust : `200/404` 12, `302/404` 4, `500/404` 1, `204/404` 1, `302/419` 1 — toutes dues à des routes non portées.
 - Non traité : en JSON, PHP (`APP_DEBUG=true`) renvoie la trace de l'exception, Rust `{"message":"Not Found"}`; aucune probe held-out ne le touche. `resources/js/pages/Error.tsx` n'est plus utilisé, laissé en place (hors périmètre).
 - Coût LLM de la session : `$0`.
+
+## Step 13 — Bout en bout sur Ping CRM (session 4, partielle)
+
+- Premier `futago port` payant, `GET /login`, avec accord explicite : prêt pour revue en 2 tentatives, `$2.1751688` (`$1.2138802` + `$0.9612886`). Rapport : `.futago/ports/get-login-1796572982448845.json`.
+- Revue : la page `Auth/Login` est rendue sans props propres; une identité signée valide est redirigée vers `/` (middleware `guest` de Laravel); une identité absente, non signée ou forgée reste invitée. Composant React `Auth/Login.tsx` repris de `Login.vue`.
+- Le scope Kekkai déduit par `futago port` nommait `AuthenticatedSession/Create.tsx` (nom du contrôleur) alors que PHP rend `Auth/Login` : l'agent a dû élargir le scope. La déduction devrait partir du composant Inertia lu par phpgraph.
+- Held-out : `13/32` (`40,6 %`) → `14/32` (`43,8 %`); Ping CRM `12/29` → `13/29` (`44,8 %`); couverture inchangée `68/139` (`48,9 %`).
+- Le `POST /contacts` held-out reste en `419`. Cause mesurée à la main : un `404` de route absente côté Rust pose un nouveau `XSRF-TOKEN` sans persister la session correspondante; le jar du replay l'absorbe et l'écriture suivante échoue. Avec des cookies issus de `GET /login` ou `GET /contacts`, Rust répond `302` comme PHP. Le problème disparaît avec le portage des routes; non corrigé.
+- Coût LLM de la session : `$2.18`.
