@@ -526,3 +526,37 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
     with the most held-out `200/404` probes (`GET /organizations`, `GET /users`, `GET /reports`, edit pages), measured
     ~$0.7–2.2/route; ask before each batch. Step 13 LLM spend so far: `$2.87`.
 
+
+- Handoff (2026-12-06, partial — session 6; Step 13 remains incomplete):
+  - Done: paid batch approved by the user (4 read routes), run one after another. `GET /organizations` ready in 1
+    attempt (`$0.812519`); `GET /users` (`$1.412861`), `GET /reports` (`$0.592746`), `GET /contacts/create`
+    (`$0.736864`) reported **blocked** after 1 attempt, but each port's code was complete: `kekkai check` counted the
+    uncommitted files of the earlier ports in the batch as out of scope, and the agent rightly neither reverted them nor
+    widened the scope. Reports `.futago/ports/get-{organizations,users,reports,contacts-create}-*.json`.
+    Reviewed by hand against Ping CRM's controllers (account scoping, `search`/`trashed`/`role` filters, ordering,
+    pagination, `photo` URL, non-deleted organizations for `Contacts/Create`). Formatted the 3 new pages with
+    `vp check --fix` (the ports left them unformatted).
+  - Measured: held-out `14/30` (`46,7 %`) → `19/30` (`63,3 %`); Ping CRM `13/27` → `18/27` (`66,7 %`); coverage
+    unchanged `68/139` (`48,9 %`). All 5 probes of the 4 routes match (live replay, PHP `:8000`, Rust `:8099`,
+    `SESSION_DRIVER=memory`). Remaining Ping CRM mismatches, all unported routes: `/contacts/{contact}/edit`,
+    `/organizations/create`, `/organizations/{organization}/edit`, `/users/create`, `/users/{user}/edit`,
+    `POST /contacts|/organizations|/users`, `/img/{path}` (blocked: Glide).
+  - Decisions: blocked-by-batch results treated as ready after human review. Duplicated helpers (`trimmed_or_null`,
+    `laravel_timestamp`) in three handlers left as generated (no refactor in this step).
+  - Verification: workspace build, clippy `-D warnings`, fmt, `cargo test --workspace` pass (114 tests). In
+    `apps/next`: clippy, fmt, `cargo test` pass (40 tests) with **both** `DATABASE_URL` and
+    `FUTAGO_TEST_DATABASE_URL` set to `futago_test` (`tests/api.rs` boots against `DATABASE_URL`, else fails on user
+    `postgres`); `types:check` passes; `vp check` still flags pre-existing `Contacts/Index.tsx` and
+    `Dashboard/Index.tsx` formatting (untouched, outside scope); `kekkai check` conventions pass.
+  - Open: (1) `futago port` on a batch: commit or stash between routes, or baseline pre-existing changes in the
+    Kekkai check — otherwise every port after the first is reported blocked. (2) Port prompt should run `vp check`
+    and fix formatting. (3) 16 portable routes remain unported.
+  - Files touched: `apps/next/src/http/handlers/{organizations,users,reports}.rs` (new), `contacts.rs`, `mod.rs`,
+    `apps/next/src/models/organization.rs`, `apps/next/src/routes/web.rs`,
+    `apps/next/resources/js/pages/{Organizations,Users,Reports}/Index.tsx`, `Contacts/Create.tsx` (new),
+    `apps/next/tests/{organizations,users,reports}.rs` (new), `contacts.rs`, `PLAN.md`, `README.md`, `FINDINGS.md`.
+    Not committed.
+  - First action next session: commit this session's work, then ask the user to approve the next paid batch —
+    recommended the 5 create/edit read pages (≈ $1.07/route measured → ≈ $5–7, worst ≈ $20), run one per
+    `futago port` with a commit between routes (fix Open (1) first, or commit by hand). Step 13 LLM spend so far:
+    `$6.42`.

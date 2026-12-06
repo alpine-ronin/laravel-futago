@@ -294,3 +294,11 @@ Aucune mesure mémoire n'a été prise; la seule mesure de charge est celle du S
 - Conséquence pour une seconde app : l'authentification par session reste du côté de l'app d'origine tant que l'identité partagée lit la session PHP; `futago assess` devrait la signaler non portable d'emblée.
 - Coût LLM de la session : `$0.69`; Step 13 au total : `$2.87`.
 
+## Step 13 — Bout en bout sur Ping CRM (session 6, partielle)
+
+- Lot payant approuvé de 4 routes en lecture, lancées l'une après l'autre : `GET /organizations` prêt en 1 tentative (`$0.812519`); `GET /users` (`$1.412861`), `GET /reports` (`$0.592746`) et `GET /contacts/create` (`$0.736864`) marqués **bloqués** en 1 tentative. Rapports : `.futago/ports/get-{organizations,users,reports,contacts-create}-*.json`.
+- Cause des blocages : `futago port` ne committe pas, et le `kekkai check` de chaque route compte les fichiers non commités des ports précédents du lot comme hors scope. Le code de chaque route était terminé et vérifié par l'agent, qui n'a ni annulé ni élargi le scope pour ces fichiers. Pour un lot, `futago port` doit committer ou mettre de côté les ports précédents, ou retenir les changements déjà présents comme ligne de base.
+- Revue humaine : comptes filtrés par `account_id`, filtres `search`/`trashed`/`role` (`TrimStrings`, `"0"` falsy, `like` sensible à la casse), tri, pagination `with_query_string`, URL `photo` de `URL::route('image')`; `Contacts/Create` liste les organisations non supprimées triées par nom. Les assistants `trimmed_or_null` et `laravel_timestamp` sont dupliqués dans trois handlers (non factorisés).
+- Held-out : `14/30` (`46,7 %`) → `19/30` (`63,3 %`); Ping CRM `13/27` → `18/27` (`66,7 %`); couverture inchangée `68/139` (`48,9 %`). Les 5 sondes des 4 routes correspondent.
+- Coût LLM de la session : `$3.55`; Step 13 au total : `$6.42`, soit en moyenne `$1.07` par route portée ou tentée (6 routes).
+

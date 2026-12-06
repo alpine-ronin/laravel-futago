@@ -1,13 +1,17 @@
 use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
-use crate::http::handlers::{authenticated_session, contacts, dashboard};
+use crate::http::handlers::{authenticated_session, contacts, dashboard, organizations, reports, users};
 
 pub fn routes(route: &mut Router) {
     route.get("/", dashboard::show);
     route.get("/login", authenticated_session::create);
     route.get("/contacts", contacts::index);
+    route.get("/contacts/create", contacts::create);
     route.post("/contacts", contacts::store);
+    route.get("/reports", reports::index);
+    route.get("/organizations", organizations::index);
+    route.get("/users", users::index);
 
     route
         .fallback(async || laravel::abort(404))

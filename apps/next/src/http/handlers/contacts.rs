@@ -130,6 +130,31 @@ fn laravel_timestamp<S: serde::Serializer>(timestamp: &Option<Timestamp>, serial
     }
 }
 
+pub async fn create(request: Request) -> laravel::Result<Page> {
+    let user_id = identity::user_id(&request)?;
+    let user = PingCrmUser::find_or_fail(user_id).await?;
+
+    let organizations: Vec<OrganizationOption> = Organization::query()
+        .filter(Organization::account_id.eq(user.account_id) & Organization::deleted_at.is_null())
+        .order_by(Organization::name)
+        .get()
+        .await?
+        .into_iter()
+        .map(|organization| OrganizationOption {
+            id: organization.id,
+            name: organization.name,
+        })
+        .collect();
+
+    Ok(inertia::render("Contacts/Create", props! { organizations }))
+}
+
+#[derive(serde::Serialize)]
+struct OrganizationOption {
+    id: i64,
+    name: String,
+}
+
 #[derive(serde::Deserialize, Validate)]
 struct StoreContactInput {
     #[validate(required, max_length(50))]
