@@ -527,6 +527,64 @@ fn save_state(root: &Path, state: &EnvState) -> anyhow::Result<()> {
     fs::write(&path, contents).with_context(|| format!("could not write {}", path.display()))
 }
 
+/// Ports of the running disposable environment, if `futago env up` started one.
+pub(crate) fn running_ports(root: &Path) -> Option<(u16, u16)> {
+    load_state(root).map(|state| (state.legacy_port, state.next_port))
+}
+
+/// Recreates both copies from the template and restarts both applications, for a replayed write.
+pub(crate) fn reset_for_replay(root: &Path) -> anyhow::Result<()> {
+    let state = load_state(root).context("no disposable environment; run `futago env up` first")?;
+    ensure_template(root)?;
+    recreate_copies(root)?;
+    stop_next(state.next_pid)?;
+    restart_apps(root, state.legacy_port, state.next_port)
+}
+
+/// Rows of every application table of the template, the PHP copy and the Rust copy.
+pub(crate) fn snapshot_databases(
+    root: &Path,
+) -> anyhow::Result<(serde_json::Value, serde_json::Value, serde_json::Value)> {
+    Ok((
+        snapshot_database(root, TEMPLATE_DB)?,
+        snapshot_database(root, LEGACY_DB)?,
+        snapshot_database(root, NEXT_DB)?,
+    ))
+}
+
+fn snapshot_database(root: &Path, database: &str) -> anyhow::Result<serde_json::Value> {
+    let tables = psql(
+        root,
+        database,
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
+    )?;
+    let selects = tables
+        .lines()
+        .map(str::trim)
+        .filter(|table| !table.is_empty() && !crate::rows::is_framework_table(table))
+        .map(|table| {
+            ensure!(
+                table
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+                "unexpected table name `{table}` in `{database}`"
+            );
+            Ok(format!(
+                "'{table}', (SELECT coalesce(json_agg(row_to_json(t)), '[]'::json) FROM {table} t)"
+            ))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    if selects.is_empty() {
+        return Ok(serde_json::Value::Object(serde_json::Map::new()));
+    }
+    let json = psql(
+        root,
+        database,
+        &format!("SELECT json_build_object({})", selects.join(", ")),
+    )?;
+    serde_json::from_str(&json).with_context(|| format!("invalid row snapshot of `{database}`"))
+}
+
 fn load_state(root: &Path) -> Option<EnvState> {
     let contents = fs::read(root.join(STATE_FILE)).ok()?;
     serde_json::from_slice(&contents).ok()

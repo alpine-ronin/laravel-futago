@@ -9,6 +9,7 @@ mod corpus;
 mod environment;
 mod port;
 mod routes;
+mod rows;
 mod score;
 
 pub(crate) const LEGACY_DIRECTORY: &str = "apps/legacy";

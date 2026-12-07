@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, ensure};
-use futago_diff::{CapturedResponse, DiffConfig, Differ};
+use futago_diff::{CapturedResponse, DiffConfig, DiffOutcome, Differ, Difference};
 use futago_graph::{GraphNode, PhpGraph};
 use futago_proxy::{
     ComparisonStore, IDENTITY_HEADER, IdentitySigner, ProxyConfig, RequestCoverage,
@@ -17,6 +17,8 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::LEGACY_DIRECTORY;
 
 const GRAPH_FILE: &str = "apps/legacy/phpgraph-out/graph.json";
 pub(crate) const DEFAULT_CORPUS_DIRECTORY: &str = ".futago/corpus";
@@ -165,6 +167,7 @@ pub(crate) fn run_corpus(options: CorpusOptions) -> anyhow::Result<()> {
     add_feature_test_requests(&mut builder, &root, &routes)?;
     add_traffic_harness_requests(&mut builder, &root, &routes)?;
     add_form_request_cases(&mut builder, &root, &graph, &routes)?;
+    add_real_id_write_probes(&mut builder, &root, &graph, &routes)?;
     for har_file in &options.har_files {
         let path = resolve_path(&root, har_file);
         add_har_requests(&mut builder, &path, &routes)?;
@@ -251,7 +254,16 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         }
     }
     let skipped_requests = skipped_results.len();
-    let records = replay_records;
+    let mut records = replay_records;
+    // Writes run last, each on fresh copies, so reads see the seeded data.
+    records.sort_by_key(|record| !is_read(&record.method));
+    let environment_ports = if options.allow_writes {
+        Some(crate::environment::running_ports(&root).context(
+            "`--allow-writes` resets the disposable databases before each write; run `futago env up` first",
+        )?)
+    } else {
+        None
+    };
     ensure!(
         !records.is_empty(),
         "the selected split has no safe requests; pass `--allow-writes` only when using isolated databases"
@@ -262,13 +274,21 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         .with_context(|| format!("could not read config at {}", config_path.display()))?;
     let config: ReplayConfig = toml::from_str(&config_text)
         .with_context(|| format!("invalid replay config at {}", config_path.display()))?;
+    let environment_urls = environment_ports.map(|(legacy_port, next_port)| {
+        (
+            format!("http://127.0.0.1:{legacy_port}"),
+            format!("http://127.0.0.1:{next_port}"),
+        )
+    });
     let legacy_url = options
         .legacy_url
         .as_deref()
+        .or(environment_urls.as_ref().map(|urls| urls.0.as_str()))
         .unwrap_or(&config.upstreams.legacy);
     let next_url = options
         .next_url
         .as_deref()
+        .or(environment_urls.as_ref().map(|urls| urls.1.as_str()))
         .unwrap_or(&config.upstreams.next);
     validate_base_url(legacy_url, "legacy")?;
     validate_base_url(next_url, "next")?;
@@ -280,8 +300,8 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         .timeout(Duration::from_secs(15))
         .build()
         .context("could not create replay HTTP client")?;
-    let mut legacy_cookies = prime_cookies(&client, legacy_url).await;
-    let mut next_cookies = prime_cookies(&client, next_url).await;
+    let mut legacy_cookies = prime_cookies(&client, legacy_url, &public_host).await;
+    let mut next_cookies = prime_cookies(&client, next_url, &public_host).await;
     let signer = identity_secret(&root)?
         .map(|secret| IdentitySigner::new(secret.into_bytes()))
         .transpose()
@@ -301,7 +321,17 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
     let mut matched = 0usize;
     let mut mismatched = 0usize;
     let mut failed_requests = 0usize;
+    let mut writes_replayed = 0usize;
     for record in &records {
+        let checks_rows = environment_ports.is_some() && !is_read(&record.method);
+        if checks_rows {
+            crate::environment::reset_for_replay(&root)
+                .context("could not reset the disposable databases before a write")?;
+            // The restarted apps have no sessions: take fresh CSRF cookies.
+            legacy_cookies = prime_cookies(&client, legacy_url, &public_host).await;
+            next_cookies = prime_cookies(&client, next_url, &public_host).await;
+            writes_replayed += 1;
+        }
         let legacy = capture_request(
             &client,
             legacy_url,
@@ -321,7 +351,15 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         )
         .await;
         failed_requests += usize::from(legacy.failed) + usize::from(next.failed);
-        let outcome = differ.compare(&legacy.response, &next.response);
+        let mut outcome = differ.compare(&legacy.response, &next.response);
+        if checks_rows {
+            let (template, legacy_rows, next_rows) = crate::environment::snapshot_databases(&root)
+                .context("could not read the database copies after a write")?;
+            add_row_differences(
+                &mut outcome,
+                crate::rows::compare(&template, &legacy_rows, &next_rows),
+            );
+        }
         if outcome.matched {
             matched += 1;
         } else {
@@ -364,6 +402,11 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         });
     }
 
+    if writes_replayed > 0 {
+        crate::environment::reset_for_replay(&root)
+            .context("could not reset the disposable databases after the writes")?;
+    }
+
     let result_paths = write_replay_results(&corpus_directory, options.split, &replay_results)?;
 
     println!(
@@ -375,6 +418,9 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         mismatched,
         failed_requests
     );
+    if environment_ports.is_some() {
+        println!("Writes replayed on fresh copies with row diff: {writes_replayed}");
+    }
     println!("Comparison results saved in {COMPARISON_DATABASE}");
     for path in result_paths {
         println!("Record-correlated results saved in {}", path.display());
@@ -605,6 +651,198 @@ fn add_route_probes(builder: &mut CorpusBuilder, routes: &[RouteSpec]) {
             );
         }
     }
+}
+
+/// Writes on seeded records: the generator learns from id 1, held-out probes id 2.
+fn add_real_id_write_probes(
+    builder: &mut CorpusBuilder,
+    root: &Path,
+    graph: &PhpGraph,
+    routes: &[RouteSpec],
+) -> anyhow::Result<()> {
+    for route in routes {
+        let Some(method) = route
+            .methods
+            .iter()
+            .find(|method| !matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS"))
+        else {
+            continue;
+        };
+        if dynamic_segment_count(&route.path) == 0 || is_blocked_route(&route.pattern) {
+            continue;
+        }
+        let fields = inline_validation_fields(root, graph, route)?;
+        for (split, seeded_id) in [
+            (StoredSplit::Train, TRAIN_SEEDED_ID),
+            (StoredSplit::HeldOut, HELD_OUT_SEEDED_ID),
+        ] {
+            let target = seeded_path(&route.path, seeded_id);
+            let split = split_label(split);
+            let mut add = |kind: &str, body: Option<String>| {
+                let mut headers = BTreeMap::from([("accept".to_owned(), "text/html".to_owned())]);
+                if body.is_some() {
+                    headers.insert(
+                        "content-type".to_owned(),
+                        "application/x-www-form-urlencoded".to_owned(),
+                    );
+                }
+                builder.add(
+                    &route.pattern,
+                    method,
+                    &target,
+                    RequestMetadata {
+                        headers,
+                        body,
+                        user_id: Some(1),
+                        source: format!("{REAL_ID_SOURCE}{split}:{kind}"),
+                    },
+                );
+            };
+            if fields.is_empty() {
+                add("plain", None);
+                continue;
+            }
+            let invalid = fields
+                .iter()
+                .filter(|(_, rules)| contains_required_rule(rules))
+                .map(|(field, rules)| {
+                    let value = if rules.contains("email") {
+                        "not-an-email"
+                    } else {
+                        ""
+                    };
+                    (field.as_str(), value.to_owned())
+                })
+                .collect::<Vec<_>>();
+            let valid = fields
+                .iter()
+                .filter(|(_, rules)| contains_required_rule(rules))
+                .map(|(field, rules)| (field.as_str(), valid_value(field, rules, seeded_id)))
+                .collect::<Vec<_>>();
+            add("invalid", Some(encode_owned_form(&invalid)));
+            add("valid", Some(encode_owned_form(&valid)));
+        }
+    }
+    Ok(())
+}
+
+const TRAIN_SEEDED_ID: &str = "1";
+const HELD_OUT_SEEDED_ID: &str = "2";
+const REAL_ID_SOURCE: &str = "real-id-write:";
+
+fn split_label(split: StoredSplit) -> &'static str {
+    match split {
+        StoredSplit::Train => "train",
+        StoredSplit::HeldOut => "held-out",
+    }
+}
+
+/// The split a real-id write probe was generated for, from its source.
+fn seeded_split(sources: &BTreeSet<String>) -> Option<StoredSplit> {
+    sources.iter().find_map(|source| {
+        let split = source.strip_prefix(REAL_ID_SOURCE)?.split(':').next()?;
+        match split {
+            "train" => Some(StoredSplit::Train),
+            "held-out" => Some(StoredSplit::HeldOut),
+            _ => None,
+        }
+    })
+}
+
+fn seeded_path(pattern: &str, seeded_id: &str) -> String {
+    pattern
+        .split('/')
+        .map(|part| {
+            if part.starts_with('{') && part.ends_with('}') {
+                seeded_id
+            } else {
+                part
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// A value that passes the common Laravel rules of a required field.
+fn valid_value(field: &str, rules: &str, seeded_id: &str) -> String {
+    if rules.contains("email") {
+        format!("futago{seeded_id}@example.com")
+    } else if rules.contains("boolean") {
+        "0".to_owned()
+    } else if field.to_ascii_lowercase().contains("password") {
+        "futago-secret".to_owned()
+    } else {
+        "Futago".to_owned()
+    }
+}
+
+fn encode_owned_form(fields: &[(&str, String)]) -> String {
+    let borrowed = fields
+        .iter()
+        .map(|(field, value)| (*field, value.as_str()))
+        .collect::<Vec<_>>();
+    encode_form(&borrowed)
+}
+
+/// Fields of the first `validate([...])` call in the route's handler methods.
+fn inline_validation_fields(
+    root: &Path,
+    graph: &PhpGraph,
+    route: &RouteSpec,
+) -> anyhow::Result<Vec<(String, String)>> {
+    for handler in &route.handlers {
+        let Some(node) = graph
+            .nodes
+            .iter()
+            .find(|node| node.kind == "method" && normalize_handler(&node.id) == *handler)
+        else {
+            continue;
+        };
+        let (Some(file), Some(line)) = (node.file.as_deref(), node.line) else {
+            continue;
+        };
+        let path = root.join(LEGACY_DIRECTORY).join(file);
+        let source = fs::read_to_string(&path)
+            .with_context(|| format!("could not read handler {}", path.display()))?;
+        let fields = validation_fields_in_method(&source, line);
+        if !fields.is_empty() {
+            return Ok(fields);
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn validation_fields_in_method(source: &str, line: u64) -> Vec<(String, String)> {
+    let start = source
+        .lines()
+        .take(usize::try_from(line.saturating_sub(1)).unwrap_or(usize::MAX))
+        .map(|line| line.len() + 1)
+        .sum::<usize>()
+        .min(source.len());
+    let method = &source[start..];
+    // The method ends where the next one starts.
+    let body_start = method
+        .find("function ")
+        .map_or(0, |start| start + "function ".len());
+    let method = method[body_start..]
+        .find("function ")
+        .map_or(method, |end| &method[..body_start + end]);
+    let Some(rules_start) = method.find("validate([") else {
+        return Vec::new();
+    };
+    let rules = &method[rules_start + "validate([".len()..];
+    let rules = rules.find("])").map_or(rules, |end| &rules[..end]);
+    rules
+        .lines()
+        .filter_map(|line| {
+            let (key, rules) = line.split_once("=>")?;
+            let field = key
+                .trim()
+                .trim_matches(|character| character == '\'' || character == '"');
+            (!field.is_empty() && !field.contains(char::is_whitespace))
+                .then(|| (field.to_owned(), rules.to_owned()))
+        })
+        .collect()
 }
 
 fn concrete_path(pattern: &str, write_route: bool) -> String {
@@ -1197,12 +1435,19 @@ fn split_requests(
     let mut records = Vec::new();
     for (_, mut samples) in by_route {
         samples.sort_by(|left, right| left.key.cmp(&right.key));
-        for (index, request) in samples.into_iter().enumerate() {
-            let split = match index {
-                0 => StoredSplit::Train,
-                1 => StoredSplit::HeldOut,
-                _ if stable_hash(&request.key).is_multiple_of(5) => StoredSplit::HeldOut,
-                _ => StoredSplit::Train,
+        // Real-id write probes carry their split, so adding them keeps every other assignment.
+        let mut index = 0usize;
+        for request in samples {
+            let split = if let Some(split) = seeded_split(&request.sources) {
+                split
+            } else {
+                index += 1;
+                match index - 1 {
+                    0 => StoredSplit::Train,
+                    1 => StoredSplit::HeldOut,
+                    _ if stable_hash(&request.key).is_multiple_of(5) => StoredSplit::HeldOut,
+                    _ => StoredSplit::Train,
+                }
             };
             records.push(CorpusRecord {
                 id: format!("req-{:016x}", stable_hash(&request.key)),
@@ -1369,9 +1614,15 @@ fn identity_secret(root: &Path) -> anyhow::Result<Option<String>> {
     }))
 }
 
-async fn prime_cookies(client: &Client, base_url: &str) -> CookieJar {
+async fn prime_cookies(client: &Client, base_url: &str, host: &HeaderValue) -> CookieJar {
     let mut cookies = CookieJar::default();
-    if let Ok(response) = client.get(join_url(base_url, "/login")).send().await {
+    // The session remembers this URL for `Redirect::back()`: it must carry the shared `Host` too.
+    if let Ok(response) = client
+        .get(join_url(base_url, "/login"))
+        .header(reqwest::header::HOST, host.clone())
+        .send()
+        .await
+    {
         cookies.absorb(response.headers());
     }
     cookies
@@ -1602,6 +1853,25 @@ fn split_name(split: ReplaySplit) -> &'static str {
     }
 }
 
+fn is_read(method: &str) -> bool {
+    matches!(method, "GET" | "HEAD" | "OPTIONS")
+}
+
+/// A row each app changed differently makes the request a mismatch, even with equal responses.
+fn add_row_differences(outcome: &mut DiffOutcome, differences: Vec<crate::rows::RowDifference>) {
+    if differences.is_empty() {
+        return;
+    }
+    outcome.matched = false;
+    outcome
+        .differences
+        .extend(differences.into_iter().map(|difference| Difference {
+            path: difference.path,
+            legacy: difference.legacy,
+            next: difference.next,
+        }));
+}
+
 fn safe_to_replay(record: &CorpusRecord) -> bool {
     if matches!(record.method.as_str(), "GET" | "HEAD" | "OPTIONS") {
         return true;
@@ -1624,11 +1894,18 @@ fn is_blocked_route(route: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use futago_diff::{BodyKind, DiffOutcome};
+
     use super::{
-        CorpusBuilder, PhpGraph, ProxyConfig, StoredSplit, add_configured_routes, add_route_probes,
-        contains_required_rule, is_blocked_route, php_http_calls, public_host, query_shape,
-        required_form_fields, route_for, route_specs, sanitize_har_body, split_requests,
+        CorpusBuilder, PhpGraph, ProxyConfig, REAL_ID_SOURCE, RequestMetadata, StoredSplit,
+        add_configured_routes, add_route_probes, add_row_differences, contains_required_rule,
+        is_blocked_route, php_http_calls, public_host, query_shape, required_form_fields,
+        route_for, route_specs, sanitize_har_body, seeded_path, split_requests, valid_value,
+        validation_fields_in_method,
     };
+    use crate::rows::RowDifference;
 
     const GRAPH: &str =
         include_str!("../../futago-graph/tests/fixtures/pingcrm-minimal-graph.json");
@@ -1749,5 +2026,113 @@ mod tests {
         assert_eq!(query_shape("/contacts?search=one&page=2"), "page&search");
         assert_eq!(query_shape("/contacts?page=9&search=other"), "page&search");
         assert_eq!(query_shape("/contacts"), "<none>");
+    }
+
+    #[test]
+    fn reads_inline_validation_rules_of_the_handler_method_only() {
+        let source = r#"<?php
+class ContactsController
+{
+    public function update(Contact $contact): RedirectResponse
+    {
+        $contact->update(
+            Request::validate([
+                'first_name' => ['required', 'max:50'],
+                'organization_id' => [
+                    'nullable',
+                    Rule::exists('organizations', 'id')->where(fn ($query) => $query->where('account_id', 1)),
+                ],
+                'email' => ['nullable', 'max:50', 'email'],
+            ])
+        );
+    }
+
+    public function store(): RedirectResponse
+    {
+        Request::validate(['last_name' => ['required']]);
+    }
+}
+"#;
+        let fields = validation_fields_in_method(source, 4);
+        let names: Vec<&str> = fields.iter().map(|(field, _)| field.as_str()).collect();
+        assert_eq!(names, ["first_name", "organization_id", "email"]);
+        let store_fields = validation_fields_in_method(source, 18);
+        assert_eq!(store_fields.len(), 1);
+        assert_eq!(store_fields[0].0, "last_name");
+        assert_eq!(
+            valid_value("email", "['required', 'email']", "2"),
+            "futago2@example.com"
+        );
+        assert_eq!(valid_value("owner", "['required', 'boolean']", "2"), "0");
+        assert_eq!(
+            seeded_path("/contacts/{contact}/restore", "2"),
+            "/contacts/2/restore"
+        );
+    }
+
+    #[test]
+    fn real_id_write_probes_keep_their_split_and_leave_other_records_alone() {
+        let graph = PhpGraph::from_json(GRAPH).expect("graph parses");
+        let routes = route_specs(&graph);
+        let mut builder = CorpusBuilder::default();
+        add_route_probes(&mut builder, &routes);
+        let before = split_requests(builder, &routes).expect("routes split");
+
+        let mut builder = CorpusBuilder::default();
+        add_route_probes(&mut builder, &routes);
+        let route = &routes[0];
+        for (split, id) in [("train", "1"), ("held-out", "2")] {
+            builder.add(
+                &route.pattern,
+                "PUT",
+                &format!("/probe/{id}"),
+                RequestMetadata {
+                    headers: BTreeMap::new(),
+                    body: None,
+                    user_id: Some(1),
+                    source: format!("{REAL_ID_SOURCE}{split}:plain"),
+                },
+            );
+        }
+        let after = split_requests(builder, &routes).expect("routes split");
+
+        for record in &before {
+            let same = after
+                .iter()
+                .find(|candidate| candidate.id == record.id)
+                .expect("record kept");
+            assert_eq!(same.split, record.split, "{} moved", record.target);
+        }
+        let split_of = |target: &str| {
+            after
+                .iter()
+                .find(|record| record.target == target)
+                .expect("probe kept")
+                .split
+        };
+        assert_eq!(split_of("/probe/1"), StoredSplit::Train);
+        assert_eq!(split_of("/probe/2"), StoredSplit::HeldOut);
+    }
+
+    #[test]
+    fn a_row_only_difference_makes_the_request_a_mismatch() {
+        let mut outcome = DiffOutcome {
+            matched: true,
+            differences: Vec::new(),
+            body_kind: BodyKind::Html,
+        };
+        add_row_differences(&mut outcome, Vec::new());
+        assert!(outcome.matched);
+
+        add_row_differences(
+            &mut outcome,
+            vec![RowDifference {
+                path: "rows/contacts/2/deleted_at".to_owned(),
+                legacy: Some(serde_json::json!("<changed>")),
+                next: None,
+            }],
+        );
+        assert!(!outcome.matched);
+        assert_eq!(outcome.differences[0].path, "rows/contacts/2/deleted_at");
     }
 }
