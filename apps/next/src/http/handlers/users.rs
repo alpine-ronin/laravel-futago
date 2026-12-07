@@ -289,6 +289,19 @@ pub async fn destroy(Params(user): Params<String>, request: Request) -> laravel:
     Ok(Redirect::back().with("success", "User deleted."))
 }
 
+/// Bound like `edit`. Restoring a live user writes nothing, like PHP's `save()` on a clean model.
+pub async fn restore(Params(user): Params<String>, request: Request) -> laravel::Result<Redirect> {
+    identity::user_id(&request)?;
+    let Ok(user_id) = user.parse::<i64>() else {
+        laravel::abort!(404);
+    };
+    let mut user = AccountUser::find_or_fail(user_id).await?;
+
+    update!(user { deleted_at: None }).await?;
+
+    Ok(Redirect::back().with("success", "User restored."))
+}
+
 fn is_demo_environment() -> bool {
     matches!(&laravel::config().app.env, Environment::Other(env) if env == "demo")
 }
