@@ -235,7 +235,7 @@ pub async fn update(Params(user): Params<String>, request: Request) -> laravel::
     };
     let mut user = AccountUser::find_or_fail(user_id).await?;
 
-    if matches!(&laravel::config().app.env, Environment::Other(env) if env == "demo") && user.is_demo_user() {
+    if is_demo_environment() && user.is_demo_user() {
         return Ok(Redirect::back().with("error", "Updating the demo user is not allowed."));
     }
 
@@ -267,6 +267,30 @@ pub async fn update(Params(user): Params<String>, request: Request) -> laravel::
     }
 
     Ok(Redirect::back().with("success", "User updated."))
+}
+
+/// Bound like `edit`. Deleting a trashed user stamps it again, like PHP's soft `delete()`.
+pub async fn destroy(Params(user): Params<String>, request: Request) -> laravel::Result<Redirect> {
+    identity::user_id(&request)?;
+    let Ok(user_id) = user.parse::<i64>() else {
+        laravel::abort!(404);
+    };
+    let mut user = AccountUser::find_or_fail(user_id).await?;
+
+    if is_demo_environment() && user.is_demo_user() {
+        return Ok(Redirect::back().with("error", "Deleting the demo user is not allowed."));
+    }
+
+    update!(user {
+        deleted_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+
+    Ok(Redirect::back().with("success", "User deleted."))
+}
+
+fn is_demo_environment() -> bool {
+    matches!(&laravel::config().app.env, Environment::Other(env) if env == "demo")
 }
 
 /// PHP binds the user `withTrashed()` and from any account.
