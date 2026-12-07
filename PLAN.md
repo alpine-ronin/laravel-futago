@@ -55,7 +55,9 @@ starts from.
   - Measured: held-out `32/41` (`78.0 %`), Ping CRM `30/39` (`76.9 %`), coverage `83/139` (`59.7 %`).
   - Run with `PATH=$HOME/.cargo/bin:$PATH`, `FUTAGO_TEST_DATABASE_URL` and `DATABASE_URL` both on `futago_test`.
     Review each port for partial bodies (unsent fields must stay), soft-delete `updated_at`, restore on live rows.
-  - First action next: ask approval for the organizations batch (3 routes, ~$2–3, at most $7), then users.
+  - Organizations done (`d351f0c`, `5fdf262`, `792a82b`), no fix needed, `$1.865938`; Step 2 spend `$4.063763`.
+    Held-out `36/41` (`87.8 %`), Ping CRM `34/39` (`87.2 %`).
+  - First action next: ask approval for the users batch (3 routes); review the demo-user guard, password and photo.
 
 ## Step 3: Reusable framework parity layer
 - Goal: move what every Laravel app needs and was written by hand in `apps/next` (Laravel redirect shape, Sanctum
