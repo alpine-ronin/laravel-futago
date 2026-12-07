@@ -1,7 +1,7 @@
-# Plan: Futago as a Laravel PHP → Laravel Rust migration pipeline
+# Plan: laravel-futago as a Laravel PHP → Laravel Rust migration pipeline
 
 Target: given a Laravel PHP app (code path, `.env`, DB dump or seeders, one account per role, optional traffic
-recordings), Futago generates the Laravel Rust app route by route and proves behaviour parity, reporting
+recordings), laravel-futago generates the Laravel Rust app route by route and proves behaviour parity, reporting
 **parity on coverage** (e.g. "95% parity on 80% of known behaviours").
 
 Roles: phpgraph reads the PHP app; bento gives the generator laravel-rust best practices; the generator (LLM agent)

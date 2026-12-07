@@ -1,27 +1,27 @@
-# Schéma observé de `graph.json` phpgraph
+# Observed phpgraph `graph.json` schema
 
-Cette référence décrit le graphe réellement généré pour Ping CRM, et non un schéma supposé. Snapshot produit avec phpgraph `2.5.0` sur le commit Ping CRM `59c77d038f47758417119c28d840025caa9aac6d`, le 4 décembre 2026. La commande utilisée est `phpgraph build apps/legacy -o apps/legacy/phpgraph-out`.
+This reference describes the graph actually generated for Ping CRM, not an assumed schema. Snapshot produced with phpgraph `2.5.0` on Ping CRM commit `59c77d038f47758417119c28d840025caa9aac6d`, on 4 December 2026. The command used is `phpgraph build apps/legacy -o apps/legacy/phpgraph-out`.
 
-## Enveloppe
+## Envelope
 
-Le fichier est un objet JSON de format `2`, avec quatre clés racines :
+The file is a format `2` JSON object, with four root keys:
 
-| Clé | Forme observée | Rôle |
+| Key | Observed shape | Role |
 |---|---|---|
-| `version` | entier (`2`) | Version du format du graphe |
-| `meta` | objet | Racine du projet, date et empreinte de génération, version phpgraph, options et résumé d'analyse |
-| `nodes` | tableau d'objets | Fichiers, classes, méthodes, routes et références externes |
-| `edges` | tableau d'objets | Relations dirigées entre les identifiants des nœuds |
+| `version` | integer (`2`) | Graph format version |
+| `meta` | object | Project root, generation date and fingerprint, phpgraph version, options and analysis summary |
+| `nodes` | array of objects | Files, classes, methods, routes and external references |
+| `edges` | array of objects | Directed relations between node identifiers |
 
-Dans ce snapshot, `meta` contient `root`, `generatedAt`, `filesParsed`, `fingerprint`, `phpgraph`, `options` et `summary`. `meta.summary` fournit des agrégats, notamment les résultats HTTP, appels, injections, services et la pile détectée. Les chemins de `root`, l'horodatage et l'empreinte dépendent de la génération; ils ne constituent pas des identifiants stables.
+In this snapshot, `meta` holds `root`, `generatedAt`, `filesParsed`, `fingerprint`, `phpgraph`, `options` and `summary`. `meta.summary` provides aggregates, including HTTP results, calls, injections, services and the detected stack. The `root` paths, the timestamp and the fingerprint depend on the generation; they are not stable identifiers.
 
-## Nœuds et arêtes
+## Nodes and edges
 
-Les objets nœud partagent `id`, `label` et `kind`; les nœuds de code observés possèdent aussi `file` et `line`. Certains types ajoutent des champs : les routes incluent par exemple `alias`. Les cinq valeurs de `kind` présentes dans ce graphe sont `class`, `external`, `file`, `method` et `route`. Les modèles Laravel, dont `App\Models\Contact`, sont des nœuds `class`; le snapshot ne contient pas de type `model` distinct.
+Node objects share `id`, `label` and `kind`; the observed code nodes also have `file` and `line`. Some kinds add fields: routes include `alias`, for example. The five `kind` values present in this graph are `class`, `external`, `file`, `method` and `route`. Laravel models, including `App\Models\Contact`, are `class` nodes; the snapshot has no distinct `model` kind.
 
-Les arêtes utilisent `source`, `target`, `relation` et `confidence`, avec parfois des détails comme `via` pour une relation Eloquent. Les relations observées sont `calls`, `defines`, `extends`, `handled_by`, `has_method`, `imports`, `instantiates`, `overrides`, `reads_state_of`, `references`, `relates_to` et `uses_trait`.
+Edges use `source`, `target`, `relation` and `confidence`, sometimes with details such as `via` for an Eloquent relation. The observed relations are `calls`, `defines`, `extends`, `handled_by`, `has_method`, `imports`, `instantiates`, `overrides`, `reads_state_of`, `references`, `relates_to` and `uses_trait`.
 
-Exemple réel de route et de sa cible :
+Real example of a route and its target:
 
 ```json
 {
@@ -43,7 +43,7 @@ Exemple réel de route et de sa cible :
 }
 ```
 
-La méthode `ContactsController::edit` référence le modèle de contact. L'exemple montre la représentation observée du contrôleur et du modèle :
+The `ContactsController::edit` method references the contact model. The example shows the observed representation of the controller and the model:
 
 ```json
 {
@@ -74,11 +74,11 @@ La méthode `ContactsController::edit` référence le modèle de contact. L'exem
 }
 ```
 
-## Mesures du snapshot
+## Snapshot measures
 
-- 44 fichiers parsés, 0 échec.
-- 221 nœuds et 496 arêtes.
-- Les métadonnées identifient phpgraph `2.5.0` et le format `2`.
-- Les fichiers produits sont dans `apps/legacy/phpgraph-out/`, sous le checkout ignoré de Ping CRM; le graphe généré n'est donc pas versionné.
+- 44 files parsed, 0 failures.
+- 221 nodes and 496 edges.
+- The metadata identify phpgraph `2.5.0` and format `2`.
+- The output files are in `apps/legacy/phpgraph-out/`, under the ignored Ping CRM checkout; the generated graph is therefore not versioned.
 
-Ces observations documentent la sortie de cette version sur cette application. Avant de coder des types Rust pour `futago-graph`, vérifier de nouveau le format et les champs dans un graphe généré avec la version réellement utilisée.
+These observations document the output of this version on this application. Before writing Rust types for `futago-graph`, check the format and the fields again in a graph generated with the version actually used.

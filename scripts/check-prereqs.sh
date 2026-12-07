@@ -23,7 +23,7 @@ set -u
 failures=0
 
 fail() {
-    printf 'MANQUANT/INVALIDE : %s\n' "$1" >&2
+    printf 'MISSING/INVALID: %s\n' "$1" >&2
     failures=$((failures + 1))
 }
 
@@ -32,17 +32,17 @@ check_command() {
     shift
 
     if ! command -v "$1" >/dev/null 2>&1; then
-        fail "$label (commande introuvable : $1)"
+        fail "$label (command not found: $1)"
         return
     fi
 
     local output
     if ! output=$("$@" 2>&1); then
-        fail "$label (échec de la commande : $output)"
+        fail "$label (command failed: $output)"
         return
     fi
 
-    printf 'OK : %-24s %s\n' "$label" "$output"
+    printf 'OK: %-24s %s\n' "$label" "$output"
 }
 
 version_at_least() {
@@ -56,62 +56,62 @@ version_at_least() {
 
 check_rust() {
     if ! command -v rustc >/dev/null 2>&1; then
-        fail 'Rust (rustc introuvable; version minimale : 1.99.0)'
+        fail 'Rust (rustc not found; minimum version: 1.99.0)'
         return
     fi
 
     local output
     local version
     output=$(rustc --version 2>&1) || {
-        fail "Rust (échec de rustc --version : $output)"
+        fail "Rust (rustc --version failed: $output)"
         return
     }
     version=${output#rustc }
     version=${version%% *}
 
     if version_at_least "$version" 1.99.0; then
-        printf 'OK : %-24s %s\n' 'Rust' "$output"
+        printf 'OK: %-24s %s\n' 'Rust' "$output"
     else
-        fail "Rust $version détecté; version minimale : 1.99.0"
+        fail "Rust $version found; minimum version: 1.99.0"
     fi
 }
 
 check_node() {
     if ! command -v node >/dev/null 2>&1; then
-        fail 'Node.js (commande node introuvable; une version LTS est requise)'
+        fail 'Node.js (node command not found; an LTS version is required)'
         return
     fi
 
     local version
     local lts
     version=$(node --version 2>&1) || {
-        fail "Node.js (échec de node --version : $version)"
+        fail "Node.js (node --version failed: $version)"
         return
     }
     lts=$(node -p 'process.release.lts || ""' 2>&1) || lts=''
 
     if [[ -z "$lts" ]]; then
-        fail "Node.js $version n'est pas une version LTS"
+        fail "Node.js $version is not an LTS version"
     else
-        printf 'OK : %-24s %s (LTS : %s)\n' 'Node.js' "$version" "$lts"
+        printf 'OK: %-24s %s (LTS: %s)\n' 'Node.js' "$version" "$lts"
     fi
 }
 
 check_php_container() {
     if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
-        fail 'PHP 8.3/Composer/pgsql dans Docker (Docker Compose indisponible)'
+        fail 'PHP 8.3/Composer/pgsql in Docker (Docker Compose unavailable)'
         return
     fi
 
     local output
     if output=$(docker compose --profile legacy run --rm --no-deps -T legacy sh -c '
-        php -r '\''if (PHP_VERSION_ID < 80300) { fwrite(STDERR, "PHP >= 8.3 requis\n"); exit(1); } printf("PHP %s\n", PHP_VERSION);'\'' \
+        php -r '\''if (PHP_VERSION_ID < 80300) { fwrite(STDERR, "PHP >= 8.3 required\n"); exit(1); } printf("PHP %s\n", PHP_VERSION);'\'' \
         && composer --version --no-ansi \
-        && php -r '\''if (!extension_loaded("pdo_pgsql")) { fwrite(STDERR, "pdo_pgsql absent\n"); exit(1); } echo "pdo_pgsql chargé\n";'\''
+        && php -r '\''if (!extension_loaded("pdo_pgsql")) { fwrite(STDERR, "pdo_pgsql missing\n"); exit(1); } echo "pdo_pgsql loaded\n";'\''
     ' 2>&1); then
-        printf 'OK : PHP dans le conteneur legacy\n%s\n' "$output"
+        printf 'OK: PHP in the legacy container\n%s\n' "$output"
     else
-        fail "PHP dans le conteneur legacy; construisez d'abord l'image avec docker compose --profile legacy build legacy. Détail : $output"
+        fail "PHP in the legacy container; build the image first with docker compose --profile legacy build legacy. Detail: $output"
     fi
 }
 
@@ -133,8 +133,8 @@ check_command 'k6' k6 version
 check_php_container
 
 if (( failures > 0 )); then
-    printf '\nÉchec : %d prérequis manquant(s) ou invalide(s).\n' "$failures" >&2
+    printf '\nFailed: %d missing or invalid prerequisite(s).\n' "$failures" >&2
     exit 1
 fi
 
-printf '\nTous les prérequis de la Phase 0 sont satisfaits.\n'
+printf '\nAll Phase 0 prerequisites are met.\n'
