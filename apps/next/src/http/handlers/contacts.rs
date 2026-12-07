@@ -311,6 +311,22 @@ pub async fn update(Params(contact): Params<String>, request: Request) -> larave
     Ok(Redirect::back().with("success", "Contact updated."))
 }
 
+/// Bound like `edit`. PHP's soft delete stamps `deleted_at` again even on a trashed contact.
+pub async fn destroy(Params(contact): Params<String>, request: Request) -> laravel::Result<Redirect> {
+    identity::user_id(&request)?;
+    let Ok(contact_id) = contact.parse::<i64>() else {
+        laravel::abort!(404);
+    };
+    let mut contact = Contact::find_or_fail(contact_id).await?;
+
+    update!(contact {
+        deleted_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+
+    Ok(Redirect::back().with("success", "Contact deleted."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ContactFilters, ContactRow, StoreContactInput};

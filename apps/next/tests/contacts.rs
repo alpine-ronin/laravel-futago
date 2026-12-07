@@ -394,6 +394,91 @@ async fn a_contact_update_is_not_found_for_a_missing_or_malformed_contact(app: A
     Ok(())
 }
 
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_contact_deletion_requires_a_signed_identity(app: Application) {
+    app.delete("/contacts/20")
+        .header("Sec-Fetch-Site", "same-origin")
+        .await
+        .assert_status(401);
+    app.delete("/contacts/20")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", "1")
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = test_app)]
+async fn a_contact_deletion_rejects_a_cross_site_request_without_a_csrf_token(app: Application) {
+    app.delete("/contacts/20")
+        .header("Sec-Fetch-Site", "cross-site")
+        .await
+        .assert_status(419);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_can_soft_delete_a_contact_and_is_sent_back(app: Application) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+
+    app.delete("/contacts/20")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/contacts/20/edit")
+        .await
+        .assert_redirect_to("/contacts/20/edit")
+        .assert_session_has("success", "Contact deleted.");
+
+    app.assert_database_has("contacts", json!({"id": 20, "first_name": "Martin"}))
+        .await;
+    app.assert_database_missing("contacts", json!({"id": 20, "deleted_at": null}))
+        .await;
+    app.assert_database_missing("contacts", json!({"id": 20, "updated_at": null}))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn deleting_a_trashed_or_another_accounts_contact_stamps_it_like_the_php_route(
+    app: Application,
+) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+
+    for id in [21, 22] {
+        app.delete(format!("/contacts/{id}"))
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .from("/contacts")
+            .await
+            .assert_redirect_to("/contacts")
+            .assert_session_has("success", "Contact deleted.");
+    }
+
+    app.assert_database_missing(
+        "contacts",
+        json!({"id": 21, "deleted_at": "2024-01-02 03:04:05.123456"}),
+    )
+    .await;
+    app.assert_database_missing("contacts", json!({"id": 22, "deleted_at": null}))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_contact_deletion_is_not_found_for_a_missing_or_malformed_contact(app: Application) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+
+    for uri in ["/contacts/999", "/contacts/abc"] {
+        app.delete(uri)
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .await
+            .assert_status(404);
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = test_app)]
 async fn contact_submission_rejects_a_cross_site_request_without_a_csrf_token(app: Application) {
     app.post("/contacts")
