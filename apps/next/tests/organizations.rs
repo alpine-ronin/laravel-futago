@@ -52,6 +52,7 @@ async fn seed_ping_crm() -> laravel::Result<i64> {
             table.string("region").nullable();
             table.string("country").nullable();
             table.string("postal_code").nullable();
+            table.timestamps();
             table.soft_deletes();
         })
         .await?;
@@ -254,6 +255,107 @@ async fn a_user_sees_the_organization_create_page(app: Application) -> laravel::
         .assert_status(200)
         .assert_inertia()
         .component("Organizations/Create");
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn organization_submission_requires_a_signed_identity(app: Application) {
+    app.post("/organizations")
+        .header("Sec-Fetch-Site", "same-origin")
+        .form([("name", "Globex")])
+        .await
+        .assert_status(401);
+    app.post("/organizations")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", "1")
+        .form([("name", "Globex")])
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn organization_submission_rejects_a_cross_site_request_without_a_csrf_token(app: Application) {
+    app.post("/organizations")
+        .header("Sec-Fetch-Site", "cross-site")
+        .await
+        .assert_status(419);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_can_create_an_organization_in_their_account(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+
+    app.post("/organizations")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/organizations/create")
+        .form([
+            ("name", "  Globex  "),
+            ("email", ""),
+            ("phone", "555-0100"),
+            ("address", "1 Main St"),
+            ("city", "Springfield"),
+            ("region", "OR"),
+            ("country", "US"),
+            ("postal_code", "97403"),
+        ])
+        .await
+        .assert_redirect_to("/organizations")
+        .assert_session_has("success", "Organization created.");
+
+    app.assert_database_has(
+        "organizations",
+        json!({
+            "account_id": 1,
+            "name": "Globex",
+            "email": null,
+            "phone": "555-0100",
+            "address": "1 Main St",
+            "city": "Springfield",
+            "region": "OR",
+            "country": "US",
+            "postal_code": "97403",
+            "deleted_at": null,
+        }),
+    )
+    .await;
+    app.assert_database_missing("organizations", json!({"name": "Globex", "created_at": null}))
+        .await;
+    app.assert_database_missing("organizations", json!({"name": "Globex", "updated_at": null}))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_invalid_organization_is_sent_back_with_errors(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+    let long_name = "a".repeat(101);
+
+    app.post("/organizations")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/organizations/create")
+        .form([
+            ("name", ""),
+            ("email", "not-an-email"),
+            ("country", "USA"),
+            ("city", "Springfield"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["name", "email", "country"])
+        .assert_valid(&["city"]);
+
+    app.post("/organizations")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/organizations/create")
+        .form([("name", long_name.as_str())])
+        .await
+        .assert_redirect_back_with_errors(&["name"]);
+
+    app.assert_database_count("organizations", 3).await;
 
     Ok(())
 }

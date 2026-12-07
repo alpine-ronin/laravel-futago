@@ -1,7 +1,9 @@
-use laravel::http::Request;
+use laravel::http::{Redirect, Request};
 use laravel::inertia::{self, Page, props};
+use laravel::model::create;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::validation::{Validate, ValidatesRequest};
 
 use crate::{
     http::identity,
@@ -79,6 +81,53 @@ pub async fn create(request: Request) -> laravel::Result<Page> {
     identity::user_id(&request)?;
 
     Ok(inertia::render("Organizations/Create", ()))
+}
+
+#[derive(serde::Deserialize, Validate)]
+struct StoreOrganizationInput {
+    #[validate(required, max_length(100))]
+    name: String,
+    #[validate(max_length(50), email)]
+    email: Option<String>,
+    #[validate(max_length(50))]
+    phone: Option<String>,
+    #[validate(max_length(150))]
+    address: Option<String>,
+    #[validate(max_length(50))]
+    city: Option<String>,
+    #[validate(max_length(50))]
+    region: Option<String>,
+    #[validate(max_length(2))]
+    country: Option<String>,
+    #[validate(max_length(25))]
+    postal_code: Option<String>,
+}
+
+impl ValidatesRequest for StoreOrganizationInput {
+    async fn authorize(_request: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+}
+
+pub async fn store(request: Request) -> laravel::Result<Redirect> {
+    let user_id = identity::user_id(&request)?;
+    let input = request.validate::<StoreOrganizationInput>().await?;
+    let user = PingCrmUser::find_or_fail(user_id).await?;
+
+    create!(Organization {
+        account_id: user.account_id,
+        name: input.name,
+        email: input.email,
+        phone: input.phone,
+        address: input.address,
+        city: input.city,
+        region: input.region,
+        country: input.country,
+        postal_code: input.postal_code,
+    })
+    .await?;
+
+    Ok(Redirect::to("/organizations").with("success", "Organization created."))
 }
 
 pub async fn edit(Params(organization): Params<String>, request: Request) -> laravel::Result<Page> {

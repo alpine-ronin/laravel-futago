@@ -56,6 +56,7 @@ async fn seed_organizations() -> laravel::Result<i64> {
             table.string("region").nullable();
             table.string("country").nullable();
             table.string("postal_code").nullable();
+            table.timestamps();
             table.soft_deletes();
         })
         .await?;
