@@ -717,3 +717,94 @@ async fn an_organization_deletion_is_not_found_for_a_missing_or_malformed_organi
 
     Ok(())
 }
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_organization_restore_requires_a_signed_identity(app: Application) {
+    app.put("/organizations/11/restore")
+        .header("Sec-Fetch-Site", "same-origin")
+        .await
+        .assert_status(401);
+    app.put("/organizations/11/restore")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", "1")
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_organization_restore_rejects_a_cross_site_request_without_a_csrf_token(app: Application) {
+    app.put("/organizations/11/restore")
+        .header("Sec-Fetch-Site", "cross-site")
+        .await
+        .assert_status(419);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_can_restore_a_trashed_organization_and_is_sent_back(app: Application) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+
+    app.put("/organizations/11/restore")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/organizations/11/edit")
+        .await
+        .assert_redirect_to("/organizations/11/edit")
+        .assert_session_has("success", "Organization restored.");
+
+    app.assert_database_has(
+        "organizations",
+        json!({"id": 11, "name": "Gone Corp", "deleted_at": null}),
+    )
+    .await;
+    app.assert_database_missing("organizations", json!({"id": 11, "updated_at": null}))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn restoring_a_live_or_another_accounts_organization_behaves_like_the_php_route(
+    app: Application,
+) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+    db::query!("UPDATE organizations SET deleted_at = '2024-01-02 03:04:05.123456' WHERE id = 12")
+        .update()
+        .await?;
+
+    for id in [10, 12] {
+        app.put(format!("/organizations/{id}/restore"))
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .from("/organizations")
+            .await
+            .assert_redirect_to("/organizations")
+            .assert_session_has("success", "Organization restored.");
+    }
+
+    app.assert_database_has(
+        "organizations",
+        json!({"id": 10, "deleted_at": null, "updated_at": null}),
+    )
+    .await;
+    app.assert_database_has("organizations", json!({"id": 12, "deleted_at": null}))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_organization_restore_is_not_found_for_a_missing_or_malformed_organization(
+    app: Application,
+) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+
+    for uri in ["/organizations/999/restore", "/organizations/abc/restore"] {
+        app.put(uri)
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .await
+            .assert_status(404);
+    }
+
+    Ok(())
+}

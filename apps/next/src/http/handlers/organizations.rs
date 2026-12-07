@@ -221,6 +221,19 @@ pub async fn destroy(Params(organization): Params<String>, request: Request) -> 
     Ok(Redirect::back().with("success", "Organization deleted."))
 }
 
+/// Bound like `edit`. Restoring a live organization writes nothing, like PHP's `save()` on a clean model.
+pub async fn restore(Params(organization): Params<String>, request: Request) -> laravel::Result<Redirect> {
+    identity::user_id(&request)?;
+    let Ok(organization_id) = organization.parse::<i64>() else {
+        laravel::abort!(404);
+    };
+    let mut organization = Organization::find_or_fail(organization_id).await?;
+
+    update!(organization { deleted_at: None }).await?;
+
+    Ok(Redirect::back().with("success", "Organization restored."))
+}
+
 #[derive(serde::Serialize)]
 struct EditableOrganization {
     id: i64,
