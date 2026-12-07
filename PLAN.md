@@ -619,7 +619,7 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
   - Caveat: 9 matches are unported `PUT`/`DELETE` writes whose held-out probe hits a missing id (`404` on both). The
     95 % holds for what the corpus probes, not for those writes. `FINDINGS.md` session 11 records total time, cost
     (`$12.759721` known), blockers and second-app needs.
-  - Pending decision for the user: accept Step 13 as done, or first make the corpus probe writes on real ids
-    (disposable DB) and port the 9 writes.
+  - Decision (user, 2026-12-07, session 12): Step 13 accepted as done with this caveat recorded; the 9 writes and a
+    real-id write corpus are not required for it.
   - Files touched: `apps/next/src/http/handlers/users.rs`, `apps/next/src/routes/web.rs`, `apps/next/tests/users.rs`,
     `PLAN.md`, `README.md`, `FINDINGS.md`.

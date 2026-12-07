@@ -21,7 +21,7 @@ The crates, the `futago` binary, `futago.toml`, the `FUTAGO_*` environment varia
 | Step 8 — Behavioural inventory | Done: overall held-out parity `9.4 %`, behavioural coverage `48.9 %`, per-route detail |
 | Step 9 — Porting feasibility | Done: 27 routes assessed, 26 estimated portable (`96.3 %`), Glide image processing blocked |
 | Step 11 — Laravel Rust conventions | Verified by `kekkai check`: a raw text response is refused, `apps/next` compliant; `check_changes` unavailable |
-| Step 13 — End to end | Target met with a caveat: held-out parity `96.6 %` (`28/29`), Ping CRM `96.3 %` (`26/27`), coverage `48.9 %` (`68/139`); 16 routes ported (pages, `POST /contacts`, `/organizations`, `/users`, csrf-cookie), login/logout and Ignition kept on PHP, `GET /img/{path}` (Glide) blocked; 9 unported `PUT`/`DELETE` writes match only on missing-id probes; known spend `$12.76`. See `FINDINGS.md`. |
+| Step 13 — End to end | Done (accepted with a caveat): held-out parity `96.6 %` (`28/29`), Ping CRM `96.3 %` (`26/27`), coverage `48.9 %` (`68/139`); 16 routes ported (pages, `POST /contacts`, `/organizations`, `/users`, csrf-cookie), login/logout and Ignition kept on PHP, `GET /img/{path}` (Glide) blocked; 9 unported `PUT`/`DELETE` writes match only on missing-id probes; known spend `$12.76`. See `FINDINGS.md`. |
 
 ## Observed prerequisites
 
