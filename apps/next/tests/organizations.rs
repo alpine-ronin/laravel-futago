@@ -459,3 +459,172 @@ async fn an_invalid_organization_without_referer_goes_back_to_the_root_like_lara
 
     Ok(())
 }
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_organization_update_requires_a_signed_identity(app: Application) {
+    app.put("/organizations/10")
+        .header("Sec-Fetch-Site", "same-origin")
+        .await
+        .assert_status(401);
+    app.put("/organizations/10")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", "1")
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_organization_update_rejects_a_cross_site_request_without_a_csrf_token(app: Application) {
+    app.put("/organizations/10")
+        .header("Sec-Fetch-Site", "cross-site")
+        .await
+        .assert_status(419);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_can_update_an_organization_and_is_sent_back(app: Application) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+
+    app.put("/organizations/10")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/organizations/10/edit")
+        .form([
+            ("name", "  Globex Corp  "),
+            ("email", ""),
+            ("phone", "555-0199"),
+            ("address", ""),
+            ("city", "Chicago"),
+            ("region", "IL"),
+            ("country", "US"),
+            ("postal_code", "60601"),
+        ])
+        .await
+        .assert_redirect_to("/organizations/10/edit")
+        .assert_session_has("success", "Organization updated.");
+
+    app.assert_database_has(
+        "organizations",
+        json!({
+            "id": 10,
+            "account_id": 1,
+            "name": "Globex Corp",
+            "email": null,
+            "phone": "555-0199",
+            "address": null,
+            "city": "Chicago",
+            "region": "IL",
+            "country": "US",
+            "postal_code": "60601",
+            "deleted_at": null,
+        }),
+    )
+    .await;
+    app.assert_database_missing("organizations", json!({"id": 10, "updated_at": null}))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_organization_update_keeps_the_fields_the_request_leaves_out(app: Application) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+
+    app.put("/organizations/10")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/organizations/10/edit")
+        .form([("name", "Futago")])
+        .await
+        .assert_redirect_to("/organizations/10/edit");
+
+    app.assert_database_has(
+        "organizations",
+        json!({
+            "id": 10,
+            "name": "Futago",
+            "email": "info@globex.test",
+            "phone": "555-0100",
+            "address": "1 Main St",
+            "city": "Springfield",
+            "region": "IL",
+            "country": "US",
+            "postal_code": "62701",
+        }),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn trashed_and_other_account_organizations_are_updated_like_the_php_route(
+    app: Application,
+) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+
+    for id in [11, 12] {
+        app.put(format!("/organizations/{id}"))
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .from(&format!("/organizations/{id}/edit"))
+            .form([("name", "Renamed")])
+            .await
+            .assert_redirect_to(format!("/organizations/{id}/edit"));
+    }
+
+    app.assert_database_has(
+        "organizations",
+        json!({"id": 11, "name": "Renamed", "deleted_at": "2024-01-02 03:04:05.123456"}),
+    )
+    .await;
+    app.assert_database_has("organizations", json!({"id": 12, "account_id": 2, "name": "Renamed"}))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_invalid_organization_update_is_sent_back_with_errors(app: Application) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+
+    app.put("/organizations/10")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/organizations/10/edit")
+        .form([
+            ("name", ""),
+            ("email", "not-an-email"),
+            ("country", "USA"),
+            ("city", "Chicago"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["name", "email", "country"])
+        .assert_valid(&["city"]);
+
+    app.assert_database_has(
+        "organizations",
+        json!({"id": 10, "name": "Globex", "city": "Springfield"}),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_organization_update_is_not_found_for_a_missing_or_malformed_organization(
+    app: Application,
+) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+
+    for uri in ["/organizations/999", "/organizations/abc"] {
+        app.put(uri)
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .form([("name", "Futago")])
+            .await
+            .assert_status(404);
+    }
+
+    Ok(())
+}

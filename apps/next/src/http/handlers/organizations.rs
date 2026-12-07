@@ -1,9 +1,9 @@
 use laravel::http::{Redirect, Request};
 use laravel::inertia::{self, Page, props};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
-use laravel::validation::{Validate, ValidatesRequest};
+use laravel::validation::{Sometimes, Validate, ValidatesRequest};
 
 use crate::{
     http::identity,
@@ -167,6 +167,42 @@ pub async fn edit(Params(organization): Params<String>, request: Request) -> lar
     };
 
     Ok(inertia::render("Organizations/Edit", props! { organization }))
+}
+
+/// PHP's `validate()` returns only the keys the request sent, so `update()` leaves the others untouched.
+#[laravel::input(fills = Organization)]
+#[validate(anyone)]
+struct UpdateOrganizationInput {
+    #[validate(required, max_length(100))]
+    name: String,
+    #[validate(max_length(50), email)]
+    email: Sometimes<Option<String>>,
+    #[validate(max_length(50))]
+    phone: Sometimes<Option<String>>,
+    #[validate(max_length(150))]
+    address: Sometimes<Option<String>>,
+    #[validate(max_length(50))]
+    city: Sometimes<Option<String>>,
+    #[validate(max_length(50))]
+    region: Sometimes<Option<String>>,
+    #[validate(max_length(2))]
+    country: Sometimes<Option<String>>,
+    #[validate(max_length(25))]
+    postal_code: Sometimes<Option<String>>,
+}
+
+/// Bound like `edit`, so a trashed or another account's organization is updated as the PHP route does.
+pub async fn update(Params(organization): Params<String>, request: Request) -> laravel::Result<Redirect> {
+    identity::user_id(&request)?;
+    let Ok(organization_id) = organization.parse::<i64>() else {
+        laravel::abort!(404);
+    };
+    let mut organization = Organization::find_or_fail(organization_id).await?;
+    let input = request.validate::<UpdateOrganizationInput>().await?;
+
+    update!(organization { ..input }).await?;
+
+    Ok(Redirect::back().with("success", "Organization updated."))
 }
 
 #[derive(serde::Serialize)]

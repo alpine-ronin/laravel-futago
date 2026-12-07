@@ -18,6 +18,7 @@ pub fn routes(route: &mut Router) {
     route.get("/organizations/create", organizations::create);
     route.post("/organizations", organizations::store);
     route.get("/organizations/{organization}/edit", organizations::edit);
+    route.put("/organizations/{organization}", organizations::update);
     route.get("/users", users::index);
     route.get("/users/create", users::create);
     route.post("/users", users::store);
