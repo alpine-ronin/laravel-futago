@@ -49,7 +49,13 @@ starts from.
   per route against the PHP controller.
 - Done when: held-out parity, real-id writes and row diff included, is at least 95 %; spend recorded per route.
   Paid: about `$1` per route measured, `$9–27` in all; approve per batch.
-- Handoff:
+- Handoff: (2026-12-07, in progress, contacts done):
+  - Done: the 3 contacts routes ported and committed (`8a1a518`, `f9f53d5`, `867cddf`), plus an unpaid fix
+    `1bdffb4` (update kept nulling unsent fields; PHP keeps them). Spend `$2.197825` (`$0.86`, `$0.69`, `$0.65`).
+  - Measured: held-out `32/41` (`78.0 %`), Ping CRM `30/39` (`76.9 %`), coverage `83/139` (`59.7 %`).
+  - Run with `PATH=$HOME/.cargo/bin:$PATH`, `FUTAGO_TEST_DATABASE_URL` and `DATABASE_URL` both on `futago_test`.
+    Review each port for partial bodies (unsent fields must stay), soft-delete `updated_at`, restore on live rows.
+  - First action next: ask approval for the organizations batch (3 routes, ~$2–3, at most $7), then users.
 
 ## Step 3: Reusable framework parity layer
 - Goal: move what every Laravel app needs and was written by hand in `apps/next` (Laravel redirect shape, Sanctum
