@@ -57,7 +57,13 @@ starts from.
     Review each port for partial bodies (unsent fields must stay), soft-delete `updated_at`, restore on live rows.
   - Organizations done (`d351f0c`, `5fdf262`, `792a82b`), no fix needed, `$1.865938`; Step 2 spend `$4.063763`.
     Held-out `36/41` (`87.8 %`), Ping CRM `34/39` (`87.2 %`).
-  - First action next: ask approval for the users batch (3 routes); review the demo-user guard, password and photo.
+  - Users: `PUT` (`7c31f2c`, `$1.444734`) and `DELETE` (`8ad474a`, `$0.624258`; the port run lost the API to a
+    TLS proxy error after writing the code, so it was reviewed and verified by hand) done. Step 2 spend
+    `$6.132755`. The demo-environment guard has no HTTP test: `refresh_database` refuses `APP_ENV=demo`.
+  - Measured with `--allow-writes`: held-out `39/41` (`95.1 %`, Done when met), Ping CRM `37/39` (`94.9 %`),
+    coverage `83/139` (`59.7 %`). Left: `PUT /users/{user}/restore` (`1/2`) and `GET /img/{path}` (Step 5).
+  - First action next: ask approval to port `PUT /users/{user}/restore` (about `$0.6`) to finish the 9 routes, or
+    move on to Step 3.
 
 ## Step 3: Reusable framework parity layer
 - Goal: move what every Laravel app needs and was written by hand in `apps/next` (Laravel redirect shape, Sanctum
