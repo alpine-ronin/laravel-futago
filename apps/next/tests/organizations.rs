@@ -628,3 +628,92 @@ async fn an_organization_update_is_not_found_for_a_missing_or_malformed_organiza
 
     Ok(())
 }
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_organization_deletion_requires_a_signed_identity(app: Application) {
+    app.delete("/organizations/10")
+        .header("Sec-Fetch-Site", "same-origin")
+        .await
+        .assert_status(401);
+    app.delete("/organizations/10")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", "1")
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_organization_deletion_rejects_a_cross_site_request_without_a_csrf_token(app: Application) {
+    app.delete("/organizations/10")
+        .header("Sec-Fetch-Site", "cross-site")
+        .await
+        .assert_status(419);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_can_soft_delete_an_organization_and_is_sent_back(app: Application) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+
+    app.delete("/organizations/10")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/organizations/10/edit")
+        .await
+        .assert_redirect_to("/organizations/10/edit")
+        .assert_session_has("success", "Organization deleted.");
+
+    app.assert_database_has("organizations", json!({"id": 10, "name": "Globex"}))
+        .await;
+    app.assert_database_missing("organizations", json!({"id": 10, "deleted_at": null}))
+        .await;
+    app.assert_database_missing("organizations", json!({"id": 10, "updated_at": null}))
+        .await;
+    app.assert_database_has("contacts", json!({"id": 20, "organization_id": 10, "deleted_at": null}))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn deleting_a_trashed_or_another_accounts_organization_stamps_it_like_the_php_route(
+    app: Application,
+) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+
+    for id in [11, 12] {
+        app.delete(format!("/organizations/{id}"))
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .from("/organizations")
+            .await
+            .assert_redirect_to("/organizations")
+            .assert_session_has("success", "Organization deleted.");
+    }
+
+    app.assert_database_missing(
+        "organizations",
+        json!({"id": 11, "deleted_at": "2024-01-02 03:04:05.123456"}),
+    )
+    .await;
+    app.assert_database_missing("organizations", json!({"id": 12, "deleted_at": null}))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_organization_deletion_is_not_found_for_a_missing_or_malformed_organization(
+    app: Application,
+) -> laravel::Result<()> {
+    let user_id = seed_organization_with_contacts().await?;
+
+    for uri in ["/organizations/999", "/organizations/abc"] {
+        app.delete(uri)
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .await
+            .assert_status(404);
+    }
+
+    Ok(())
+}

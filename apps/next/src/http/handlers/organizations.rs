@@ -205,6 +205,22 @@ pub async fn update(Params(organization): Params<String>, request: Request) -> l
     Ok(Redirect::back().with("success", "Organization updated."))
 }
 
+/// Bound like `edit`. PHP's soft delete stamps `deleted_at` again even on a trashed organization.
+pub async fn destroy(Params(organization): Params<String>, request: Request) -> laravel::Result<Redirect> {
+    identity::user_id(&request)?;
+    let Ok(organization_id) = organization.parse::<i64>() else {
+        laravel::abort!(404);
+    };
+    let mut organization = Organization::find_or_fail(organization_id).await?;
+
+    update!(organization {
+        deleted_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+
+    Ok(Redirect::back().with("success", "Organization deleted."))
+}
+
 #[derive(serde::Serialize)]
 struct EditableOrganization {
     id: i64,
