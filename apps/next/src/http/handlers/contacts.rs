@@ -327,6 +327,19 @@ pub async fn destroy(Params(contact): Params<String>, request: Request) -> larav
     Ok(Redirect::back().with("success", "Contact deleted."))
 }
 
+/// Bound like `edit`. Restoring a live contact writes nothing, like PHP's `save()` on a clean model.
+pub async fn restore(Params(contact): Params<String>, request: Request) -> laravel::Result<Redirect> {
+    identity::user_id(&request)?;
+    let Ok(contact_id) = contact.parse::<i64>() else {
+        laravel::abort!(404);
+    };
+    let mut contact = Contact::find_or_fail(contact_id).await?;
+
+    update!(contact { deleted_at: None }).await?;
+
+    Ok(Redirect::back().with("success", "Contact restored."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ContactFilters, ContactRow, StoreContactInput};

@@ -479,6 +479,89 @@ async fn a_contact_deletion_is_not_found_for_a_missing_or_malformed_contact(app:
     Ok(())
 }
 
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_contact_restore_requires_a_signed_identity(app: Application) {
+    app.put("/contacts/21/restore")
+        .header("Sec-Fetch-Site", "same-origin")
+        .await
+        .assert_status(401);
+    app.put("/contacts/21/restore")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", "1")
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = test_app)]
+async fn a_contact_restore_rejects_a_cross_site_request_without_a_csrf_token(app: Application) {
+    app.put("/contacts/21/restore")
+        .header("Sec-Fetch-Site", "cross-site")
+        .await
+        .assert_status(419);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_can_restore_a_trashed_contact_and_is_sent_back(app: Application) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+
+    app.put("/contacts/21/restore")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/contacts/21/edit")
+        .await
+        .assert_redirect_to("/contacts/21/edit")
+        .assert_session_has("success", "Contact restored.");
+
+    app.assert_database_has("contacts", json!({"id": 21, "first_name": "Gone", "deleted_at": null}))
+        .await;
+    app.assert_database_missing("contacts", json!({"id": 21, "updated_at": null}))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn restoring_a_live_or_another_accounts_contact_behaves_like_the_php_route(
+    app: Application,
+) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+    db::query!("UPDATE contacts SET deleted_at = '2024-01-02 03:04:05.123456' WHERE id = 22")
+        .update()
+        .await?;
+
+    for id in [20, 22] {
+        app.put(format!("/contacts/{id}/restore"))
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .from("/contacts")
+            .await
+            .assert_redirect_to("/contacts")
+            .assert_session_has("success", "Contact restored.");
+    }
+
+    app.assert_database_has("contacts", json!({"id": 20, "deleted_at": null, "updated_at": null}))
+        .await;
+    app.assert_database_has("contacts", json!({"id": 22, "deleted_at": null}))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_contact_restore_is_not_found_for_a_missing_or_malformed_contact(app: Application) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+
+    for uri in ["/contacts/999/restore", "/contacts/abc/restore"] {
+        app.put(uri)
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .await
+            .assert_status(404);
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = test_app)]
 async fn contact_submission_rejects_a_cross_site_request_without_a_csrf_token(app: Application) {
     app.post("/contacts")
