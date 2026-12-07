@@ -1,11 +1,12 @@
+use laravel::config::app::Environment;
 use laravel::hash::{self, PasswordHash};
 use laravel::http::{Redirect, Request, UploadedFile};
 use laravel::inertia::{self, Page, props};
-use laravel::model::{create, model};
+use laravel::model::{create, model, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::url;
-use laravel::validation::{Field, InputValue, RuleError, Validate, ValidatesRequest, ValidationRule};
+use laravel::validation::{Field, InputValue, Rule, RuleError, Rules, Validate, ValidatesRequest, ValidationRule};
 
 use crate::{http::identity, models::PingCrmUser};
 
@@ -159,14 +160,7 @@ pub async fn store(request: Request) -> laravel::Result<Redirect> {
     let input = request.validate::<StoreUserInput>().await?;
     let user = PingCrmUser::find_or_fail(user_id).await?;
 
-    // PHP's `setPasswordAttribute` keeps a current bcrypt hash as is and hashes anything else,
-    // `null` included as the empty string.
-    let password = input.password.unwrap_or_default();
-    let password = if hash::needs_rehash(&password) {
-        hash::make(&password).await?
-    } else {
-        PasswordHash::from(password)
-    };
+    let password = php_password(input.password.unwrap_or_default()).await?;
     let photo_path = match &input.photo {
         Some(photo) => Some(photo.store("users").await?),
         None => None,
@@ -184,6 +178,95 @@ pub async fn store(request: Request) -> laravel::Result<Redirect> {
     .await?;
 
     Ok(Redirect::to("/users").with("success", "User created."))
+}
+
+/// PHP's `setPasswordAttribute` keeps a current bcrypt hash as is and hashes anything else,
+/// `null` included as the empty string.
+async fn php_password(password: String) -> laravel::Result<PasswordHash> {
+    if hash::needs_rehash(&password) {
+        hash::make(&password).await
+    } else {
+        Ok(PasswordHash::from(password))
+    }
+}
+
+impl AccountUser {
+    fn is_demo_user(&self) -> bool {
+        self.email == "johndoe@example.com"
+    }
+}
+
+#[derive(serde::Deserialize, Validate)]
+struct UpdateUserInput {
+    #[validate(required, max_length(50))]
+    first_name: String,
+    #[validate(required, max_length(50))]
+    last_name: String,
+    #[validate(required, max_length(50), email)]
+    email: String,
+    password: Option<String>,
+    #[validate(required, LaravelBoolean)]
+    owner: bool,
+    #[validate(image)]
+    photo: Option<UploadedFile>,
+}
+
+impl ValidatesRequest for UpdateUserInput {
+    async fn authorize(_request: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+
+    /// `Rule::unique('users')->ignore($user->id)`, which still counts soft-deleted users.
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        let user_id: i64 = request.route("user").and_then(|id| id.parse().ok()).or_abort(404)?;
+
+        Ok(rules.field(
+            "email",
+            [Rule::from(Rule::unique_in::<String>("users", "email").ignore(user_id))],
+        ))
+    }
+}
+
+/// Bound like `edit`. PHP checks the demo user before validating, and only sets a truthy password.
+pub async fn update(Params(user): Params<String>, request: Request) -> laravel::Result<Redirect> {
+    identity::user_id(&request)?;
+    let Ok(user_id) = user.parse::<i64>() else {
+        laravel::abort!(404);
+    };
+    let mut user = AccountUser::find_or_fail(user_id).await?;
+
+    if matches!(&laravel::config().app.env, Environment::Other(env) if env == "demo") && user.is_demo_user() {
+        return Ok(Redirect::back().with("error", "Updating the demo user is not allowed."));
+    }
+
+    let input = request.validate::<UpdateUserInput>().await?;
+
+    update!(user {
+        first_name: input.first_name,
+        last_name: input.last_name,
+        email: input.email,
+        owner: input.owner,
+    })
+    .await?;
+
+    if let Some(photo) = &input.photo {
+        update!(user {
+            photo_path: Some(photo.store("users").await?),
+        })
+        .await?;
+    }
+
+    if let Some(password) = input
+        .password
+        .filter(|password| !password.is_empty() && password != "0")
+    {
+        update!(user {
+            password: Some(php_password(password).await?),
+        })
+        .await?;
+    }
+
+    Ok(Redirect::back().with("success", "User updated."))
 }
 
 /// PHP binds the user `withTrashed()` and from any account.

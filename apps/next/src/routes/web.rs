@@ -25,6 +25,7 @@ pub fn routes(route: &mut Router) {
     route.get("/users/create", users::create);
     route.post("/users", users::store);
     route.get("/users/{user}/edit", users::edit);
+    route.put("/users/{user}", users::update);
     route.get("/sanctum/csrf-cookie", csrf_cookie::show);
 
     route

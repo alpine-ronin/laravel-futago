@@ -501,3 +501,220 @@ async fn an_invalid_user_is_sent_back_with_errors(app: Application) -> laravel::
 
     Ok(())
 }
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_update_requires_a_signed_identity(app: Application) {
+    app.put("/users/2")
+        .header("Sec-Fetch-Site", "same-origin")
+        .await
+        .assert_status(401);
+    app.put("/users/2")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", "1")
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_update_rejects_a_cross_site_request_without_a_csrf_token(app: Application) {
+    app.put("/users/2")
+        .header("Sec-Fetch-Site", "cross-site")
+        .await
+        .assert_status(419);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_can_update_a_user_and_is_sent_back(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+    let original_password = stored_password("jane@example.com").await?;
+
+    app.put("/users/2")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/users/2/edit")
+        .form([
+            ("first_name", "  Janet  "),
+            ("last_name", "Adams-Smith"),
+            ("email", "jane@example.com"),
+            ("password", ""),
+            ("owner", "1"),
+            ("photo", ""),
+        ])
+        .await
+        .assert_redirect_to("/users/2/edit")
+        .assert_session_has("success", "User updated.");
+
+    app.assert_database_has(
+        "users",
+        json!({
+            "id": 2,
+            "account_id": 1,
+            "first_name": "Janet",
+            "last_name": "Adams-Smith",
+            "email": "jane@example.com",
+            "owner": true,
+            "photo_path": "users/jane.jpg",
+        }),
+    )
+    .await;
+    assert_eq!(stored_password("jane@example.com").await?, original_password);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_update_sets_a_truthy_password_and_a_new_photo(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+    let disk = laravel::storage::fake("local")?;
+
+    app.put("/users/3")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/users/3/edit")
+        .form([
+            ("first_name", "Zed"),
+            ("last_name", "Adams"),
+            ("email", "zed@example.com"),
+            ("password", " new secret "),
+            ("owner", "0"),
+        ])
+        .attach("photo", Attachment::fake_image("zed.png", 40, 40))
+        .await
+        .assert_redirect_to("/users/3/edit");
+
+    let password = stored_password("zed@example.com").await?;
+    assert!(laravel::hash::check(" new secret ", &password).await);
+    let photo_path = stored_photo_path("zed@example.com").await?;
+    assert!(
+        photo_path.starts_with("users/") && photo_path.ends_with(".png"),
+        "got {photo_path}"
+    );
+    disk.assert_exists(&photo_path).await;
+
+    // PHP skips a falsy password, and "0" is falsy.
+    app.put("/users/3")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/users/3/edit")
+        .json(json!({
+            "first_name": "Zed",
+            "last_name": "Adams",
+            "email": "zed@example.com",
+            "password": "0",
+            "owner": false,
+        }))
+        .await
+        .assert_redirect_to("/users/3/edit");
+    assert_eq!(stored_password("zed@example.com").await?, password);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_update_binds_trashed_users_from_any_account(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+    delete_zed().await?;
+
+    for (id, email) in [(3, "zed@example.com"), (4, "other@example.com")] {
+        app.put(format!("/users/{id}"))
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .from(&format!("/users/{id}/edit"))
+            .form([
+                ("first_name", "Renamed"),
+                ("last_name", "User"),
+                ("email", email),
+                ("owner", "0"),
+            ])
+            .await
+            .assert_redirect_to(format!("/users/{id}/edit"))
+            .assert_session_has("success", "User updated.");
+
+        app.assert_database_has("users", json!({"id": id, "first_name": "Renamed"}))
+            .await;
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_update_is_not_found_for_a_missing_or_malformed_user(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+
+    for uri in ["/users/999", "/users/abc"] {
+        app.put(uri)
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .await
+            .assert_status(404);
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_invalid_user_update_is_sent_back_with_errors(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+    delete_zed().await?;
+    let long_name = "a".repeat(51);
+
+    app.put("/users/2")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/users/2/edit")
+        .form([
+            ("first_name", ""),
+            ("last_name", long_name.as_str()),
+            ("email", "not-an-email"),
+            ("owner", "on"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["first_name", "last_name", "email", "owner"])
+        .assert_valid(&["password", "photo"]);
+
+    // The unique rule ignores the user being updated but counts soft-deleted users.
+    app.put("/users/2")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/users/2/edit")
+        .form([
+            ("first_name", "Jane"),
+            ("last_name", "Adams"),
+            ("email", "zed@example.com"),
+            ("owner", "0"),
+        ])
+        .attach("photo", Attachment::fake("jane.pdf", 1))
+        .await
+        .assert_redirect_back_with_errors(&["email", "photo"]);
+
+    app.assert_database_has(
+        "users",
+        json!({"id": 2, "first_name": "Jane", "email": "jane@example.com"}),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn the_demo_user_can_be_updated_outside_the_demo_environment(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+
+    app.put("/users/1")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/users/1/edit")
+        .form([
+            ("first_name", "Johnny"),
+            ("last_name", "Doe"),
+            ("email", "johndoe@example.com"),
+            ("owner", "1"),
+        ])
+        .await
+        .assert_session_has("success", "User updated.");
+
+    app.assert_database_has("users", json!({"id": 1, "first_name": "Johnny"}))
+        .await;
+
+    Ok(())
+}
