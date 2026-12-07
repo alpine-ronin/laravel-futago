@@ -10,6 +10,7 @@ pub fn routes(route: &mut Router) {
     route.get("/contacts/create", contacts::create);
     route.post("/contacts", contacts::store);
     route.get("/contacts/{contact}/edit", contacts::edit);
+    route.put("/contacts/{contact}", contacts::update);
     route.get("/reports", reports::index);
     route.get("/organizations", organizations::index);
     route.get("/organizations/create", organizations::create);

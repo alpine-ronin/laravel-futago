@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use laravel::db::col;
 use laravel::http::{Redirect, Request};
 use laravel::inertia::{self, Page, props};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::validation::{Field, RuleError, Validate, ValidatesRequest, ValidationRule};
@@ -283,6 +283,32 @@ pub async fn store(request: Request) -> laravel::Result<Redirect> {
     .await?;
 
     Ok(Redirect::to("/contacts").with("success", "Contact created."))
+}
+
+/// Bound like `edit`, so a trashed or another account's contact is updated as the PHP route does.
+pub async fn update(Params(contact): Params<String>, request: Request) -> laravel::Result<Redirect> {
+    identity::user_id(&request)?;
+    let Ok(contact_id) = contact.parse::<i64>() else {
+        laravel::abort!(404);
+    };
+    let mut contact = Contact::find_or_fail(contact_id).await?;
+    let input = request.validate::<StoreContactInput>().await?;
+
+    update!(contact {
+        organization_id: input.organization_id,
+        first_name: input.first_name,
+        last_name: input.last_name,
+        email: input.email,
+        phone: input.phone,
+        address: input.address,
+        city: input.city,
+        region: input.region,
+        country: input.country,
+        postal_code: input.postal_code,
+    })
+    .await?;
+
+    Ok(Redirect::back().with("success", "Contact updated."))
 }
 
 #[cfg(test)]

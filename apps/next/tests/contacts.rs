@@ -259,6 +259,141 @@ async fn contact_submission_requires_a_signed_identity(app: Application) {
         .assert_status(401);
 }
 
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_contact_update_requires_a_signed_identity(app: Application) {
+    app.put("/contacts/20")
+        .header("Sec-Fetch-Site", "same-origin")
+        .await
+        .assert_status(401);
+    app.put("/contacts/20")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", "1")
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = test_app)]
+async fn a_contact_update_rejects_a_cross_site_request_without_a_csrf_token(app: Application) {
+    app.put("/contacts/20")
+        .header("Sec-Fetch-Site", "cross-site")
+        .await
+        .assert_status(419);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_can_update_a_contact_and_is_sent_back(app: Application) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+
+    app.put("/contacts/20")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/contacts/20/edit")
+        .form([
+            ("first_name", "  Marty  "),
+            ("last_name", "Abbot"),
+            ("organization_id", "11"),
+            ("email", ""),
+            ("phone", "555-0100"),
+            ("address", ""),
+            ("city", "Ottawa"),
+            ("region", "ON"),
+            ("country", "CA"),
+            ("postal_code", "K1A 0A1"),
+        ])
+        .await
+        .assert_redirect_to("/contacts/20/edit")
+        .assert_session_has("success", "Contact updated.");
+
+    app.assert_database_has(
+        "contacts",
+        json!({
+            "id": 20,
+            "account_id": 1,
+            "organization_id": 11,
+            "first_name": "Marty",
+            "last_name": "Abbot",
+            "email": null,
+            "phone": "555-0100",
+            "address": null,
+            "city": "Ottawa",
+            "region": "ON",
+            "country": "CA",
+            "postal_code": "K1A 0A1",
+            "deleted_at": null,
+        }),
+    )
+    .await;
+    app.assert_database_missing("contacts", json!({"id": 20, "updated_at": null}))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_trashed_contact_can_be_updated_like_the_php_route(app: Application) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+
+    app.put("/contacts/21")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/contacts/21/edit")
+        .form([("first_name", "Back"), ("last_name", "Again")])
+        .await
+        .assert_redirect_to("/contacts/21/edit");
+
+    app.assert_database_has(
+        "contacts",
+        json!({"id": 21, "first_name": "Back", "last_name": "Again", "deleted_at": "2024-01-02 03:04:05.123456"}),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_invalid_contact_update_is_sent_back_with_errors(app: Application) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+
+    app.put("/contacts/20")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/contacts/20/edit")
+        .form([
+            ("first_name", ""),
+            ("last_name", "Abbott"),
+            ("organization_id", "13"),
+            ("email", "not-an-email"),
+            ("country", "CAN"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["first_name", "organization_id", "email", "country"])
+        .assert_valid(&["last_name"]);
+
+    app.assert_database_has(
+        "contacts",
+        json!({"id": 20, "first_name": "Martin", "organization_id": 10}),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_contact_update_is_not_found_for_a_missing_or_malformed_contact(app: Application) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+
+    for uri in ["/contacts/999", "/contacts/abc"] {
+        app.put(uri)
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .form([("first_name", "Jane"), ("last_name", "Doe")])
+            .await
+            .assert_status(404);
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = test_app)]
 async fn contact_submission_rejects_a_cross_site_request_without_a_csrf_token(app: Application) {
     app.post("/contacts")
