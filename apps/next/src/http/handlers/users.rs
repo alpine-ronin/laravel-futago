@@ -1,9 +1,11 @@
-use laravel::http::Request;
+use laravel::hash::{self, PasswordHash};
+use laravel::http::{Redirect, Request, UploadedFile};
 use laravel::inertia::{self, Page, props};
-use laravel::model::model;
+use laravel::model::{create, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::url;
+use laravel::validation::{Field, InputValue, RuleError, Validate, ValidatesRequest, ValidationRule};
 
 use crate::{http::identity, models::PingCrmUser};
 
@@ -16,8 +18,12 @@ struct AccountUser {
     first_name: String,
     last_name: String,
     email: String,
+    #[serde(skip)]
+    password: Option<PasswordHash>,
     owner: bool,
     photo_path: Option<String>,
+    created_at: Option<Timestamp>,
+    updated_at: Option<Timestamp>,
     deleted_at: Option<Timestamp>,
 }
 
@@ -104,6 +110,80 @@ pub async fn create(request: Request) -> laravel::Result<Page> {
     identity::user_id(&request)?;
 
     Ok(inertia::render("Users/Create", ()))
+}
+
+#[derive(serde::Deserialize, Validate)]
+struct StoreUserInput {
+    #[validate(required, max_length(50))]
+    first_name: String,
+    #[validate(required, max_length(50))]
+    last_name: String,
+    #[validate(required, max_length(50), email, unique("users", "email"))]
+    email: String,
+    password: Option<String>,
+    #[validate(required, LaravelBoolean)]
+    owner: bool,
+    #[validate(image)]
+    photo: Option<UploadedFile>,
+}
+
+impl ValidatesRequest for StoreUserInput {
+    async fn authorize(_request: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+}
+
+/// Laravel's `boolean` rule accepts only `true`, `false`, `0`, `1`, `"0"` and `"1"`, not `"on"` or `"true"`.
+#[derive(Debug)]
+struct LaravelBoolean;
+
+impl ValidationRule for LaravelBoolean {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        let accepted = match field.value {
+            None | Some(InputValue::Null | InputValue::Bool(_)) => true,
+            Some(InputValue::String(value)) => matches!(value.as_str(), "0" | "1"),
+            Some(InputValue::Number(number)) => matches!(number.as_str(), "0" | "1" | "-0"),
+            Some(_) => false,
+        };
+
+        if accepted {
+            Ok(())
+        } else {
+            Err(field.reject("The :attribute field must be true or false."))
+        }
+    }
+}
+
+pub async fn store(request: Request) -> laravel::Result<Redirect> {
+    let user_id = identity::user_id(&request)?;
+    let input = request.validate::<StoreUserInput>().await?;
+    let user = PingCrmUser::find_or_fail(user_id).await?;
+
+    // PHP's `setPasswordAttribute` keeps a current bcrypt hash as is and hashes anything else,
+    // `null` included as the empty string.
+    let password = input.password.unwrap_or_default();
+    let password = if hash::needs_rehash(&password) {
+        hash::make(&password).await?
+    } else {
+        PasswordHash::from(password)
+    };
+    let photo_path = match &input.photo {
+        Some(photo) => Some(photo.store("users").await?),
+        None => None,
+    };
+
+    create!(AccountUser {
+        account_id: user.account_id,
+        first_name: input.first_name,
+        last_name: input.last_name,
+        email: input.email,
+        password: password,
+        owner: input.owner,
+        photo_path: photo_path,
+    })
+    .await?;
+
+    Ok(Redirect::to("/users").with("success", "User created."))
 }
 
 /// PHP binds the user `withTrashed()` and from any account.

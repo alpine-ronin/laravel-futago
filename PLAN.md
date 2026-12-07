@@ -610,3 +610,16 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
     `48.9 %` and must be stated with the parity number.
   - First action next session: commit this session's work; ask the user to approve the paid `futago port 'POST /users'`.
 
+- Handoff (2026-12-07, session 11 — "Done when" met as written, with a caveat):
+  - Done: committed session 10 (`e522798`); paid `futago port 'POST /users'` (approved) ready in 1 attempt,
+    `$2.289898`, reviewed against `UsersController::store`, no fix needed.
+  - Measured: live held-out replay (PHP `:8000`, Rust `:8103`, `SESSION_DRIVER=memory`): 28 matched, 4 mismatched,
+    2 skipped. `futago score`: held-out `28/29` (`96.6 %`), Ping CRM `26/27` (`96.3 %`), coverage `68/139` (`48.9 %`).
+    Only counted mismatch: `GET /img/{path}` (Glide).
+  - Caveat: 9 matches are unported `PUT`/`DELETE` writes whose held-out probe hits a missing id (`404` on both). The
+    95 % holds for what the corpus probes, not for those writes. `FINDINGS.md` session 11 records total time, cost
+    (`$12.759721` known), blockers and second-app needs.
+  - Pending decision for the user: accept Step 13 as done, or first make the corpus probe writes on real ids
+    (disposable DB) and port the 9 writes.
+  - Files touched: `apps/next/src/http/handlers/users.rs`, `apps/next/src/routes/web.rs`, `apps/next/tests/users.rs`,
+    `PLAN.md`, `README.md`, `FINDINGS.md`.

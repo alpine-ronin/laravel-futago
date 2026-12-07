@@ -2,6 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::db;
+use laravel::http::client::Attachment;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -33,6 +34,7 @@ async fn seed_ping_crm() -> laravel::Result<i64> {
     connection
         .schema()
         .alter("users", |table| {
+            table.drop_column("name");
             table.big_integer("account_id").nullable();
             table.string("first_name").nullable();
             table.string("last_name").nullable();
@@ -45,14 +47,17 @@ async fn seed_ping_crm() -> laravel::Result<i64> {
         .insert()
         .await?;
     db::query!(
-        "INSERT INTO users (id, account_id, name, first_name, last_name, email, password, owner, photo_path) VALUES
-         (1, 1, 'John Doe', 'John', 'Doe', 'johndoe@example.com', 'secret', TRUE, NULL),
-         (2, 1, 'Jane Adams', 'Jane', 'Adams', 'jane@example.com', 'secret', FALSE, 'users/jane.jpg'),
-         (3, 1, 'Zed Adams', 'Zed', 'Adams', 'zed@example.com', 'secret', FALSE, NULL),
-         (4, 2, 'Other Person', 'Other', 'Person', 'other@example.com', 'secret', TRUE, NULL)"
+        "INSERT INTO users (id, account_id, first_name, last_name, email, password, owner, photo_path) VALUES
+         (1, 1, 'John', 'Doe', 'johndoe@example.com', 'secret', TRUE, NULL),
+         (2, 1, 'Jane', 'Adams', 'jane@example.com', 'secret', FALSE, 'users/jane.jpg'),
+         (3, 1, 'Zed', 'Adams', 'zed@example.com', 'secret', FALSE, NULL),
+         (4, 2, 'Other', 'Person', 'other@example.com', 'secret', TRUE, NULL)"
     )
     .insert()
     .await?;
+    db::query!("SELECT setval(pg_get_serial_sequence('users', 'id'), 4)")
+        .scalar::<i64>()
+        .await?;
     Ok(1)
 }
 
@@ -270,6 +275,229 @@ async fn deleted_users_are_hidden_unless_trashed_is_requested(app: Application) 
         .assert_inertia()
         .has_count("users", 1)
         .equals("users.0.name", "Zed Adams");
+
+    Ok(())
+}
+
+async fn stored_password(email: &str) -> laravel::Result<String> {
+    let password = db::query!("SELECT password FROM users WHERE email = {email}")
+        .scalar::<String>()
+        .await?;
+    Ok(password.expect("the user exists"))
+}
+
+async fn stored_photo_path(email: &str) -> laravel::Result<String> {
+    let photo_path = db::query!("SELECT photo_path FROM users WHERE email = {email}")
+        .scalar::<String>()
+        .await?;
+    Ok(photo_path.expect("the user has a photo"))
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn user_submission_requires_a_signed_identity(app: Application) {
+    app.post("/users")
+        .header("Sec-Fetch-Site", "same-origin")
+        .form([("first_name", "Ada")])
+        .await
+        .assert_status(401);
+    app.post("/users")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", "1")
+        .form([("first_name", "Ada")])
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn user_submission_rejects_a_cross_site_request_without_a_csrf_token(app: Application) {
+    app.post("/users")
+        .header("Sec-Fetch-Site", "cross-site")
+        .await
+        .assert_status(419);
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_can_create_a_user_in_their_account(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+
+    app.post("/users")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/users/create")
+        .form([
+            ("first_name", "  Ada  "),
+            ("last_name", "Lovelace"),
+            ("email", "ada@example.com"),
+            ("password", " secret "),
+            ("owner", "1"),
+            ("photo", ""),
+        ])
+        .await
+        .assert_redirect_to("/users")
+        .assert_session_has("success", "User created.");
+
+    app.assert_database_has(
+        "users",
+        json!({
+            "account_id": 1,
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+            "email": "ada@example.com",
+            "owner": true,
+            "photo_path": null,
+            "deleted_at": null,
+        }),
+    )
+    .await;
+    app.assert_database_missing("users", json!({"email": "ada@example.com", "created_at": null}))
+        .await;
+    app.assert_database_missing("users", json!({"email": "ada@example.com", "updated_at": null}))
+        .await;
+    let password = stored_password("ada@example.com").await?;
+    assert!(password.starts_with("$2y$04$"), "a bcrypt hash");
+    assert!(
+        laravel::hash::check(" secret ", &password).await,
+        "passwords are not trimmed"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_missing_password_is_stored_as_the_hash_of_an_empty_string_like_php(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+
+    app.post("/users")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/users/create")
+        .json(json!({
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+            "email": "ada@example.com",
+            "password": null,
+            "owner": false,
+            "photo": null,
+        }))
+        .await
+        .assert_redirect_to("/users");
+
+    app.assert_database_has("users", json!({"email": "ada@example.com", "owner": false}))
+        .await;
+    let password = stored_password("ada@example.com").await?;
+    assert!(laravel::hash::check("", &password).await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_current_bcrypt_hash_is_stored_as_is_like_php(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+    let hash = laravel::hash::make("secret").await?.into_string();
+
+    app.post("/users")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/users/create")
+        .json(json!({
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+            "email": "ada@example.com",
+            "password": hash,
+            "owner": 0,
+        }))
+        .await
+        .assert_redirect_to("/users");
+
+    assert_eq!(stored_password("ada@example.com").await?, hash);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_user_photo_is_stored_under_users(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+    let disk = laravel::storage::fake("local")?;
+
+    app.post("/users")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/users/create")
+        .form([
+            ("first_name", "Ada"),
+            ("last_name", "Lovelace"),
+            ("email", "ada@example.com"),
+            ("owner", "0"),
+        ])
+        .attach("photo", Attachment::fake_image("ada.png", 40, 40))
+        .await
+        .assert_redirect_to("/users");
+
+    let photo_path = stored_photo_path("ada@example.com").await?;
+    assert!(
+        photo_path.starts_with("users/") && photo_path.ends_with(".png"),
+        "got {photo_path}"
+    );
+    disk.assert_exists(&photo_path).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_invalid_user_is_sent_back_with_errors(app: Application) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+    delete_zed().await?;
+    let long_name = "a".repeat(51);
+
+    app.post("/users")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/users/create")
+        .form([
+            ("first_name", ""),
+            ("last_name", long_name.as_str()),
+            ("email", "not-an-email"),
+            ("owner", "on"),
+            ("password", "secret"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["first_name", "last_name", "email", "owner"])
+        .assert_valid(&["password", "photo"]);
+
+    // Laravel's `unique` also counts soft-deleted users, and its `boolean` refuses "true" and "yes".
+    for (email, owner) in [
+        ("jane@example.com", "true"),
+        ("zed@example.com", "yes"),
+        ("other@example.com", "2"),
+    ] {
+        app.post("/users")
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("X-Futago-Identity", signed_identity(user_id))
+            .from("/users/create")
+            .form([
+                ("first_name", "Ada"),
+                ("last_name", "Lovelace"),
+                ("email", email),
+                ("owner", owner),
+            ])
+            .await
+            .assert_redirect_back_with_errors(&["email", "owner"]);
+    }
+
+    app.post("/users")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/users/create")
+        .form([
+            ("first_name", "Ada"),
+            ("last_name", "Lovelace"),
+            ("email", "ada@example.com"),
+        ])
+        .attach("photo", Attachment::fake("ada.pdf", 1))
+        .await
+        .assert_redirect_back_with_errors(&["owner", "photo"]);
+
+    app.assert_database_count("users", 4).await;
 
     Ok(())
 }
