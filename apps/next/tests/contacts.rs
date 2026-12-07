@@ -330,6 +330,39 @@ async fn a_user_can_update_a_contact_and_is_sent_back(app: Application) -> larav
 }
 
 #[laravel::test(app = app_with_identity_secret)]
+async fn a_contact_update_keeps_the_fields_the_request_leaves_out(app: Application) -> laravel::Result<()> {
+    let user_id = seed_contacts().await?;
+
+    app.put("/contacts/20")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .from("/contacts/20/edit")
+        .form([("first_name", "Futago"), ("last_name", "Futago")])
+        .await
+        .assert_redirect_to("/contacts/20/edit");
+
+    app.assert_database_has(
+        "contacts",
+        json!({
+            "id": 20,
+            "organization_id": 10,
+            "first_name": "Futago",
+            "last_name": "Futago",
+            "email": "martin@example.com",
+            "phone": "555-1234",
+            "address": "1 Main St",
+            "city": "Toronto",
+            "region": "ON",
+            "country": "CA",
+            "postal_code": "M5V 1A1",
+        }),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_identity_secret)]
 async fn a_trashed_contact_can_be_updated_like_the_php_route(app: Application) -> laravel::Result<()> {
     let user_id = seed_contacts().await?;
 

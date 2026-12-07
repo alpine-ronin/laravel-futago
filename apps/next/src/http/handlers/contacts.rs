@@ -6,7 +6,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
-use laravel::validation::{Field, RuleError, Validate, ValidatesRequest, ValidationRule};
+use laravel::validation::{Field, RuleError, Sometimes, Validate, ValidatesRequest, ValidationRule};
 
 use crate::{
     http::identity,
@@ -227,6 +227,32 @@ struct StoreContactInput {
     postal_code: Option<String>,
 }
 
+/// PHP's `validate()` returns only the keys the request sent, so `update()` leaves the others untouched.
+#[laravel::input(fills = Contact)]
+#[validate(anyone)]
+struct UpdateContactInput {
+    #[validate(required, max_length(50))]
+    first_name: String,
+    #[validate(required, max_length(50))]
+    last_name: String,
+    #[validate(InvalidOrganization)]
+    organization_id: Sometimes<Option<i64>>,
+    #[validate(max_length(50), email)]
+    email: Sometimes<Option<String>>,
+    #[validate(max_length(50))]
+    phone: Sometimes<Option<String>>,
+    #[validate(max_length(150))]
+    address: Sometimes<Option<String>>,
+    #[validate(max_length(50))]
+    city: Sometimes<Option<String>>,
+    #[validate(max_length(50))]
+    region: Sometimes<Option<String>>,
+    #[validate(max_length(2))]
+    country: Sometimes<Option<String>>,
+    #[validate(max_length(25))]
+    postal_code: Sometimes<Option<String>>,
+}
+
 #[derive(Debug)]
 struct InvalidOrganization;
 
@@ -292,21 +318,9 @@ pub async fn update(Params(contact): Params<String>, request: Request) -> larave
         laravel::abort!(404);
     };
     let mut contact = Contact::find_or_fail(contact_id).await?;
-    let input = request.validate::<StoreContactInput>().await?;
+    let input = request.validate::<UpdateContactInput>().await?;
 
-    update!(contact {
-        organization_id: input.organization_id,
-        first_name: input.first_name,
-        last_name: input.last_name,
-        email: input.email,
-        phone: input.phone,
-        address: input.address,
-        city: input.city,
-        region: input.region,
-        country: input.country,
-        postal_code: input.postal_code,
-    })
-    .await?;
+    update!(contact { ..input }).await?;
 
     Ok(Redirect::back().with("success", "Contact updated."))
 }
