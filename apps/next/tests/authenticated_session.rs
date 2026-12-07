@@ -93,3 +93,19 @@ async fn an_unsigned_or_forged_identity_is_treated_as_a_guest(app: Application) 
         .assert_inertia()
         .component("Auth/Login");
 }
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn a_redirect_to_a_path_gets_an_absolute_location(app: Application) -> laravel::Result<()> {
+    let user_id = create_ping_crm_user().await?;
+    let response = app
+        .get("/login")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .await;
+
+    response.assert_status(302);
+    let location = response.header("location").unwrap();
+    assert!(location.starts_with("http"), "absolute location, got {location}");
+    assert!(!location.ends_with('/'), "Laravel trims the root path, got {location}");
+
+    Ok(())
+}

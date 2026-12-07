@@ -585,3 +585,28 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
   - Verification: workspace build, clippy `-D warnings`, fmt, `cargo test --workspace` (119) pass; `apps/next` clippy, fmt, `cargo test` (62) pass against `futago_test`. An old `next` process from an earlier session still listens on `:8099` (stale code; not killed).
   - Files touched: `apps/next/src/http/handlers/organizations.rs`, `apps/next/src/models/organization.rs`, `apps/next/src/routes/web.rs`, `apps/next/tests/organizations.rs`, `apps/next/tests/contacts.rs`, `PLAN.md`, `README.md`, `FINDINGS.md`.
   - First action next session: ask the user for decisions (a) and (b); with (a) approved, fix the redirect-back gap in `apps/next` and re-run held-out replay/score (expected `26/30`). Ask before any further paid port.
+
+- Handoff (2026-12-07, partial — session 10; Step 13 remains incomplete):
+  - Done (no paid quota spent), per user decisions (a) match Laravel in Rust, (b) port csrf-cookie and keep Ignition on
+    PHP, (c) no paid port: `apps/next` web middleware `laravel_redirects` (`src/http/middleware/redirects.rs`) gives
+    every redirect Laravel's shape (absolute `Location` like `UrlGenerator::to`, `{origin}/` back-fallback → `url('/')`
+    unless that was the `Referer`, Symfony HTML body, `text/html; charset=utf-8`). `GET /sanctum/csrf-cookie` written
+    by hand (`handlers/csrf_cookie.rs`: `204`, JSON content type when `expectsJson()`). The three `/_ignition/*`
+    routes are `keep_legacy` in `futago.toml`.
+  - Measured: live held-out replay (PHP `:8000`, Rust `:8103`, `SESSION_DRIVER=memory`): 27 matched, 5 mismatched,
+    2 skipped, 0 upstream failures. Held-out `24/30` (`80.0 %`) → `27/29` (`93.1 %`); Ping CRM `23/27` → `25/27`
+    (`92.6 %`); kept on PHP `0/3`; coverage `68/139` (`48.9 %`). Remaining counted mismatches: `POST /users`
+    (unported, `302/405`) and `GET /img/{path}` (Glide, blocked). Porting `POST /users` → `28/29` (`96.6 %`).
+  - Verification: workspace build, clippy `-D warnings`, fmt, `cargo test --workspace` (119) pass; `apps/next` clippy,
+    fmt, `cargo test` (68; new `tests/csrf_cookie.rs`, redirect tests in `organizations.rs` and
+    `authenticated_session.rs`, which fail without the middleware) pass against `futago_test`; `kekkai check` passes.
+    Step 13 spend unchanged: `$10.469823` known.
+  - Files touched: `apps/next/src/app.rs`, `apps/next/src/http/middleware/{mod.rs,redirects.rs (new)}`,
+    `apps/next/src/http/handlers/{mod.rs,csrf_cookie.rs (new)}`, `apps/next/src/routes/web.rs`,
+    `apps/next/tests/{csrf_cookie.rs (new),organizations.rs,authenticated_session.rs}`, `futago.toml`, `PLAN.md`,
+    `README.md`, `FINDINGS.md`. Not committed.
+  - Still needed for "Done when": `POST /users` port (paid, ~$1, worst ~$3 — ask first), then re-run replay/score;
+    and `FINDINGS.md` must record total time, cost, blockers and what a second app would need. Coverage stays
+    `48.9 %` and must be stated with the parity number.
+  - First action next session: commit this session's work; ask the user to approve the paid `futago port 'POST /users'`.
+

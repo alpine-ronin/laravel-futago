@@ -20,14 +20,17 @@ mode = "shadow"
 [[routes]]
 pattern = "POST /_ignition/execute-solution"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "GET|HEAD /_ignition/health-check"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "POST /_ignition/update-config"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "GET|HEAD /contacts"

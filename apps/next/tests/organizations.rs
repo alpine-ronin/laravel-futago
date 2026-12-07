@@ -431,3 +431,31 @@ async fn deleted_organizations_are_hidden_unless_trashed_is_requested(app: Appli
 
     Ok(())
 }
+
+#[laravel::test(app = app_with_identity_secret)]
+async fn an_invalid_organization_without_referer_goes_back_to_the_root_like_laravel(
+    app: Application,
+) -> laravel::Result<()> {
+    let user_id = seed_ping_crm().await?;
+    let response = app
+        .post("/organizations")
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("X-Futago-Identity", signed_identity(user_id))
+        .form([("futago_probe", "invalid")])
+        .await;
+
+    response
+        .assert_status(302)
+        .assert_header("content-type", "text/html; charset=utf-8");
+    let location = response.header("location").unwrap().to_owned();
+    assert!(location.starts_with("http"), "absolute location, got {location}");
+    assert!(
+        !location.ends_with('/'),
+        "url('/') has no trailing slash, got {location}"
+    );
+    response
+        .assert_see_html(&format!("<title>Redirecting to {location}</title>"))
+        .assert_see_html(&format!("Redirecting to <a href=\"{location}\">{location}</a>."));
+
+    Ok(())
+}
