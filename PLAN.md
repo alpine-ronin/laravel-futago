@@ -49,7 +49,7 @@ starts from.
   per route against the PHP controller.
 - Done when: held-out parity, real-id writes and row diff included, is at least 95 %; spend recorded per route.
   Paid: about `$1` per route measured, `$9–27` in all; approve per batch.
-- Handoff: (2026-12-07, in progress, contacts done):
+- Handoff: (2026-12-07, done, all 9 routes ported):
   - Done: the 3 contacts routes ported and committed (`8a1a518`, `f9f53d5`, `867cddf`), plus an unpaid fix
     `1bdffb4` (update kept nulling unsent fields; PHP keeps them). Spend `$2.197825` (`$0.86`, `$0.69`, `$0.65`).
   - Measured: held-out `32/41` (`78.0 %`), Ping CRM `30/39` (`76.9 %`), coverage `83/139` (`59.7 %`).
@@ -62,8 +62,13 @@ starts from.
     `$6.132755`. The demo-environment guard has no HTTP test: `refresh_database` refuses `APP_ENV=demo`.
   - Measured with `--allow-writes`: held-out `39/41` (`95.1 %`, Done when met), Ping CRM `37/39` (`94.9 %`),
     coverage `83/139` (`59.7 %`). Left: `PUT /users/{user}/restore` (`1/2`) and `GET /img/{path}` (Step 5).
-  - First action next: ask approval to port `PUT /users/{user}/restore` (about `$0.6`) to finish the 9 routes, or
-    move on to Step 3.
+  - `PUT /users/{user}/restore` (`56a978c`, `$0.586565`, 1 attempt, no fix needed; finds trashed users, live row
+    writes nothing). **Step 2 spend `$6.719320`.**
+  - Final, live held-out replay with `--allow-writes` (44 sent, 41 matched, 26 writes on fresh copies): held-out
+    `40/41` (`97.6 %`), Ping CRM `38/39` (`97.4 %`), coverage `83/139` (`59.7 %`). Only `GET /img/{path}` left
+    (Step 5). Checks: workspace build, clippy, fmt, tests pass; `apps/next` tests pass (36 in `tests/users.rs`).
+    `futago env` left up on `:8001`/`:8002`.
+  - First action next: Step 3; `README.md`/`FINDINGS.md` still show the Step 1 baseline, update them there or now.
 
 ## Step 3: Reusable framework parity layer
 - Goal: move what every Laravel app needs and was written by hand in `apps/next` (Laravel redirect shape, Sanctum
