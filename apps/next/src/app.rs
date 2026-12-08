@@ -23,7 +23,8 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_middleware(|middleware, _| {
             middleware.web(|web| {
-                web.append(inertia::middleware(HandleInertiaRequests))
+                web.prepend(futago_laravel::legacy_session::legacy_cookies)
+                    .append(inertia::middleware(HandleInertiaRequests))
                     .append(example_middleware)
                     .append(futago_laravel::laravel_redirects);
             });

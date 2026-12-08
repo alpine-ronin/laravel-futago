@@ -78,6 +78,7 @@ async fn start_proxy(
 
 #[tokio::test]
 async fn route_modes_forward_to_the_configured_upstream_and_default_to_legacy() {
+    // A `rust` write reaches Rust alone; a `shadow` write stays on PHP with no comparison.
     let routes = r#"
 [[routes]]
 pattern = "GET /rust/{id}"
@@ -142,7 +143,7 @@ mode = "shadow"
     assert_eq!(rust, "next:GET:/rust/42?sort=recent");
     assert_eq!(shadow, "legacy:GET:/shadow");
     assert_eq!(undeclared, "legacy:GET:/undeclared");
-    assert_eq!(unsafe_method, "legacy:POST:/write");
+    assert_eq!(unsafe_method, "next:POST:/write");
     assert_eq!(shadow_write, "legacy:POST:/shadow-write");
     assert!(matches!(
         service

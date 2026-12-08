@@ -27,7 +27,7 @@ use tokio::{
 use tracing::{debug, error, warn};
 
 use crate::{
-    config::{ProxyConfig, RouteMode},
+    config::{ProxyConfig, RouteMode, is_write},
     identity::{IDENTITY_HEADER, IdentityResolver},
     store::{
         ComparisonStore, RequestCoverage, RouteStats, StoreError, StoredComparison,
@@ -384,6 +384,18 @@ async fn proxy_request(State(state): State<ProxyState>, request: Request<Body>) 
         representation: request_representation(&method, &request_headers),
         query_shape: query_shape(&path_and_query),
     };
+
+    // A Rust-mode write is served by Rust alone: mirroring it to PHP would apply it twice.
+    if mode == RouteMode::Rust && is_write(method.as_str()) {
+        return forward(
+            &state.client,
+            method,
+            upstream_url(&config.upstreams.next, &path_and_query),
+            request_headers,
+            reqwest::Body::wrap_stream(body.into_data_stream()),
+        )
+        .await;
+    }
 
     if mode == RouteMode::Rust
         && let Some(route) = route

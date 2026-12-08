@@ -990,10 +990,23 @@ dependencies = [
 name = "futago-laravel"
 version = "0.1.0"
 dependencies = [
+ "aes",
+ "base64 0.22.1",
+ "cbc",
  "hex",
+ "hmac",
+ "httpdate",
  "laravel-rust",
  "md-5",
+ "rand 0.9.5",
+ "serde",
  "serde_json",
+ "sha1",
+ "sha2 0.11.3",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

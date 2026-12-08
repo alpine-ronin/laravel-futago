@@ -281,16 +281,24 @@ impl ProxyConfig {
         self.routes.iter().find(|route| route.matches(method, path))
     }
 
-    /// Returns the effective mode, defaulting undeclared routes and unsafe methods to PHP.
+    /// Returns the effective mode, defaulting undeclared routes to PHP. A write is never shadowed,
+    /// which would run it twice: it goes to Rust only when its route is declared `rust`.
     #[must_use]
     pub fn mode_for(&self, method: &str, path: &str) -> RouteMode {
-        if method != "GET" && method != "HEAD" {
+        let mode = self
+            .route_for(method, path)
+            .map_or(RouteMode::Legacy, |route| route.mode);
+        if is_write(method) && mode == RouteMode::Shadow {
             return RouteMode::Legacy;
         }
-
-        self.route_for(method, path)
-            .map_or(RouteMode::Legacy, |route| route.mode)
+        mode
     }
+}
+
+/// Whether a method may change state, so that it must reach a single upstream.
+#[must_use]
+pub fn is_write(method: &str) -> bool {
+    !matches!(method, "GET" | "HEAD" | "OPTIONS")
 }
 
 fn validate_upstream(name: &'static str, value: &str) -> Result<(), ConfigError> {
@@ -324,12 +332,17 @@ mode = "rust"
 "#;
 
     #[test]
-    fn route_modes_match_paths_and_unsafe_methods_default_to_legacy() {
-        let config = ProxyConfig::from_toml(CONFIG).unwrap();
+    fn route_modes_match_paths_and_writes_are_never_shadowed() {
+        let config = ProxyConfig::from_toml(&format!(
+            "{CONFIG}\n[[routes]]\npattern = \"POST /login\"\nmode = \"rust\"\n\n[[routes]]\npattern = \"DELETE /logout\"\nmode = \"shadow\"\n"
+        ))
+        .unwrap();
 
         assert_eq!(config.mode_for("GET", "/contacts/42"), RouteMode::Rust);
         assert_eq!(config.mode_for("GET", "/contacts"), RouteMode::Legacy);
         assert_eq!(config.mode_for("POST", "/contacts/42"), RouteMode::Legacy);
+        assert_eq!(config.mode_for("POST", "/login"), RouteMode::Rust);
+        assert_eq!(config.mode_for("DELETE", "/logout"), RouteMode::Legacy);
         assert_eq!(config.shadow.channel_capacity, 1_000);
         assert_eq!(config.diff.float_tolerance, 0.0001);
     }

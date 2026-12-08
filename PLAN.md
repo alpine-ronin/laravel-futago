@@ -92,7 +92,23 @@ starts from.
   that keeps the signed identity consistent while the routes move.
 - Done when: both routes are ported, held-out parity stays at least 95 %, and a shadow run shows a user logging in on
   Rust and browsing pages served by both apps.
-- Handoff:
+- Handoff (2026-12-08, done):
+  - Design (user's choice): Rust writes Ping CRM's own Laravel `file` session. `futago-laravel` gained `php`,
+    `legacy_session` (cookies, CSRF, flash, migrate/invalidate, `legacy_cookies` and `legacy_csrf` middleware),
+    `legacy_auth` and `legacy_rate_limiter`; `apps/next` serves both routes (`authenticated_session.rs`). The proxy
+    serves a write declared `rust` from Rust alone (no mirror, no shadow); `futago.toml` sets both routes to `rust`
+    and drops their `keep_legacy`.
+  - Numbers: replay `--allow-writes` 44 requests, 43 matched, 1 mismatched (`GET /img`), 26 writes. Score held-out
+    `42/43` (`97.7 %`), Ping CRM `40/41` (`97.6 %`), coverage `83/139` (`59.7 %`). Proxy run with users 1 and 2:
+    login on Rust, `/` on Rust, `/contacts`, `/reports`, `/organizations` on PHP, logout on Rust. Details in
+    `FINDINGS.md`.
+  - Checks: workspace build, Clippy, fmt, 149 tests; `apps/next` Clippy and 115 tests on `futago_test`; kekkai passed.
+  - Pending (not done): the scaffold template does not yet prepend `legacy_cookies` (templates were out of this
+    step's scope); throttle keys differ by client IP between Docker PHP and host Rust; Rust-served pages do not refresh
+    the PHP cookie expiry. See README "Current limits".
+  - Local note: port 8080 is held by another container here; the runs used Rust on 8090 and a temporary proxy
+    config, without changing `futago.toml`'s upstreams.
+  - Next: Step 5, start with `futago assess` on Ping CRM and the Glide/Ignition package decision.
 
 ## Step 5: Non-portable packages
 - Goal: `futago assess` lists packages with no laravel-rust equivalent (Glide, Ignition, Livewire, …) and the routes
