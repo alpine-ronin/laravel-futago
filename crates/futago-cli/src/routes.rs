@@ -1,4 +1,4 @@
-use std::{collections::HashSet, fs, path::Path, process::Command};
+use std::{collections::HashSet, fs, path::Path};
 
 use anyhow::{Context, ensure};
 use futago_proxy::{ProxyConfig, RouteMode, RoutePattern};
@@ -132,28 +132,7 @@ fn sync_toml(input: &str, patterns: &[String]) -> anyhow::Result<String> {
 
 fn laravel_route_list(root: &Path) -> anyhow::Result<String> {
     let app = AppConfig::load()?;
-    let output = if php_is_available() {
-        Command::new("php")
-            .current_dir(root.join(&app.legacy))
-            .args(["artisan", "route:list", "--json"])
-            .output()
-    } else {
-        let (program, arguments) = app
-            .php_command
-            .split_first()
-            .context("php_command must name a program")?;
-        Command::new(program)
-            .current_dir(root)
-            .args(arguments)
-            .args(["artisan", "route:list", "--json"])
-            .output()
-    }
-    .with_context(|| {
-        format!(
-            "could not run `php artisan route:list --json`; install PHP or make `{}` work",
-            app.php_command.join(" ")
-        )
-    })?;
+    let output = app.artisan(root, &["route:list", "--json"])?;
 
     ensure!(
         output.status.success(),
@@ -161,13 +140,6 @@ fn laravel_route_list(root: &Path) -> anyhow::Result<String> {
         String::from_utf8_lossy(&output.stderr).trim()
     );
     String::from_utf8(output.stdout).context("`route:list --json` output is not UTF-8")
-}
-
-fn php_is_available() -> bool {
-    Command::new("php")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
 }
 
 #[cfg(test)]

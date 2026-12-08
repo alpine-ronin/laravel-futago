@@ -677,6 +677,34 @@ fn database_exists(root: &Path, database: &str) -> anyhow::Result<bool> {
     )? == "1")
 }
 
+/// `table.column` of the seeded rows with the given ids, read from the source database. The caller
+/// validates the names (`[app] route_keys`); ids are numbers.
+pub(crate) fn seeded_column(
+    root: &Path,
+    app: &AppConfig,
+    table: &str,
+    column: &str,
+    ids: &[u64],
+) -> anyhow::Result<std::collections::BTreeMap<u64, String>> {
+    let ids = ids
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let output = psql(
+        root,
+        &app.database,
+        &format!("SELECT id, {column} FROM {table} WHERE id IN ({ids})"),
+    )?;
+    Ok(output
+        .lines()
+        .filter_map(|line| {
+            let (id, value) = line.split_once('|')?;
+            Some((id.parse().ok()?, value.to_owned()))
+        })
+        .collect())
+}
+
 fn psql(root: &Path, database: &str, sql: &str) -> anyhow::Result<String> {
     let user = env::var("POSTGRES_USER").unwrap_or_else(|_| "pingcrm".to_owned());
     let mut command = Command::new("docker");

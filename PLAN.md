@@ -210,3 +210,27 @@ starts from.
   - Next session: implement that token mode in replay and the JSON corpus fixes, take the
     held-out baseline, then ask before a first `futago port "GET /api/tags"`. Ask the user to run
     `kekkai scope clear` first.
+- Handoff (2026-12-08, session 4, partial):
+  - `[app]` gained `auth` (`identity` default, `bearer`), `token_command`, `token_header` and `route_keys`
+    (`name = "table.column"`, names validated). Replay builds an authenticator: identity signer as before, or one
+    tinker run (`artisan tinker --execute`, shared `AppConfig::artisan` helper, also used by `routes sync`) that
+    prints `futago-token <id> <token>` per user; the same header goes to both apps.
+  - Corpus with `inertia = false`: `accept: application/json`, form bodies turned into JSON under the
+    FormRequest's `validationData()` root key (followed through `extends`), seeded ids 1/2 replaced by the
+    `route_keys` column read from the source database (`environment::seeded_column`).
+  - `futago.realworld.toml`: bearer via `App\Jwt\Generator::token(User::findOrFail({user_id}))`, header
+    `Authorization: Token {token}`, `slug = "articles.slug"`, `username = "users.username"`; `php_command` gained
+    `-e HOME=/tmp` because psysh cannot write `/.config/psysh` in `futago-realworld-legacy`.
+  - Numbers: RealWorld corpus 82 requests (43 train, 39 held-out). Held-out baseline with `--allow-writes`: 37 sent,
+    2 skipped (Ignition), 2 matched (`HEAD /docs/*` 404 on both), 35 mismatched, 21 writes on fresh copies. The
+    tokens work: `HEAD /api/user` 200, unauthenticated comment 401, deleting another user's article 403. Ping CRM
+    unchanged: regenerated corpus byte-identical, held-out replay 84 sent, 82 matched, 2 mismatched (`/img`), 43
+    writes, as in Step 6. 164 workspace tests pass, clippy and fmt clean. Port spend `$0`, active time about 40 min.
+    Environment left down.
+  - Gaps noted: RealWorld validates in FormRequests, so real-id writes carry no valid body (only the inline
+    `validate([...])` path builds one); the JWT `iat` equals `exp` (Carbon `addSeconds` mutates `$now`), PHP's
+    own behaviour that the port must copy; `token_command` runs in the setup container, not `futago-env-legacy`
+    (same `APP_KEY`, so the tokens are accepted).
+  - Next session: ask the user for a yes on a first `FUTAGO_CONFIG=futago.realworld.toml futago port "GET /api/tags"`
+    (estimate `$0.50`–`$1.50`, cap 3 attempts), then replay held-out and record the time and cost. Ask the user to
+    run `kekkai scope clear` first.

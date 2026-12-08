@@ -27,7 +27,7 @@ The crates, the `futago` binary, `futago.toml`, the `FUTAGO_*` environment varia
 | Plan 2, Step 3 — Reusable framework layer | Done: `futago-laravel` and `futago scaffold` provide shared redirects, Inertia, Sanctum, and error-view behavior; live parity is unchanged. |
 | Plan 2, Step 5 — Non-portable packages | Done: `futago assess` lists Glide and Ignition with the routes they reach and the decision recorded in `futago.toml` `[[packages]]`; `futago port` refuses while a package is undecided. `GET /img/{path}` is kept on PHP: held-out parity `42/42` (`100 %`), coverage `83/139` (`59.7 %`). |
 | Plan 2, Step 6 — Coverage | Done: `futago corpus` adds behaviour probes (anonymous on `auth` routes, signed-in on `guest` routes, wrong credentials, missing ids, list filters, validation cases). Rust now redirects guests to `/login` like Laravel's `auth` middleware. Held-out parity `81/81` (`100 %`), coverage `122/139` (`87.8 %`). |
-| Plan 2, Step 7 — Second app (sessions 1–2, partial) | RealWorld (Conduit) JSON API pinned in `apps/realworld-legacy` by `scripts/setup-realworld.sh` (Postgres `realworld`, PHP on `:8010`). `futago assess apps/realworld-legacy` with `FUTAGO_CONFIG=futago.realworld.toml`: 19/19 routes estimated portable, L5-Swagger and Ignition `keep_legacy`. Session 2: an `[app]` config section points every command at another app; `apps/realworld-next` scaffolded, `env up`/`env check` and `corpus` (82 requests) run on RealWorld. |
+| Plan 2, Step 7 — Second app (sessions 1–4, partial) | RealWorld (Conduit) JSON API pinned in `apps/realworld-legacy` by `scripts/setup-realworld.sh` (Postgres `realworld`, PHP on `:8010`). `futago assess apps/realworld-legacy` with `FUTAGO_CONFIG=futago.realworld.toml`: 19/19 routes estimated portable, L5-Swagger and Ignition `keep_legacy`. Session 2: an `[app]` config section points every command at another app; `apps/realworld-next` scaffolded, `env up`/`env check` and `corpus` (82 requests) run on RealWorld. Session 4: bearer tokens in replay and a JSON corpus; held-out baseline 2/37 before any port. |
 
 ## Observed prerequisites
 
@@ -222,9 +222,15 @@ corpus = ".futago/corpus"         # default corpus directory
 inertia = true                    # GET ports render an Inertia page; false for a JSON API (no page in the port scope)
 routes_file = "src/routes/web.rs" # route file of the port scope, relative to `next`
 handler_actions = []              # handler names the convention checker accepts besides the resource actions
+auth = "identity"                 # replay sends the proxy identity header; "bearer" asks PHP for a token instead
+# token_command = '…'             # bearer: PHP expression run in tinker, `{user_id}` replaced by the corpus user
+# token_header = "Authorization: Token {token}"   # bearer: header sent to both apps
+route_keys = {}                   # e.g. { slug = "articles.slug" }: probes use the seeded rows 1 and 2 by that column
 ```
 
-`futago.realworld.toml` sets it for RealWorld (`apps/realworld-legacy`, `apps/realworld-next`, database `realworld`, no identity secret, corpus `.futago/realworld/corpus`, `inertia = false`, ports in `src/routes/api.rs`, the PHP action names `list`, `feed`, `login`… allowed). `futago port` runs `scripts/check-next-conventions.py --source <next>/src --allow-action <name>…` with these values. The comparison database stays `.futago/comparisons.sqlite`, shared with the proxy.
+With `inertia = false`, `futago corpus` rewrites its requests for a JSON API: `accept: application/json`, form bodies sent as JSON under the root key the route's FormRequest validates (`validationData()` returning `$this->input('user')`, looked up through `extends`), and seeded ids replaced by the `route_keys` column read from the source database. With `auth = "bearer"`, `futago replay` runs `token_command` once in tinker (through `php_command` without host PHP) for every user of the selected records and sends the same PHP-issued token to both apps, so a port must accept PHP's tokens.
+
+`futago.realworld.toml` sets it for RealWorld (`apps/realworld-legacy`, `apps/realworld-next`, database `realworld`, no identity secret, corpus `.futago/realworld/corpus`, `inertia = false`, ports in `src/routes/api.rs`, the PHP action names `list`, `feed`, `login`… allowed, bearer tokens from `App\Jwt\Generator::token`, `slug` and `username` route keys). `futago port` runs `scripts/check-next-conventions.py --source <next>/src --allow-action <name>…` with these values. The comparison database stays `.futago/comparisons.sqlite`, shared with the proxy.
 
 Creating both copies takes less than a second; the first Laravel Rust start can take about 30 s if it has to compile. PHP runs in a second `futago-legacy` container with `APP_ENV=futago-legacy` and reads `apps/legacy/.env.futago-legacy` (generated), without changing `.env`. Ports are changed with `FUTAGO_ENV_LEGACY_PORT` and `FUTAGO_ENV_NEXT_PORT`; `FUTAGO_ENV_REFRESH_TEMPLATE=1` rebuilds the template after a new seed. State and log files are under `.futago/env/`.
 

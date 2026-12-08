@@ -9,13 +9,20 @@ ready_path = "/api/tags"
 check_tables = ["users", "articles", "comments", "tags", "article_tag", "article_favorite", "author_follower"]
 # JWT in a header, no Laravel session: the proxy identity secret does not apply.
 identity = false
-php_command = ["docker", "exec", "futago-realworld-legacy", "php"]
+# HOME=/tmp: tinker (replay tokens) needs a writable psysh config directory.
+php_command = ["docker", "exec", "-e", "HOME=/tmp", "futago-realworld-legacy", "php"]
 corpus = ".futago/realworld/corpus"
 # JSON API: no Inertia page; ports register in the stateless api group (`/api` prefix added by Laravel Rust).
 inertia = false
 routes_file = "src/routes/api.rs"
 # PHP controller actions kept as handler names, beyond the resource actions.
 handler_actions = ["list", "feed", "delete", "login", "register", "follow", "unfollow", "add", "remove"]
+# Own HS256 JWT (user decision, 2026-12-08): replay asks PHP for each user's token and sends it to both apps.
+auth = "bearer"
+token_command = 'App\Jwt\Generator::token(App\Models\User::findOrFail({user_id}))'
+token_header = "Authorization: Token {token}"
+# Routes bind these by column: probes use the seeded rows with ids 1 (train) and 2 (held-out).
+route_keys = { slug = "articles.slug", username = "users.username" }
 
 [upstreams]
 legacy = "http://127.0.0.1:8010"

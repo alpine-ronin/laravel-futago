@@ -18,7 +18,7 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::app::AppConfig;
+use crate::app::{AppConfig, AuthMode};
 
 const COMPARISON_DATABASE: &str = ".futago/comparisons.sqlite";
 const CORPUS_FORMAT_VERSION: u32 = 1;
@@ -173,6 +173,11 @@ pub(crate) fn run_corpus(options: CorpusOptions) -> anyhow::Result<()> {
         let path = resolve_path(&root, har_file);
         add_har_requests(&mut builder, &path, &routes)?;
     }
+    if !app.inertia {
+        let wrap_keys = json_wrap_keys(&legacy, &graph, &routes)?;
+        let route_values = route_key_values(&root, &app)?;
+        builder = as_json_api(builder, &wrap_keys, &route_values);
+    }
 
     let records = split_requests(builder, &routes)?;
     let output_directory = resolve_path(
@@ -310,14 +315,7 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         .context("could not create replay HTTP client")?;
     let mut legacy_cookies = prime_cookies(&client, legacy_url, &public_host).await;
     let mut next_cookies = prime_cookies(&client, next_url, &public_host).await;
-    let signer = identity_secret(&root.join(&app.legacy))?
-        .map(|secret| IdentitySigner::new(secret.into_bytes()))
-        .transpose()
-        .context("could not create identity signer")?;
-    ensure!(
-        signer.is_some() || records.iter().all(|record| record.user_id.is_none()),
-        "corpus contains authenticated requests but FUTAGO_IDENTITY_SECRET is unavailable"
-    );
+    let authenticator = authenticator(&root, &app, &records)?;
     let differ = Differ::new(config.diff).context("invalid diff configuration")?;
 
     fs::create_dir_all(root.join(".futago")).context("could not create .futago data directory")?;
@@ -345,7 +343,7 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
             legacy_url,
             &public_host,
             record,
-            signer.as_ref(),
+            &authenticator,
             &mut legacy_cookies,
         )
         .await;
@@ -354,7 +352,7 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
             next_url,
             &public_host,
             record,
-            signer.as_ref(),
+            &authenticator,
             &mut next_cookies,
         )
         .await;
@@ -994,6 +992,210 @@ fn seeded_split(sources: &BTreeSet<String>) -> Option<StoredSplit> {
             _ => None,
         }
     })
+}
+
+/// Root key each route's FormRequest validates under (`validationData()` returning
+/// `$this->input('user')`), looked up in the request class or the classes it extends.
+fn json_wrap_keys(
+    legacy: &Path,
+    graph: &PhpGraph,
+    routes: &[RouteSpec],
+) -> anyhow::Result<BTreeMap<String, String>> {
+    let mut keys = BTreeMap::new();
+    for request in graph.nodes.iter().filter(|node| {
+        node.kind == "class"
+            && node
+                .file
+                .as_deref()
+                .is_some_and(|file| file.contains("/Requests/"))
+    }) {
+        let Some(key) = inherited_wrap_key(legacy, graph, request)? else {
+            continue;
+        };
+        let handlers: BTreeSet<String> = graph
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.target == request.id
+                    && matches!(edge.relation.as_str(), "references" | "instantiates")
+            })
+            .map(|edge| normalize_handler(&edge.source))
+            .collect();
+        for route in routes.iter().filter(|route| {
+            route
+                .handlers
+                .iter()
+                .any(|handler| handlers.contains(handler))
+        }) {
+            keys.insert(route.pattern.clone(), key.clone());
+        }
+    }
+    Ok(keys)
+}
+
+fn inherited_wrap_key(
+    legacy: &Path,
+    graph: &PhpGraph,
+    request: &GraphNode,
+) -> anyhow::Result<Option<String>> {
+    let mut class = request;
+    // A FormRequest chain is short; the bound stops a cycle in a malformed graph.
+    for _ in 0..8 {
+        let Some(file) = class.file.as_deref() else {
+            return Ok(None);
+        };
+        let path = legacy.join(file);
+        if path.is_file() {
+            let source = fs::read_to_string(&path)
+                .with_context(|| format!("could not read FormRequest {}", path.display()))?;
+            if let Some(key) = validation_data_key(&source) {
+                return Ok(Some(key));
+            }
+        }
+        let Some(parent) = graph
+            .edges
+            .iter()
+            .find(|edge| edge.source == class.id && edge.relation == "extends")
+            .and_then(|edge| graph.nodes.iter().find(|node| node.id == edge.target))
+        else {
+            return Ok(None);
+        };
+        class = parent;
+    }
+    Ok(None)
+}
+
+fn validation_data_key(source: &str) -> Option<String> {
+    let body = &source[source.find("function validationData")?..];
+    let body = &body[..body.find('}').unwrap_or(body.len())];
+    let call = &body[body.find("input(")? + "input(".len()..];
+    let quote = call
+        .chars()
+        .next()
+        .filter(|first| matches!(first, '\'' | '"'))?;
+    let key = &call[1..];
+    let key = &key[..key.find(quote)?];
+    (!key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
+    .then(|| key.to_owned())
+}
+
+/// Seeded values of `[app] route_keys`, keyed by parameter name then by the id a probe would use.
+fn route_key_values(
+    root: &Path,
+    app: &AppConfig,
+) -> anyhow::Result<BTreeMap<String, BTreeMap<String, String>>> {
+    let ids = [TRAIN_SEEDED_ID, HELD_OUT_SEEDED_ID]
+        .map(|id| id.parse::<u64>().expect("seeded ids are numbers"));
+    let mut values = BTreeMap::new();
+    for (name, column) in &app.route_keys {
+        let (table, column) = column
+            .split_once('.')
+            .context("route key must name `table.column`")?;
+        let rows = crate::environment::seeded_column(root, app, table, column, &ids)
+            .with_context(|| format!("could not read route key `{name}` from `{table}`"))?;
+        ensure!(
+            rows.len() == ids.len(),
+            "route key `{name}` needs seeded {table} rows with ids {ids:?}"
+        );
+        values.insert(
+            name.clone(),
+            rows.into_iter()
+                .map(|(id, value)| (id.to_string(), value))
+                .collect(),
+        );
+    }
+    Ok(values)
+}
+
+/// Rewrites the corpus for a JSON API: JSON `accept`, form bodies sent as JSON under the route's
+/// FormRequest root key, and seeded ids replaced by the column the route binds.
+fn as_json_api(
+    builder: CorpusBuilder,
+    wrap_keys: &BTreeMap<String, String>,
+    route_values: &BTreeMap<String, BTreeMap<String, String>>,
+) -> CorpusBuilder {
+    let mut adapted = CorpusBuilder::default();
+    for draft in builder.requests.into_values() {
+        let mut headers = draft.headers;
+        if headers.contains_key("accept") {
+            headers.insert("accept".to_owned(), "application/json".to_owned());
+        }
+        let mut body = draft.body;
+        if headers.get("content-type").map(String::as_str)
+            == Some("application/x-www-form-urlencoded")
+        {
+            let fields = body.as_deref().map(form_to_json).unwrap_or_default();
+            let json = match wrap_keys.get(&draft.route) {
+                Some(key) => serde_json::json!({ key: fields }),
+                None => Value::Object(fields),
+            };
+            body = Some(json.to_string());
+            headers.insert("content-type".to_owned(), "application/json".to_owned());
+        }
+        let target = bind_route_keys(&draft.route, &draft.target, route_values);
+        for source in draft.sources {
+            adapted.add(
+                &draft.route,
+                &draft.method,
+                &target,
+                RequestMetadata {
+                    headers: headers.clone(),
+                    body: body.clone(),
+                    user_id: draft.user_id,
+                    source,
+                },
+            );
+        }
+    }
+    adapted
+}
+
+fn form_to_json(body: &str) -> serde_json::Map<String, Value> {
+    body.split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let decode = |part: &str| percent_decode(&part.replace('+', " "));
+            Some((decode(key)?, Value::String(decode(value)?)))
+        })
+        .collect()
+}
+
+fn bind_route_keys(
+    route: &str,
+    target: &str,
+    route_values: &BTreeMap<String, BTreeMap<String, String>>,
+) -> String {
+    let Some((_, pattern)) = route.split_once(' ') else {
+        return target.to_owned();
+    };
+    let (path, query) = match target.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (target, None),
+    };
+    if path.split('/').count() != pattern.split('/').count() {
+        return target.to_owned();
+    }
+    let path = path
+        .split('/')
+        .zip(pattern.split('/'))
+        .map(|(segment, part)| {
+            part.strip_prefix('{')
+                .and_then(|name| name.strip_suffix('}'))
+                .map(|name| name.trim_end_matches('?'))
+                .and_then(|name| route_values.get(name))
+                .and_then(|values| values.get(segment))
+                .map_or_else(
+                    || segment.to_owned(),
+                    |value| form_encode_component(value).replace('+', "%20"),
+                )
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    query.map_or_else(|| path.clone(), |query| format!("{path}?{query}"))
 }
 
 fn seeded_path(pattern: &str, seeded_id: &str) -> String {
@@ -1960,7 +2162,7 @@ async fn capture_request(
     base_url: &str,
     host: &HeaderValue,
     record: &CorpusRecord,
-    signer: Option<&IdentitySigner>,
+    authenticator: &Authenticator,
     cookies: &mut CookieJar,
 ) -> ReplayResponse {
     let started = Instant::now();
@@ -1979,12 +2181,22 @@ async fn capture_request(
         request = request.header(name, value);
     }
     request = request.header(reqwest::header::HOST, host.clone());
-    if let (Some(user_id), Some(signer)) = (record.user_id, signer) {
-        let issued_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |time| time.as_secs());
-        if let Ok(value) = HeaderValue::from_str(&signer.sign(user_id, issued_at)) {
-            request = request.header(IDENTITY_HEADER, value);
+    if let Some(user_id) = record.user_id {
+        match authenticator {
+            Authenticator::Anonymous => {}
+            Authenticator::Identity(signer) => {
+                let issued_at = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |time| time.as_secs());
+                if let Ok(value) = HeaderValue::from_str(&signer.sign(user_id, issued_at)) {
+                    request = request.header(IDENTITY_HEADER, value);
+                }
+            }
+            Authenticator::Bearer { name, values } => {
+                if let Some(value) = values.get(&user_id) {
+                    request = request.header(name.clone(), value.clone());
+                }
+            }
         }
     }
     if !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
@@ -2043,6 +2255,118 @@ async fn capture_request(
         response: CapturedResponse::new(status, headers, body, started.elapsed()),
         failed,
     }
+}
+
+/// How replay authenticates a record that carries a `user_id`.
+enum Authenticator {
+    /// No record is authenticated.
+    Anonymous,
+    Identity(IdentitySigner),
+    /// The PHP-issued token header of each user, the same for both apps.
+    Bearer {
+        name: HeaderName,
+        values: BTreeMap<u64, HeaderValue>,
+    },
+}
+
+fn authenticator(
+    root: &Path,
+    app: &AppConfig,
+    records: &[CorpusRecord],
+) -> anyhow::Result<Authenticator> {
+    let user_ids: BTreeSet<u64> = records.iter().filter_map(|record| record.user_id).collect();
+    match app.auth {
+        AuthMode::Identity => {
+            let signer = identity_secret(&root.join(&app.legacy))?
+                .map(|secret| IdentitySigner::new(secret.into_bytes()))
+                .transpose()
+                .context("could not create identity signer")?;
+            ensure!(
+                signer.is_some() || user_ids.is_empty(),
+                "corpus contains authenticated requests but FUTAGO_IDENTITY_SECRET is unavailable"
+            );
+            Ok(signer.map_or(Authenticator::Anonymous, Authenticator::Identity))
+        }
+        AuthMode::Bearer => {
+            let (name, template) = app
+                .token_header()
+                .context("auth = \"bearer\" needs a token_header")?;
+            let name = HeaderName::from_bytes(name.as_bytes())
+                .context("token_header has an invalid header name")?;
+            let tokens = issue_tokens(root, app, &user_ids)?;
+            let values = tokens
+                .into_iter()
+                .map(|(user_id, token)| {
+                    HeaderValue::from_str(&template.replace("{token}", &token))
+                        .map(|value| (user_id, value))
+                        .with_context(|| {
+                            format!("the token of user {user_id} is not a header value")
+                        })
+                })
+                .collect::<anyhow::Result<_>>()?;
+            Ok(Authenticator::Bearer { name, values })
+        }
+    }
+}
+
+/// Asks the PHP app for each user's token in one tinker run; the ids are numbers, so the
+/// generated PHP holds no corpus text.
+fn issue_tokens(
+    root: &Path,
+    app: &AppConfig,
+    user_ids: &BTreeSet<u64>,
+) -> anyhow::Result<BTreeMap<u64, String>> {
+    if user_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let expression = app
+        .token_command
+        .as_deref()
+        .context("auth = \"bearer\" needs a token_command")?;
+    let code = token_script(expression, user_ids);
+    let output = app.artisan(root, &["tinker", "--execute", &code])?;
+    ensure!(
+        output.status.success(),
+        "token_command failed in tinker: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let tokens = parse_tokens(&String::from_utf8_lossy(&output.stdout), user_ids);
+    let missing: Vec<_> = user_ids
+        .iter()
+        .filter(|user_id| !tokens.contains_key(user_id))
+        .collect();
+    ensure!(
+        missing.is_empty(),
+        "token_command returned no token for users {missing:?}"
+    );
+    Ok(tokens)
+}
+
+fn token_script(expression: &str, user_ids: &BTreeSet<u64>) -> String {
+    user_ids
+        .iter()
+        .map(|user_id| {
+            let expression = expression.replace("{user_id}", &user_id.to_string());
+            format!("echo 'futago-token {user_id} ', ({expression}), PHP_EOL;")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_tokens(output: &str, user_ids: &BTreeSet<u64>) -> BTreeMap<u64, String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.trim().split(' ');
+            let (Some("futago-token"), Some(user_id), Some(token), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                return None;
+            };
+            let user_id = user_id.parse().ok()?;
+            (user_ids.contains(&user_id) && !token.is_empty()).then(|| (user_id, token.to_owned()))
+        })
+        .collect()
 }
 
 fn failed_response(error: String, latency: Duration) -> ReplayResponse {
@@ -2159,17 +2483,18 @@ fn is_blocked_route(route: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use futago_diff::{BodyKind, DiffOutcome};
 
     use super::{
         BEHAVIOR_SOURCE, CorpusBuilder, PhpGraph, ProxyConfig, REAL_ID_SOURCE, RequestMetadata,
-        StoredSplit, VALIDATION_CASE_SOURCE, add_configured_routes, add_route_probes,
-        add_row_differences, contains_required_rule, is_blocked_route, method_source,
-        middleware_in_definition, php_http_calls, public_host, query_shape, quoted_strings,
-        required_form_fields, route_for, route_specs, sanitize_har_body, seeded_path,
-        split_requests, valid_value, validation_fields,
+        StoredSplit, VALIDATION_CASE_SOURCE, Value, add_configured_routes, add_route_probes,
+        add_row_differences, as_json_api, contains_required_rule, is_blocked_route, method_source,
+        middleware_in_definition, parse_tokens, php_http_calls, public_host, query_shape,
+        quoted_strings, request_headers, required_form_fields, route_for, route_specs,
+        sanitize_har_body, seeded_path, split_requests, token_script, valid_value,
+        validation_data_key, validation_fields,
     };
     use crate::rows::RowDifference;
 
@@ -2487,5 +2812,92 @@ class ContactsController
         );
         assert!(!outcome.matched);
         assert_eq!(outcome.differences[0].path, "rows/contacts/2/deleted_at");
+    }
+
+    #[test]
+    fn json_api_pass_wraps_form_bodies_and_binds_seeded_keys() {
+        let mut builder = CorpusBuilder::default();
+        builder.add(
+            "POST /api/users/login",
+            "POST",
+            "/api/users/login",
+            RequestMetadata {
+                headers: request_headers(true),
+                body: Some("email=not-an-email&password=a+b%21".to_owned()),
+                user_id: None,
+                source: "form-request-rules:x".to_owned(),
+            },
+        );
+        for target in [
+            "/api/articles/2",
+            "/api/articles/99999999?futago_corpus_variant=1",
+        ] {
+            builder.add(
+                "GET|HEAD /api/articles/{slug}",
+                "GET",
+                target,
+                RequestMetadata {
+                    headers: request_headers(false),
+                    body: None,
+                    user_id: Some(2),
+                    source: "behavior-probe:held-out".to_owned(),
+                },
+            );
+        }
+        let wrap_keys = BTreeMap::from([("POST /api/users/login".to_owned(), "user".to_owned())]);
+        let route_values = BTreeMap::from([(
+            "slug".to_owned(),
+            BTreeMap::from([("2".to_owned(), "quo vadis".to_owned())]),
+        )]);
+        let adapted = as_json_api(builder, &wrap_keys, &route_values);
+        let requests: Vec<_> = adapted.requests.values().collect();
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.headers["accept"] == "application/json")
+        );
+        let login = requests
+            .iter()
+            .find(|request| request.method == "POST")
+            .expect("login");
+        assert_eq!(login.headers["content-type"], "application/json");
+        assert_eq!(
+            serde_json::from_str::<Value>(login.body.as_deref().expect("body")).expect("json"),
+            serde_json::json!({"user": {"email": "not-an-email", "password": "a b!"}})
+        );
+        let targets: BTreeSet<_> = requests
+            .iter()
+            .map(|request| request.target.as_str())
+            .collect();
+        assert!(targets.contains("/api/articles/quo%20vadis"));
+        assert!(targets.contains("/api/articles/99999999?futago_corpus_variant=1"));
+    }
+
+    #[test]
+    fn reads_the_validation_data_root_key() {
+        let source = "class A { public function validationData() { return Arr::wrap($this->input('article')); } }";
+        assert_eq!(validation_data_key(source).as_deref(), Some("article"));
+        assert_eq!(
+            validation_data_key("class A { public function rules() {} }"),
+            None
+        );
+        assert_eq!(
+            validation_data_key("function validationData() { return $this->input($key); }"),
+            None
+        );
+    }
+
+    #[test]
+    fn token_script_and_parsing_keep_only_requested_numeric_users() {
+        let users = BTreeSet::from([1, 2]);
+        assert_eq!(
+            token_script("Token::for(User::find({user_id}))", &BTreeSet::from([7])),
+            "echo 'futago-token 7 ', (Token::for(User::find(7))), PHP_EOL;"
+        );
+        let tokens = parse_tokens(
+            "Psy noise\nfutago-token 1 abc.def\nfutago-token 3 zzz\nfutago-token 2 x y\n",
+            &users,
+        );
+        assert_eq!(tokens, BTreeMap::from([(1, "abc.def".to_owned())]));
     }
 }

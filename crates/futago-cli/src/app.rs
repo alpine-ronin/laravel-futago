@@ -3,8 +3,10 @@
 //! Every field defaults to Ping CRM's layout, so a configuration without `[app]` keeps working.
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    process::{Command, Output},
 };
 
 use anyhow::{Context, ensure};
@@ -37,6 +39,26 @@ pub(crate) struct AppConfig {
     pub(crate) routes_file: PathBuf,
     /// Handler names allowed besides the resource actions, such as the PHP controller's own `feed` or `login`.
     pub(crate) handler_actions: Vec<String>,
+    /// How replay authenticates a corpus request that carries a `user_id`.
+    pub(crate) auth: AuthMode,
+    /// With `auth = "bearer"`: PHP expression run in tinker that returns the token of `{user_id}`.
+    pub(crate) token_command: Option<String>,
+    /// With `auth = "bearer"`: header sent to both apps, `Name: value` holding `{token}`.
+    pub(crate) token_header: Option<String>,
+    /// Route parameters bound by a column other than the id, as `name = "table.column"`: the corpus
+    /// probes the seeded row whose id it would have used.
+    pub(crate) route_keys: BTreeMap<String, String>,
+}
+
+/// How replay proves who sends an authenticated request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum AuthMode {
+    /// The proxy's signed identity header, read by both apps' session layer.
+    #[default]
+    Identity,
+    /// A token the PHP app issues, sent in `token_header` to both apps.
+    Bearer,
 }
 
 impl Default for AppConfig {
@@ -57,6 +79,10 @@ impl Default for AppConfig {
             inertia: true,
             routes_file: PathBuf::from("src/routes/web.rs"),
             handler_actions: Vec::new(),
+            auth: AuthMode::Identity,
+            token_command: None,
+            token_header: None,
+            route_keys: BTreeMap::new(),
         }
     }
 }
@@ -135,7 +161,71 @@ impl AppConfig {
                 "handler action `{action}` must use lower snake_case"
             );
         }
+        if app.auth == AuthMode::Bearer {
+            ensure!(
+                app.token_command
+                    .as_deref()
+                    .is_some_and(|command| command.contains("{user_id}")),
+                "auth = \"bearer\" needs a token_command holding `{{user_id}}`"
+            );
+            ensure!(
+                app.token_header().is_some(),
+                "auth = \"bearer\" needs a token_header `Name: value` holding `{{token}}`"
+            );
+        }
+        for (name, column) in &app.route_keys {
+            ensure!(
+                is_identifier(name),
+                "route key `{name}` must use ASCII letters, digits or `_`"
+            );
+            ensure!(
+                column
+                    .split_once('.')
+                    .is_some_and(|(table, column)| is_identifier(table) && is_identifier(column)),
+                "route key `{name}` must name `table.column`"
+            );
+        }
         Ok(app)
+    }
+
+    /// The bearer header's name and value template, split from `token_header`.
+    pub(crate) fn token_header(&self) -> Option<(&str, &str)> {
+        let (name, value) = self.token_header.as_deref()?.split_once(':')?;
+        let (name, value) = (name.trim(), value.trim());
+        (!name.is_empty()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && value.contains("{token}"))
+        .then_some((name, value))
+    }
+
+    /// Runs `php artisan <arguments>` in the PHP application, on the host or through `php_command`.
+    pub(crate) fn artisan(&self, root: &Path, arguments: &[&str]) -> anyhow::Result<Output> {
+        let mut command = if php_is_available() {
+            let mut command = Command::new("php");
+            command.current_dir(root.join(&self.legacy));
+            command
+        } else {
+            let (program, prefix) = self
+                .php_command
+                .split_first()
+                .context("php_command must name a program")?;
+            let mut command = Command::new(program);
+            command.current_dir(root).args(prefix);
+            command
+        };
+        command
+            .arg("artisan")
+            .args(arguments)
+            .output()
+            .with_context(|| {
+                format!(
+                    "could not run `php artisan {}`; install PHP or make `{}` work",
+                    arguments.first().copied().unwrap_or_default(),
+                    self.php_command.join(" ")
+                )
+            })
     }
 
     /// The phpgraph output directory of the PHP application.
@@ -164,11 +254,25 @@ impl AppConfig {
     }
 }
 
+fn is_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn php_is_available() -> bool {
+    Command::new("php")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
-    use super::AppConfig;
+    use super::{AppConfig, AuthMode};
 
     #[test]
     fn missing_app_table_keeps_ping_crm_layout() {
@@ -201,5 +305,25 @@ mod tests {
         assert!(AppConfig::from_toml("[app]\nlegacy_dir = \"x\"\n").is_err());
         assert!(AppConfig::from_toml("[app]\nroutes_file = \"src/routes/../app.rs\"\n").is_err());
         assert!(AppConfig::from_toml("[app]\nhandler_actions = [\"Feed\"]\n").is_err());
+        assert!(AppConfig::from_toml("[app]\nroute_keys = { slug = \"articles\" }\n").is_err());
+        assert!(AppConfig::from_toml("[app]\nroute_keys = { slug = \"a.b;c\" }\n").is_err());
+    }
+
+    #[test]
+    fn bearer_auth_needs_a_token_command_and_header() {
+        assert!(AppConfig::from_toml("[app]\nauth = \"bearer\"\n").is_err());
+        assert!(
+            AppConfig::from_toml(
+                "[app]\nauth = \"bearer\"\ntoken_command = \"t({user_id})\"\ntoken_header = \"Authorization Token\"\n"
+            )
+            .is_err()
+        );
+        let app = AppConfig::from_toml(
+            "[app]\nauth = \"bearer\"\ntoken_command = \"t({user_id})\"\ntoken_header = \"Authorization: Token {token}\"\nroute_keys = { slug = \"articles.slug\" }\n",
+        )
+        .expect("app");
+        assert_eq!(app.auth, AuthMode::Bearer);
+        assert_eq!(app.token_header(), Some(("Authorization", "Token {token}")));
+        assert_eq!(app.route_keys["slug"], "articles.slug");
     }
 }
