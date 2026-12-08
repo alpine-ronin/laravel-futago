@@ -13,6 +13,16 @@ rollback_window_requests = 20
 rollback_min_requests = 5
 rollback_error_rate_percent = 50
 
+# Decision per non-portable package, read by `futago assess` and enforced by `futago port`:
+# port (by hand), keep_legacy (its routes stay on PHP) or exclude (dropped from the migration).
+[[packages]]
+name = "league/glide-symfony"
+decision = "keep_legacy"
+
+[[packages]]
+name = "spatie/laravel-ignition"
+decision = "keep_legacy"
+
 [[routes]]
 pattern = "GET|HEAD /"
 mode = "shadow"
@@ -63,6 +73,7 @@ mode = "legacy"
 [[routes]]
 pattern = "GET|HEAD /img/{path}"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "GET|HEAD /login"

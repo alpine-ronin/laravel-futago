@@ -5,8 +5,9 @@ use std::{
     process::Command,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{Context, bail, ensure};
 use futago_graph::{GraphNode, PhpGraph};
+use serde::Deserialize;
 use serde_json::Value;
 
 const GRAPH_DIRECTORY: &str = "phpgraph-out";
@@ -39,13 +40,134 @@ const GRAPH_RELATIONS: &[&str] = &[
     "implements",
 ];
 
+/// A Composer package with no Laravel Rust equivalent, and how to find the routes it reaches.
+struct NonPortablePackage {
+    name: &'static str,
+    reason: &'static str,
+    /// Blocks every route until a decision is recorded, because its effect is not route-local.
+    project_wide: bool,
+    /// Path prefixes of routes the package registers itself (absent from phpgraph).
+    path_prefixes: &'static [&'static str],
+    /// Namespace searched in the PHP files reachable from a route handler.
+    source_marker: Option<&'static str>,
+}
+
+const NON_PORTABLE_PACKAGES: &[NonPortablePackage] = &[
+    NonPortablePackage {
+        name: "league/glide-symfony",
+        reason: "Glide's on-the-fly image transformation has no Laravel Rust equivalent in the bento reference",
+        project_wide: false,
+        path_prefixes: &[],
+        source_marker: Some("League\\Glide\\"),
+    },
+    NonPortablePackage {
+        name: "spatie/laravel-ignition",
+        reason: "Ignition's debug error pages and solution runner are a PHP development tool, not application behaviour",
+        project_wide: false,
+        path_prefixes: &["/_ignition/"],
+        source_marker: None,
+    },
+    NonPortablePackage {
+        name: "livewire/livewire",
+        reason: "Livewire's server-driven component runtime has no Laravel Rust equivalent in the local bento capability reference.",
+        project_wide: true,
+        path_prefixes: &["/livewire/"],
+        source_marker: Some("Livewire\\"),
+    },
+    NonPortablePackage {
+        name: "filament/filament",
+        reason: "Filament is a PHP admin-panel runtime and is not represented by Laravel Rust routes or components.",
+        project_wide: true,
+        path_prefixes: &["/filament/"],
+        source_marker: Some("Filament\\"),
+    },
+    NonPortablePackage {
+        name: "laravel/nova",
+        reason: "Nova is a PHP admin-panel runtime and is not represented by Laravel Rust routes or components.",
+        project_wide: true,
+        path_prefixes: &["/nova/", "/nova-api/"],
+        source_marker: Some("Laravel\\Nova\\"),
+    },
+];
+
+/// The decision recorded in `futago.toml` for a non-portable package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PackageDecision {
+    /// The routes are ported by hand; the package no longer blocks them.
+    Port,
+    /// The routes stay served by PHP (`keep_legacy = true` on each route).
+    KeepLegacy,
+    /// The routes are dropped from the migration and never ported.
+    Exclude,
+}
+
+impl PackageDecision {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Port => "port",
+            Self::KeepLegacy => "keep_legacy",
+            Self::Exclude => "exclude",
+        }
+    }
+}
+
+/// The parts of `futago.toml` the assessment reads; other tables are ignored here.
+#[derive(Debug, Default, Deserialize)]
+struct MigrationConfig {
+    #[serde(default)]
+    packages: Vec<PackageEntry>,
+    #[serde(default)]
+    routes: Vec<ConfigRoute>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PackageEntry {
+    name: String,
+    decision: PackageDecision,
+}
+
+#[derive(Debug, Deserialize)]
+struct ConfigRoute {
+    pattern: String,
+    #[serde(default)]
+    keep_legacy: bool,
+}
+
+impl MigrationConfig {
+    fn decision(&self, package: &str) -> Option<PackageDecision> {
+        self.packages
+            .iter()
+            .find(|entry| entry.name == package)
+            .map(|entry| entry.decision)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RouteStatus {
+    Portable,
+    Blocked,
+    KeptOnPhp,
+    Excluded,
+}
+
 #[derive(Debug)]
 struct RouteAssessment {
     label: String,
     alias: Option<String>,
     handler: Option<String>,
-    portable: bool,
+    status: RouteStatus,
     reason: String,
+}
+
+#[derive(Debug)]
+struct PackageFinding {
+    name: String,
+    dev: bool,
+    reason: String,
+    decision: Option<PackageDecision>,
+    routes: BTreeSet<String>,
+    warnings: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -55,7 +177,18 @@ struct Assessment {
     laravel_rust_version: String,
     routes: Vec<RouteAssessment>,
     package_blockers: BTreeMap<String, String>,
+    packages: Vec<PackageFinding>,
     dev_dependency_count: usize,
+}
+
+impl Assessment {
+    fn undecided_packages(&self) -> Vec<&str> {
+        self.packages
+            .iter()
+            .filter(|package| package.decision.is_none())
+            .map(|package| package.name.as_str())
+            .collect()
+    }
 }
 
 pub(crate) fn run_assess(php_path: &Path) -> anyhow::Result<()> {
@@ -65,6 +198,36 @@ pub(crate) fn run_assess(php_path: &Path) -> anyhow::Result<()> {
     } else {
         root.join(php_path)
     };
+    let assessment = assess_path(&root, &app_root, php_path.display().to_string())?;
+    print!("{}", format_assessment(&assessment));
+    Ok(())
+}
+
+/// Refuses to port a route before every non-portable package has a decision, or when a
+/// decision keeps the route on PHP or excludes it.
+pub(crate) fn ensure_route_decided(root: &Path, route_label: &str) -> anyhow::Result<()> {
+    let app_root = root.join(crate::LEGACY_DIRECTORY);
+    let assessment = assess_path(root, &app_root, crate::LEGACY_DIRECTORY.to_owned())?;
+    let undecided = assessment.undecided_packages();
+    ensure!(
+        undecided.is_empty(),
+        "non-portable package(s) without a decision: {}; run `futago assess {}` and record `port`, `keep_legacy` or `exclude` for each in a [[packages]] entry of {} before porting",
+        undecided.join(", "),
+        crate::LEGACY_DIRECTORY,
+        crate::commands::config_path().display()
+    );
+    if let Some(route) = assessment
+        .routes
+        .iter()
+        .find(|route| route.label == route_label)
+        && matches!(route.status, RouteStatus::KeptOnPhp | RouteStatus::Excluded)
+    {
+        bail!("route `{route_label}` is not ported: {}", route.reason);
+    }
+    Ok(())
+}
+
+fn assess_path(root: &Path, app_root: &Path, app_path: String) -> anyhow::Result<Assessment> {
     ensure!(
         app_root.is_dir(),
         "PHP application directory does not exist: {}",
@@ -79,10 +242,10 @@ pub(crate) fn run_assess(php_path: &Path) -> anyhow::Result<()> {
     .with_context(|| format!("invalid Composer JSON in {}", composer_path.display()))?;
 
     let graph_path = app_root.join(GRAPH_DIRECTORY).join("graph.json");
-    if crate::graph_is_stale(&app_root, &graph_path)? {
+    if crate::graph_is_stale(app_root, &graph_path)? {
         let output = Command::new("phpgraph")
             .arg("build")
-            .arg(&app_root)
+            .arg(app_root)
             .arg("-o")
             .arg(app_root.join(GRAPH_DIRECTORY))
             .output()
@@ -98,15 +261,39 @@ pub(crate) fn run_assess(php_path: &Path) -> anyhow::Result<()> {
     let graph = PhpGraph::from_path(&graph_path)
         .with_context(|| format!("could not load phpgraph output at {}", graph_path.display()))?;
     let laravel_rust_version = read_laravel_rust_version(&root.join(RUST_LOCK_FILE))?;
-    let assessment = assess_application(
-        &app_root,
-        php_path.display().to_string(),
+    let config = read_migration_config(&root.join(crate::commands::config_path()))?;
+    assess_application(
+        app_root,
+        app_path,
         &composer,
         &graph,
         &laravel_rust_version,
-    )?;
-    print!("{}", format_assessment(&assessment));
-    Ok(())
+        &config,
+    )
+}
+
+fn read_migration_config(path: &Path) -> anyhow::Result<MigrationConfig> {
+    let source = match fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(MigrationConfig::default());
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("could not read {}", path.display()));
+        }
+    };
+    let config: MigrationConfig = toml::from_str(&source)
+        .with_context(|| format!("invalid package decisions in {}", path.display()))?;
+    let mut names = BTreeSet::new();
+    for entry in &config.packages {
+        ensure!(
+            names.insert(entry.name.as_str()),
+            "duplicate [[packages]] entry `{}` in {}",
+            entry.name,
+            path.display()
+        );
+    }
+    Ok(config)
 }
 
 fn read_laravel_rust_version(lock_path: &Path) -> anyhow::Result<String> {
@@ -137,10 +324,26 @@ fn assess_application(
     composer: &Value,
     graph: &PhpGraph,
     laravel_rust_version: &str,
+    config: &MigrationConfig,
 ) -> anyhow::Result<Assessment> {
     let require = dependency_names(composer, "require")?;
-    let dev_dependency_count = dependency_names(composer, "require-dev")?.len();
-    let package_blockers = package_blockers(&require);
+    let require_dev = dependency_names(composer, "require-dev")?;
+    let package_blockers = package_blockers(&require, config);
+    let present_packages: Vec<&NonPortablePackage> = NON_PORTABLE_PACKAGES
+        .iter()
+        .filter(|package| require.contains(package.name) || require_dev.contains(package.name))
+        .collect();
+    let mut packages: Vec<PackageFinding> = present_packages
+        .iter()
+        .map(|package| PackageFinding {
+            name: package.name.to_owned(),
+            dev: !require.contains(package.name),
+            reason: package.reason.to_owned(),
+            decision: config.decision(package.name),
+            routes: BTreeSet::new(),
+            warnings: Vec::new(),
+        })
+        .collect();
     let graph_nodes: HashMap<&str, &GraphNode> = graph
         .nodes
         .iter()
@@ -156,44 +359,167 @@ fn assess_application(
             .map(|edge| edge.target.as_str())
             .collect();
         let handler = (handlers.len() == 1).then(|| handlers[0].to_owned());
-        let reason = if handlers.is_empty() {
-            Some("phpgraph did not resolve a route handler".to_owned())
-        } else if handlers.len() > 1 {
-            Some(format!(
-                "phpgraph resolved multiple handlers: {}",
-                handlers.join(", ")
-            ))
-        } else if !package_blockers.is_empty() {
-            Some(format!(
-                "project-level Composer blocker(s): {}",
-                package_blockers
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))
-        } else if is_image_route(node, handlers[0]) {
-            Some(image_route_blocker(&require, laravel_rust_version))
-        } else {
-            raw_sql_blocker(app_root, handlers[0], graph, &graph_nodes)?
+        let sources = match handler.as_deref() {
+            Some(handler) => read_reachable_sources(app_root, handler, graph, &graph_nodes)?,
+            None => Vec::new(),
         };
+        let path = route_path(&node.label);
+        let reaching: Vec<usize> = present_packages
+            .iter()
+            .enumerate()
+            .filter(|(_, package)| {
+                package
+                    .path_prefixes
+                    .iter()
+                    .any(|prefix| path.starts_with(prefix))
+                    || (package.name == "league/glide-symfony"
+                        && handler
+                            .as_deref()
+                            .is_some_and(|handler| is_image_route(node, handler)))
+                    || package.source_marker.is_some_and(|marker| {
+                        sources.iter().any(|(_, source)| source.contains(marker))
+                    })
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for index in &reaching {
+            packages[*index].routes.insert(node.label.clone());
+        }
 
-        let (portable, reason) = match reason {
-            Some(reason) => (false, reason),
-            None => (
-                true,
-                portable_reason(node, handlers[0], laravel_rust_version),
-            ),
+        let decided = |wanted: PackageDecision| {
+            reaching
+                .iter()
+                .map(|index| &packages[*index])
+                .find(|package| package.decision == Some(wanted))
+                .map(|package| package.name.clone())
+        };
+        let undecided: Vec<&str> = reaching
+            .iter()
+            .map(|index| &packages[*index])
+            .filter(|package| package.decision.is_none())
+            .map(|package| package.name.as_str())
+            .collect();
+        let ported: Vec<&str> = reaching
+            .iter()
+            .map(|index| &packages[*index])
+            .filter(|package| package.decision == Some(PackageDecision::Port))
+            .map(|package| package.name.as_str())
+            .collect();
+
+        let (status, reason) = if let Some(package) = decided(PackageDecision::KeepLegacy) {
+            (
+                RouteStatus::KeptOnPhp,
+                format!("kept on PHP by the `keep_legacy` decision for {package}"),
+            )
+        } else if let Some(package) = decided(PackageDecision::Exclude) {
+            (
+                RouteStatus::Excluded,
+                format!("excluded from the migration by the decision for {package}"),
+            )
+        } else {
+            let blocker = if handlers.is_empty() {
+                Some("phpgraph did not resolve a route handler".to_owned())
+            } else if handlers.len() > 1 {
+                Some(format!(
+                    "phpgraph resolved multiple handlers: {}",
+                    handlers.join(", ")
+                ))
+            } else if !package_blockers.is_empty() {
+                Some(format!(
+                    "project-level Composer blocker(s): {}",
+                    package_blockers
+                        .keys()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            } else if !undecided.is_empty() {
+                Some(format!(
+                    "reached by non-portable package(s) {} without a decision (port, keep_legacy or exclude){}",
+                    undecided.join(", "),
+                    if is_image_route(node, handlers[0]) {
+                        format!("; {}", image_route_blocker(&require, laravel_rust_version))
+                    } else {
+                        String::new()
+                    }
+                ))
+            } else if ported.is_empty() && is_image_route(node, handlers[0]) {
+                Some(image_route_blocker(&require, laravel_rust_version))
+            } else {
+                raw_sql_in(&sources)
+            };
+            match blocker {
+                Some(reason) => (RouteStatus::Blocked, reason),
+                None => {
+                    let mut reason = portable_reason(node, handlers[0], laravel_rust_version);
+                    if !ported.is_empty() {
+                        reason
+                            .push_str(&format!("; manual port decided for {}", ported.join(", ")));
+                    }
+                    (RouteStatus::Portable, reason)
+                }
+            }
         };
         routes.push(RouteAssessment {
             label: node.label.clone(),
             alias: node.alias.clone(),
             handler,
-            portable,
+            status,
             reason,
         });
     }
     routes.sort_by(|left, right| left.label.cmp(&right.label));
+
+    let graph_paths: BTreeSet<&str> = routes
+        .iter()
+        .map(|route| route_path(&route.label))
+        .collect();
+    for (package, finding) in present_packages.iter().zip(packages.iter_mut()) {
+        for route in config.routes.iter().filter(|route| {
+            let path = route_path(&route.pattern);
+            !graph_paths.contains(path)
+                && package
+                    .path_prefixes
+                    .iter()
+                    .any(|prefix| path.starts_with(prefix))
+        }) {
+            finding.routes.insert(route.pattern.clone());
+        }
+        if finding.decision == Some(PackageDecision::KeepLegacy) {
+            let reached_paths: BTreeSet<&str> = finding
+                .routes
+                .iter()
+                .map(|route| route_path(route))
+                .collect();
+            for route in config.routes.iter().filter(|route| {
+                !route.keep_legacy && reached_paths.contains(route_path(&route.pattern))
+            }) {
+                finding.warnings.push(format!(
+                    "route `{}` in futago.toml should carry keep_legacy = true",
+                    route.pattern
+                ));
+            }
+        }
+    }
+
+    for package in &require {
+        let uncatalogued = !(package == "php"
+            || package.starts_with("ext-")
+            || KNOWN_RUNTIME_PACKAGES.contains(&package.as_str())
+            || NON_PORTABLE_PACKAGES
+                .iter()
+                .any(|candidate| candidate.name == package));
+        if uncatalogued {
+            packages.push(PackageFinding {
+                name: package.clone(),
+                dev: false,
+                reason: "no versioned Laravel Rust capability mapping is known; the routes it reaches cannot be inferred".to_owned(),
+                decision: config.decision(package),
+                routes: BTreeSet::new(),
+                warnings: Vec::new(),
+            });
+        }
+    }
 
     Ok(Assessment {
         app_path,
@@ -206,8 +532,13 @@ fn assess_application(
         laravel_rust_version: laravel_rust_version.to_owned(),
         routes,
         package_blockers,
-        dev_dependency_count,
+        packages,
+        dev_dependency_count: require_dev.len(),
     })
+}
+
+fn route_path(label: &str) -> &str {
+    label.split_once(' ').map_or(label, |(_, path)| path)
 }
 
 fn dependency_names(composer: &Value, section: &str) -> anyhow::Result<BTreeSet<String>> {
@@ -220,24 +551,23 @@ fn dependency_names(composer: &Value, section: &str) -> anyhow::Result<BTreeSet<
     Ok(packages.keys().cloned().collect())
 }
 
-fn package_blockers(require: &BTreeSet<String>) -> BTreeMap<String, String> {
+fn package_blockers(
+    require: &BTreeSet<String>,
+    config: &MigrationConfig,
+) -> BTreeMap<String, String> {
     let mut blockers = BTreeMap::new();
     for package in require {
-        if package == "php" || package.starts_with("ext-") {
+        if package == "php" || package.starts_with("ext-") || config.decision(package).is_some() {
             continue;
         }
-        let reason = match package.as_str() {
-            "livewire/livewire" => Some(
-                "Livewire's server-driven component runtime has no Laravel Rust equivalent in the local bento capability reference.",
-            ),
-            "filament/filament" => Some(
-                "Filament is a PHP admin-panel runtime and is not represented by Laravel Rust routes or components.",
-            ),
-            "laravel/nova" => Some(
-                "Nova is a PHP admin-panel runtime and is not represented by Laravel Rust routes or components.",
-            ),
-            known if KNOWN_RUNTIME_PACKAGES.contains(&known) => None,
-            _ => Some(
+        let catalogued = NON_PORTABLE_PACKAGES
+            .iter()
+            .find(|candidate| candidate.name == package);
+        let reason = match catalogued {
+            Some(candidate) if candidate.project_wide => Some(candidate.reason),
+            Some(_) => None,
+            None if KNOWN_RUNTIME_PACKAGES.contains(&package.as_str()) => None,
+            None => Some(
                 "no versioned Laravel Rust capability mapping is known; route usage cannot be safely inferred from Composer alone.",
             ),
         };
@@ -271,36 +601,43 @@ fn image_route_blocker(require: &BTreeSet<String>, laravel_rust_version: &str) -
     )
 }
 
-fn raw_sql_blocker(
+/// Reads the PHP files reachable from a handler through phpgraph relations, as (file, source).
+fn read_reachable_sources(
     app_root: &Path,
     handler: &str,
     graph: &PhpGraph,
     graph_nodes: &HashMap<&str, &GraphNode>,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Vec<(String, String)>> {
+    let mut sources = Vec::new();
     for source_file in reachable_source_files(handler, graph, graph_nodes) {
         let Some(path) = php_source_path(app_root, &source_file) else {
             continue;
         };
-        let source = match fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+        match fs::read_to_string(&path) {
+            Ok(source) => sources.push((source_file, source)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(error)
                     .with_context(|| format!("could not read PHP source {}", path.display()));
             }
-        };
-        if let Some(marker) = RAW_SQL_MARKERS
-            .iter()
-            .find(|marker| source.contains(**marker))
-        {
-            return Ok(Some(format!(
-                "handler dependency uses `{}` in {} and needs manual SQL translation",
-                marker.trim_end_matches('('),
-                source_file
-            )));
         }
     }
-    Ok(None)
+    Ok(sources)
+}
+
+fn raw_sql_in(sources: &[(String, String)]) -> Option<String> {
+    sources.iter().find_map(|(source_file, source)| {
+        RAW_SQL_MARKERS
+            .iter()
+            .find(|marker| source.contains(**marker))
+            .map(|marker| {
+                format!(
+                    "handler dependency uses `{}` in {} and needs manual SQL translation",
+                    marker.trim_end_matches('('),
+                    source_file
+                )
+            })
+    })
 }
 
 fn reachable_source_files(
@@ -385,19 +722,25 @@ fn adaptation_note(route: &GraphNode) -> Option<&'static str> {
 }
 
 fn format_assessment(assessment: &Assessment) -> String {
-    let portable = assessment
-        .routes
-        .iter()
-        .filter(|route| route.portable)
-        .count();
-    let blocked = assessment.routes.len() - portable;
-    let share = if assessment.routes.is_empty() {
+    let count = |status: RouteStatus| {
+        assessment
+            .routes
+            .iter()
+            .filter(|route| route.status == status)
+            .count()
+    };
+    let portable = count(RouteStatus::Portable);
+    let blocked = count(RouteStatus::Blocked);
+    let kept = count(RouteStatus::KeptOnPhp);
+    let excluded = count(RouteStatus::Excluded);
+    let to_migrate = portable + blocked;
+    let share = if to_migrate == 0 {
         0.0
     } else {
-        portable as f64 * 100.0 / assessment.routes.len() as f64
+        portable as f64 * 100.0 / to_migrate as f64
     };
     let mut output = format!(
-        "Feasibility assessment: {}\nphpgraph: {} | Laravel Rust: {} (apps/next/Cargo.lock; bento)\nRoutes: {} | portable: {portable} ({share:.1}%) | blocked: {blocked}\n",
+        "Feasibility assessment: {}\nphpgraph: {} | Laravel Rust: {} (apps/next/Cargo.lock; bento)\nRoutes: {} | to migrate: {to_migrate} | portable: {portable} ({share:.1}%) | blocked: {blocked} | kept on PHP: {kept} | excluded: {excluded}\n",
         assessment.app_path,
         assessment.phpgraph_version,
         assessment.laravel_rust_version,
@@ -415,12 +758,48 @@ fn format_assessment(assessment: &Assessment) -> String {
             output.push_str(&format!("  - {package}: {reason}\n"));
         }
     }
+    if !assessment.packages.is_empty() {
+        output.push_str(
+            "Non-portable packages (decision per package in futago.toml [[packages]]: port, keep_legacy or exclude):\n",
+        );
+        for package in &assessment.packages {
+            let decision = package
+                .decision
+                .map_or("DECISION NEEDED", PackageDecision::label);
+            let dev = if package.dev { " (require-dev)" } else { "" };
+            let routes = if package.routes.is_empty() {
+                "no route found".to_owned()
+            } else {
+                package
+                    .routes
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            output.push_str(&format!(
+                "  - {}{dev}: {decision} | routes: {routes}\n    {}\n",
+                package.name, package.reason
+            ));
+            for warning in &package.warnings {
+                output.push_str(&format!("    warning: {warning}\n"));
+            }
+        }
+        let undecided = assessment.undecided_packages();
+        if !undecided.is_empty() {
+            output.push_str(&format!(
+                "Decision needed before `futago port`: {}\n",
+                undecided.join(", ")
+            ));
+        }
+    }
     output.push_str("Route assessment (portable is an estimate, not proven parity):\n");
     for route in &assessment.routes {
-        let status = if route.portable {
-            "PORTABLE"
-        } else {
-            "BLOCKED"
+        let status = match route.status {
+            RouteStatus::Portable => "PORTABLE",
+            RouteStatus::Blocked => "BLOCKED",
+            RouteStatus::KeptOnPhp => "KEPT_ON_PHP",
+            RouteStatus::Excluded => "EXCLUDED",
         };
         let alias = route
             .alias
@@ -450,7 +829,10 @@ mod tests {
     use futago_graph::{GraphEdge, GraphMeta, GraphNode, PhpGraph};
     use serde_json::{Value, json};
 
-    use super::{RouteAssessment, assess_application, format_assessment, raw_sql_blocker};
+    use super::{
+        MigrationConfig, RouteAssessment, RouteStatus, assess_application, format_assessment,
+        raw_sql_in, read_migration_config, read_reachable_sources,
+    };
 
     fn graph(routes: &[(&str, &str, Option<&str>)]) -> PhpGraph {
         let mut nodes = Vec::new();
@@ -494,12 +876,18 @@ mod tests {
     }
 
     fn analyze(composer: Value, graph: &PhpGraph) -> super::Assessment {
+        analyze_with(composer, graph, "")
+    }
+
+    fn analyze_with(composer: Value, graph: &PhpGraph, config: &str) -> super::Assessment {
+        let config: MigrationConfig = toml::from_str(config).expect("valid decisions");
         assess_application(
             Path::new("/nonexistent/php-app"),
             "fixture".to_owned(),
             &composer,
             graph,
             "0.2.0",
+            &config,
         )
         .expect("assessment should succeed")
     }
@@ -541,12 +929,15 @@ mod tests {
         let assessment = analyze(composer, &graph);
 
         assert_eq!(assessment.routes.len(), 2);
-        assert!(route(&assessment, "GET /").portable);
+        assert_eq!(route(&assessment, "GET /").status, RouteStatus::Portable);
         let image = route(&assessment, "GET /img/{path}");
-        assert!(!image.portable);
+        assert_eq!(image.status, RouteStatus::Blocked);
         assert!(image.reason.contains("league/glide-symfony"));
         assert!(image.reason.contains("ext-gd"));
-        assert!(format_assessment(&assessment).contains("portable: 1 (50.0%)"));
+        let report = format_assessment(&assessment);
+        assert!(report.contains("portable: 1 (50.0%)"));
+        assert!(report.contains("league/glide-symfony: DECISION NEEDED | routes: GET /img/{path}"));
+        assert_eq!(assessment.undecided_packages(), ["league/glide-symfony"]);
     }
 
     #[test]
@@ -564,7 +955,7 @@ mod tests {
             &graph,
         );
 
-        assert!(!route(&assessment, "GET /").portable);
+        assert_eq!(route(&assessment, "GET /").status, RouteStatus::Blocked);
         assert!(
             assessment
                 .package_blockers
@@ -591,7 +982,7 @@ mod tests {
             &graph,
         );
 
-        assert!(route(&assessment, "GET /").portable);
+        assert_eq!(route(&assessment, "GET /").status, RouteStatus::Portable);
         assert!(assessment.package_blockers.is_empty());
         assert_eq!(assessment.dev_dependency_count, 1);
     }
@@ -602,7 +993,7 @@ mod tests {
         let assessment = analyze(json!({"require": {"laravel/framework": "^11.0"}}), &graph);
 
         let route = route(&assessment, "GET /unresolved");
-        assert!(!route.portable);
+        assert_eq!(route.status, RouteStatus::Blocked);
         assert!(route.reason.contains("did not resolve"));
     }
 
@@ -639,11 +1030,140 @@ mod tests {
             .map(|node| (node.id.as_str(), node))
             .collect::<HashMap<_, _>>();
 
-        let result = raw_sql_blocker(&app_root, "RawController::index", &graph, &graph_nodes);
+        let result =
+            read_reachable_sources(&app_root, "RawController::index", &graph, &graph_nodes);
         fs::remove_dir_all(&app_root).expect("remove PHP fixture directory");
-        let blocker = result
-            .expect("source scan should succeed")
-            .expect("raw SQL should block portability");
+        let sources = result.expect("source scan should succeed");
+        let blocker = raw_sql_in(&sources).expect("raw SQL should block portability");
         assert!(blocker.contains("whereRaw"));
+    }
+
+    fn glide_fixture() -> (PhpGraph, Value) {
+        (
+            graph(&[
+                ("GET /", "dashboard", Some("DashboardController::index")),
+                ("GET /img/{path}", "image", Some("ImagesController::show")),
+            ]),
+            json!({
+                "require": {"laravel/framework": "^11.0", "league/glide-symfony": "^2.0"},
+                "require-dev": {"spatie/laravel-ignition": "^2.4"}
+            }),
+        )
+    }
+
+    #[test]
+    fn keep_legacy_decision_keeps_the_package_routes_on_php() {
+        let (graph, composer) = glide_fixture();
+        let assessment = analyze_with(
+            composer,
+            &graph,
+            r#"
+[[packages]]
+name = "league/glide-symfony"
+decision = "keep_legacy"
+
+[[packages]]
+name = "spatie/laravel-ignition"
+decision = "keep_legacy"
+
+[[routes]]
+pattern = "GET|HEAD /img/{path}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /_ignition/health-check"
+mode = "legacy"
+keep_legacy = true
+"#,
+        );
+
+        let image = route(&assessment, "GET /img/{path}");
+        assert_eq!(image.status, RouteStatus::KeptOnPhp);
+        assert!(image.reason.contains("league/glide-symfony"));
+        assert!(assessment.undecided_packages().is_empty());
+        let report = format_assessment(&assessment);
+        assert!(
+            report.contains("to migrate: 1 | portable: 1 (100.0%) | blocked: 0 | kept on PHP: 1")
+        );
+        assert!(report.contains(
+            "spatie/laravel-ignition (require-dev): keep_legacy | routes: GET|HEAD /_ignition/health-check"
+        ));
+        assert!(report.contains(
+            "warning: route `GET|HEAD /img/{path}` in futago.toml should carry keep_legacy = true"
+        ));
+    }
+
+    #[test]
+    fn port_and_exclude_decisions_change_the_route_status() {
+        let (graph, composer) = glide_fixture();
+        let ported = analyze_with(
+            composer.clone(),
+            &graph,
+            "[[packages]]\nname = \"league/glide-symfony\"\ndecision = \"port\"\n",
+        );
+        let image = route(&ported, "GET /img/{path}");
+        assert_eq!(image.status, RouteStatus::Portable);
+        assert!(
+            image
+                .reason
+                .contains("manual port decided for league/glide-symfony")
+        );
+        assert_eq!(ported.undecided_packages(), ["spatie/laravel-ignition"]);
+
+        let excluded = analyze_with(
+            composer,
+            &graph,
+            "[[packages]]\nname = \"league/glide-symfony\"\ndecision = \"exclude\"\n",
+        );
+        assert_eq!(
+            route(&excluded, "GET /img/{path}").status,
+            RouteStatus::Excluded
+        );
+    }
+
+    #[test]
+    fn a_decision_lifts_a_project_wide_package_blocker() {
+        let graph = graph(&[("GET /", "dashboard", Some("Dashboard::index"))]);
+        let composer = json!({
+            "require": {"laravel/framework": "^11.0", "livewire/livewire": "^3.0", "vendor/unknown": "^1.0"}
+        });
+        let undecided = analyze(composer.clone(), &graph);
+        assert_eq!(
+            undecided.undecided_packages(),
+            ["livewire/livewire", "vendor/unknown"]
+        );
+
+        let decided = analyze_with(
+            composer,
+            &graph,
+            "[[packages]]\nname = \"livewire/livewire\"\ndecision = \"keep_legacy\"\n\n[[packages]]\nname = \"vendor/unknown\"\ndecision = \"port\"\n",
+        );
+        assert!(decided.package_blockers.is_empty());
+        assert_eq!(route(&decided, "GET /").status, RouteStatus::Portable);
+    }
+
+    #[test]
+    fn decisions_file_rejects_duplicates_and_unknown_decisions() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("futago-assess-decisions-{}", std::process::id()));
+        fs::create_dir_all(&directory).expect("create fixture directory");
+        let path = directory.join("futago.toml");
+        let entry = "[[packages]]\nname = \"league/glide-symfony\"\ndecision = \"keep_legacy\"\n";
+        fs::write(&path, format!("{entry}{entry}")).expect("write fixture");
+        let duplicate = read_migration_config(&path);
+        fs::write(&path, entry.replace("keep_legacy", "maybe")).expect("write fixture");
+        let unknown = read_migration_config(&path);
+        let missing = read_migration_config(&directory.join("absent.toml"));
+        fs::remove_dir_all(&directory).expect("remove fixture directory");
+
+        assert!(duplicate.is_err());
+        assert!(unknown.is_err());
+        assert!(
+            missing
+                .expect("missing file means no decision")
+                .packages
+                .is_empty()
+        );
     }
 }

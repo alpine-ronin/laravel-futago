@@ -25,6 +25,7 @@ The crates, the `futago` binary, `futago.toml`, the `FUTAGO_*` environment varia
 | Plan 2, Step 1 — Real-id writes | Done: write probes on seeded ids replayed on fresh copies with row diff. Honest held-out baseline `68.3 %` (`28/41`), Ping CRM `66.7 %` (`26/39`), coverage `59.7 %` (`83/139`); the 12 real-id probes of the 9 unported writes mismatch. Plan 1 archived in `docs/plans/01-ping-crm-pipeline.md`. |
 | Plan 2, Step 2 — Port remaining writes | Done: all 9 writes ported; final held-out parity `97.6 %` (`40/41`), Ping CRM `97.4 %` (`38/39`), coverage `59.7 %` (`83/139`). `GET /img/{path}` is the only counted mismatch. |
 | Plan 2, Step 3 — Reusable framework layer | Done: `futago-laravel` and `futago scaffold` provide shared redirects, Inertia, Sanctum, and error-view behavior; live parity is unchanged. |
+| Plan 2, Step 5 — Non-portable packages | Done: `futago assess` lists Glide and Ignition with the routes they reach and the decision recorded in `futago.toml` `[[packages]]`; `futago port` refuses while a package is undecided. `GET /img/{path}` is kept on PHP: held-out parity `42/42` (`100 %`), coverage `83/139` (`59.7 %`). |
 
 ## Observed prerequisites
 
@@ -123,6 +124,16 @@ cargo run -p futago-cli -- assess apps/legacy
 ```
 
 The command refreshes the phpgraph graph if it is missing or older than the PHP sources. It classifies each route with its handler and a reason; a runtime package that is not catalogued or explicitly incompatible conservatively blocks the routes, while `require-dev` dependencies are excluded. Raw SQL calls found in the files linked to the handler and Glide image processing are reported as blockers. The other routes are portability estimates, not proof of parity: authentication across the two runtimes, custom bindings and soft-delete filters still have to be adapted and verified. On Ping CRM, the report assessed in Step 9 counts 26 portable routes out of 27 (`96.3 %`); `GET /img/{path}` is blocked for lack of a documented Glide equivalent. Details and limits are in [`FINDINGS.md`](FINDINGS.md).
+
+Packages with no Laravel Rust equivalent (Glide, Ignition, Livewire, Filament, Nova, and any uncatalogued `require` package) are listed in their own section, with the routes they reach: through the handler's reachable PHP files (package namespace, plus the image-route heuristic for Glide) and, for routes a package registers itself and phpgraph does not see (`/_ignition/*`), through the path prefixes of the `futago.toml` routes. Each needs a decision in `futago.toml`:
+
+```toml
+[[packages]]
+name = "league/glide-symfony"
+decision = "keep_legacy" # port | keep_legacy | exclude
+```
+
+`keep_legacy` marks the package's routes `KEPT_ON_PHP` (and warns when a matching `futago.toml` route lacks `keep_legacy = true`), `exclude` marks them `EXCLUDED`, and `port` lifts the package blocker so the route can be ported by hand. Kept and excluded routes are left out of the portable share. `futago port` refuses to start while any listed package has no decision, and refuses a route that is kept on PHP or excluded. `futago score` reads only the routes' `keep_legacy` marker, so an `exclude` decision does not take a route out of the score. On Ping CRM, both Glide and Ignition are `keep_legacy`, and all 26 routes left to migrate are estimated portable.
 
 ## Laravel Rust application conventions (Step 11)
 
@@ -294,7 +305,7 @@ The replay sends the same `Host` header to both apps (the one of the legacy URL)
 
 After `replay --split held-out`, run `cargo run -p futago-cli -- score`. The command checks that each identifier of the current held-out file has exactly one result of the same split and route; it therefore refuses a score built on a missing, incomplete or stale replay. Rerun the replay after each corpus regeneration.
 
-The latest live score (7 December 2026, after all 9 write routes were ported) is `40/41` (`97.6 %`) for held-out parity and `38/39` (`97.4 %`) on the Ping CRM routes linked by phpgraph. Behavioural coverage is `83/139` (`59.7 %`) over the 27 phpgraph routes. The only counted mismatch is `GET /img/{path}` (Glide); two unsafe Ignition mutations are skipped. The output lists each route's unexercised behaviours and mismatch categories, which can overlap for one response.
+The latest score (8 December 2026, Plan 2 Step 5, on the Step 4 replay results) is `42/42` (`100 %`) for held-out parity and `40/40` (`100 %`) on the Ping CRM routes linked by phpgraph. Behavioural coverage is `83/139` (`59.7 %`) over the 27 phpgraph routes. `GET /img/{path}` (Glide) is now `keep_legacy` and is shown with the Ignition health check under kept on PHP (`1/2` matched); two unsafe Ignition mutations are skipped. The output lists each route's unexercised behaviours and mismatch categories, which can overlap for one response.
 
 The denominator combines the routes, handlers and binding methods of the phpgraph graph with the Ping CRM behaviours verified in the controllers and routes: auth/guest middleware, validations, list filters, existing/missing binding (`404`), login branches and the demo account guard. Coverage is based on held-out probes and PHP responses, not on line or branch instrumentation. No policy class was found in the graph and `LoginRequest::authorize()` always authorises the request; no policy `403` path is therefore invented. System routes missing from the graph are shown but excluded from the behavioural denominator.
 

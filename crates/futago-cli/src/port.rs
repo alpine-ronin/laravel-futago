@@ -23,6 +23,7 @@ pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
     let root = env::current_dir().context("could not determine the current directory")?;
     let test_database_url = test_database_url()?;
     let analysis = load_route(&root, route)?;
+    crate::assess::ensure_route_decided(&root, route)?;
     let targets = route_scope(&root, &analysis)?;
     ensure_clean_working_tree(&root)?;
     declare_scope(&root, route, &targets)?;

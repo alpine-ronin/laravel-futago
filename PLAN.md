@@ -115,7 +115,19 @@ starts from.
   they reach, and asks for a decision per package (port, `keep_legacy`, exclude) before porting starts.
 - Done when: the report flags Glide and Ignition on Ping CRM, and `GET /img/{path}` is decided (ported or kept on PHP)
   and scored accordingly.
-- Handoff:
+- Handoff (2026-12-08, done):
+  - `futago assess` (`crates/futago-cli/src/assess.rs`) lists non-portable packages (catalogue: Glide, Ignition,
+    Livewire, Filament, Nova, plus uncatalogued `require` packages), the routes each reaches and the decision from
+    `futago.toml` `[[packages]]` (`port`, `keep_legacy`, `exclude`); `futago port` (`port.rs`) refuses while a
+    package is undecided or when the route is kept on PHP or excluded.
+  - Decision (user): Glide `keep_legacy`; `GET /img/{path}` carries `keep_legacy = true`. Ignition recorded as
+    `keep_legacy` too.
+  - Numbers: assess 26/26 to migrate portable, 1 kept on PHP. Score on the Step 4 results: held-out `42/42`
+    (`100 %`), Ping CRM `40/40`, coverage `83/139` (`59.7 %`), kept on PHP `1/2`. Details in `FINDINGS.md`.
+  - Checks: build, Clippy, fmt, 153 tests; live proxy on `:8095` with the new config served `/img/1` from PHP.
+  - Pending: `exclude` is not read by `futago score`; the Step 4 pending items still stand.
+  - Next: Step 6, raise coverage from `59.7 %` to at least `80 %` on Ping CRM, starting from the unexercised
+    behaviours listed by `futago score`.
 
 ## Step 6: Coverage
 - Goal: raise probe-based coverage of known behaviours on Ping CRM from `48.9 %` to at least `80 %` (more branches,
