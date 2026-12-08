@@ -234,3 +234,27 @@ starts from.
   - Next session: ask the user for a yes on a first `FUTAGO_CONFIG=futago.realworld.toml futago port "GET /api/tags"`
     (estimate `$0.50`–`$1.50`, cap 3 attempts), then replay held-out and record the time and cost. Ask the user to
     run `kekkai scope clear` first.
+- Handoff (2026-12-08, session 5, partial):
+  - Port runs (user yes each time): run 1 blocked, `$0.23`: the agent got the repository's `.mcp.json` (phpgraph on
+    `apps/legacy`, bento on `apps/next`) and its `ls`/`grep` Bash calls were denied. Run 2 blocked, `$0.32`: the scope
+    held `src/http/handlers/tags.rs` and `src/models/tag.rs` but not the `mod.rs`/`lib.rs` that declare them (fresh
+    scaffold), and the prompt named a missing `AGENTS.md`. Run 3 ready in 2 attempts, `$1.21` (attempt 1 failed the
+    checker: inline response body). Total `$1.77`. The port also needs `FUTAGO_TEST_DATABASE_URL` (and
+    `DATABASE_URL`): new database `realworld_test` copied from `realworld_template` (realworld-next has no migrations
+    and no `refresh_database`, so tests read the PHP schema and seed).
+  - `crates/futago-cli/src/port.rs`: writes `.futago/ports/mcp.json` from `.mcp.json` with the `[app]` legacy and
+    next paths; scope label names the apps; `module_declarations` adds each new file's `mod.rs` up to the first
+    existing folder or `src/lib.rs`; the prompt names the allowed Bash commands, the handler/model layout, reads
+    `AGENTS.md` only when present and says the test database holds the PHP schema. Two scope tests updated, one added.
+  - Generated (uncommitted, for review): `apps/realworld-next` `Tag` model, `http/handlers/tags.rs` (`TagsResponse`
+    DTO, `{"tags": [...]}` in table order), `routes/api.rs`, `tests/tags.rs`, the `mod.rs`/`lib.rs` declarations.
+  - Real run: `env up`, `/api/tags` byte-identical on PHP and Rust. Held-out replay with `--allow-writes`: 37 sent,
+    2 skipped (Ignition), 3 matched (`/api/tags`, two `/docs`), 34 mismatched, 21 writes. `futago score`: held-out
+    parity `1/32` (`3.1 %`), behaviour coverage `19/19` (`100 %`, but the probes are Ping CRM's kinds, thin for a
+    JSON API), kept on PHP `2/5`. 165 workspace tests pass, clippy and fmt clean; realworld-next clippy clean, its
+    fmt still fails only on the scaffold's `src/app.rs` (pre-existing). Active time about 25 min. Environment up.
+  - Still app-specific: `futago score` prints "Ping CRM PHP/Rust parity" for any app.
+  - Next session: the user reviews and commits the `GET /api/tags` port (port refuses a dirty tree), then ask for a
+    yes on the next routes (no-auth reads first: `GET /api/articles`, `GET /api/articles/{slug}`,
+    `GET /api/profiles/{username}`; about `$1.20` each from this run), export `FUTAGO_TEST_DATABASE_URL` to
+    `realworld_test`. Ask the user to run `kekkai scope clear` first.

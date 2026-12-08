@@ -29,11 +29,12 @@ pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
     crate::assess::ensure_route_decided(&root, route)?;
     let targets = route_scope(&root, &app, &analysis)?;
     ensure_clean_working_tree(&root)?;
-    declare_scope(&root, route, &targets)?;
+    declare_scope(&root, &app, route, &targets)?;
 
     let artifact_directory = root.join(PORT_ARTIFACTS);
     fs::create_dir_all(&artifact_directory)
         .with_context(|| format!("could not create {}", artifact_directory.display()))?;
+    let mcp_config = write_mcp_config(&root, &app, &artifact_directory)?;
     let slug = route_slug(route);
     let run_id = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -66,7 +67,7 @@ pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
             attempt,
             previous_feedback.as_deref(),
         );
-        let invocation = invoke_agent(&root, &prompt, &test_database_url);
+        let invocation = invoke_agent(&root, &mcp_config, &prompt, &test_database_url);
         let (mut attempt_report, agent_ready) = match invocation {
             Ok((process_succeeded, response)) => {
                 let ready = process_succeeded && !response.is_error && is_ready(&response.result);
@@ -267,7 +268,36 @@ fn route_scope(
         paths.insert(page_path);
     }
 
+    let sources: Vec<PathBuf> = paths
+        .iter()
+        .filter(|path| path.starts_with(next.join("src")) && **path != next.join(&app.routes_file))
+        .cloned()
+        .collect();
+    for source in sources {
+        paths.extend(module_declarations(root, next, &source));
+    }
+
     Ok(paths.into_iter().collect())
+}
+
+// A new source file is only compiled once its module is declared: in its folder's `mod.rs`, and for each folder the
+// scaffold lacks, in the parent's `mod.rs`, up to `src/lib.rs`.
+fn module_declarations(root: &Path, next: &Path, source: &Path) -> Vec<PathBuf> {
+    let src = next.join("src");
+    let mut declarations = Vec::new();
+    let mut directory = source.parent();
+    while let Some(folder) = directory {
+        if folder == src {
+            declarations.push(src.join("lib.rs"));
+            break;
+        }
+        declarations.push(folder.join("mod.rs"));
+        if root.join(folder).is_dir() {
+            break;
+        }
+        directory = folder.parent();
+    }
+    declarations
 }
 
 fn inertia_component_for_route(
@@ -382,7 +412,12 @@ fn inertia_page_path(next: &Path, component: &str) -> anyhow::Result<PathBuf> {
     Ok(next.join(format!("resources/js/pages/{component}.tsx")))
 }
 
-fn declare_scope(root: &Path, route: &str, paths: &[PathBuf]) -> anyhow::Result<()> {
+fn declare_scope(
+    root: &Path,
+    app: &AppConfig,
+    route: &str,
+    paths: &[PathBuf],
+) -> anyhow::Result<()> {
     let runner_paths = changed_runner_paths(root)?;
     let mut command = Command::new("kekkai");
     command.current_dir(root).args(["scope", "declare"]);
@@ -393,7 +428,11 @@ fn declare_scope(root: &Path, route: &str, paths: &[PathBuf]) -> anyhow::Result<
         command.arg(path);
     }
     let message = if runner_paths.is_empty() {
-        format!("Port {route} from Ping CRM to Laravel Rust")
+        format!(
+            "Port {route} from {} to {}",
+            app.legacy.display(),
+            app.next.display()
+        )
     } else {
         format!(
             "Port {route}; include the modified generator files because they are part of this step and Kekkai checks the full working tree"
@@ -465,6 +504,7 @@ fn changed_runner_paths(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
 
 fn invoke_agent(
     root: &Path,
+    mcp_config: &Path,
     prompt: &str,
     test_database_url: &str,
 ) -> anyhow::Result<(bool, ClaudeResponse)> {
@@ -472,6 +512,8 @@ fn invoke_agent(
         .current_dir(root)
         .arg("--print")
         .arg(prompt)
+        .arg("--mcp-config")
+        .arg(mcp_config)
         .args([
             "--output-format",
             "json",
@@ -479,8 +521,6 @@ fn invoke_agent(
             "acceptEdits",
             "--permission-prompts",
             "none",
-            "--mcp-config",
-            ".mcp.json",
             "--strict-mcp-config",
             "--allowedTools",
             "Read",
@@ -504,6 +544,49 @@ fn invoke_agent(
         .context("could not run Claude Code; install `claude` and authenticate it")?;
     let response = parse_agent_response(&String::from_utf8_lossy(&output.stdout))?;
     Ok((output.status.success(), response))
+}
+
+// The repository's `.mcp.json` serves Ping CRM; the agent must see the configured pair instead.
+fn write_mcp_config(root: &Path, app: &AppConfig, directory: &Path) -> anyhow::Result<PathBuf> {
+    let base_path = root.join(".mcp.json");
+    let base = fs::read_to_string(&base_path)
+        .with_context(|| format!("could not read {}", base_path.display()))?;
+    let base = serde_json::from_str(&base)
+        .with_context(|| format!("could not parse {}", base_path.display()))?;
+    let config = mcp_config_for_app(base, &root.join(&app.legacy), &app.next)?;
+    let path = directory.join("mcp.json");
+    fs::write(&path, serde_json::to_vec_pretty(&config)?)
+        .with_context(|| format!("could not write {}", path.display()))?;
+    Ok(path)
+}
+
+fn mcp_config_for_app(
+    mut config: serde_json::Value,
+    legacy: &Path,
+    next: &Path,
+) -> anyhow::Result<serde_json::Value> {
+    let servers = config
+        .get_mut("mcpServers")
+        .context("`.mcp.json` has no `mcpServers`")?;
+    let phpgraph_args = servers
+        .pointer_mut("/phpgraph/args")
+        .and_then(serde_json::Value::as_array_mut)
+        .context("`.mcp.json` has no phpgraph `args`")?;
+    let source = phpgraph_args
+        .last_mut()
+        .context("`.mcp.json` phpgraph `args` is empty")?;
+    *source = legacy.display().to_string().into();
+    let bento_args = servers
+        .pointer_mut("/bento/args")
+        .and_then(serde_json::Value::as_array_mut)
+        .context("`.mcp.json` has no bento `args`")?;
+    let project = bento_args
+        .iter()
+        .position(|arg| arg == "--project")
+        .and_then(|index| bento_args.get_mut(index + 1))
+        .context("`.mcp.json` bento `args` has no `--project` value")?;
+    *project = next.display().to_string().into();
+    Ok(config)
 }
 
 fn verify_candidate(root: &Path, app: &AppConfig, test_database_url: &str) -> anyhow::Result<()> {
@@ -593,7 +676,7 @@ fn agent_prompt(
     };
     format!(
         "Port `{route}` from `{legacy}` to `{next}`. This is attempt {attempt}/{ATTEMPT_CAP}.\n\
-         Before editing, inspect this route and its source/tests with the phpgraph MCP tools, then use bento MCP tools for the exact `laravel-rust` version in `{next}/Cargo.lock`. Read `{next}/AGENTS.md` and follow the existing conventions.\n\
+         Before editing, inspect this route and its source/tests with the phpgraph MCP tools, then use bento MCP tools for the exact `laravel-rust` version in `{next}/Cargo.lock`. Read `{next}/AGENTS.md` when it exists and follow the existing conventions: handlers in `src/http/handlers/<resource>.rs`, models in `src/models/<model>.rs`, each declared in its folder's `mod.rs`. `DATABASE_URL` and `FUTAGO_TEST_DATABASE_URL` name the PostgreSQL test database; when `{next}` has no migrations, it already holds the PHP app's schema and seed. Read, list and search files with the Read, Glob and Grep tools: Bash allows only `cargo`, `kekkai`, `phpgraph`, `npm`, `git diff` and `git status`.\n\
          phpgraph handler: {}; models: {}; reachable methods: {}.\n\
          Implement only this route inside the Kekkai-declared scope. Do not edit `crates/futago-cli/`; those paths are temporarily included only because this step is modifying the generator itself. Add or extend focused feature tests, preserve signed identity behavior, and do not add dependencies, migrations, or unrelated routes. {response_rule} Run the relevant tests and review your diff. Do not commit.\n\
          If the route is implemented, reviewed, and its relevant tests pass, end your response with the exact line `FUTAGO_PORT_READY`. If tool permissions or Kekkai scope prevent progress, stop immediately and end with `FUTAGO_PORT_BLOCKED`. Otherwise end with `FUTAGO_PORT_NEEDS_WORK` and state the remaining blockers.\n\
@@ -796,7 +879,8 @@ mod tests {
 
     use super::{
         AppConfig, agent_prompt, blocking_changes, inertia_component_for_action, inertia_page_path,
-        is_blocked, is_ready, is_test_database_url, parse_agent_response, route_scope, route_slug,
+        is_blocked, is_ready, is_test_database_url, mcp_config_for_app, parse_agent_response,
+        route_scope, route_slug,
     };
 
     fn route_analysis(route: &str, controller: &str, handler: &str) -> RouteAnalysis {
@@ -969,11 +1053,43 @@ class ExampleController
             [
                 "apps/next/resources/js/pages/Contacts/Index.tsx",
                 "apps/next/src/http/handlers/contacts.rs",
+                "apps/next/src/http/handlers/mod.rs",
                 "apps/next/src/models/contact.rs",
+                "apps/next/src/models/mod.rs",
                 "apps/next/src/models/organization.rs",
                 "apps/next/src/routes/web.rs",
                 "apps/next/tests/contacts.rs",
             ]
+        );
+    }
+
+    #[test]
+    fn points_phpgraph_and_bento_at_the_configured_apps() {
+        let base = serde_json::json!({
+            "mcpServers": {
+                "phpgraph": {"command": "phpgraph", "args": ["serve", "/repo/apps/legacy"]},
+                "bento": {"command": "bento-mcp", "args": ["--project", "apps/next"]},
+                "kekkai": {"command": "sh", "args": ["-c", "kekkai serve"]}
+            }
+        });
+        let config = mcp_config_for_app(
+            base,
+            Path::new("/repo/apps/realworld-legacy"),
+            Path::new("apps/realworld-next"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            config["mcpServers"]["phpgraph"]["args"],
+            serde_json::json!(["serve", "/repo/apps/realworld-legacy"])
+        );
+        assert_eq!(
+            config["mcpServers"]["bento"]["args"],
+            serde_json::json!(["--project", "apps/realworld-next"])
+        );
+        assert_eq!(
+            config["mcpServers"]["kekkai"]["args"],
+            serde_json::json!(["-c", "kekkai serve"])
         );
     }
 
@@ -1001,6 +1117,8 @@ class ExampleController
             paths,
             [
                 "apps/realworld-next/src/http/handlers/article.rs",
+                "apps/realworld-next/src/http/handlers/mod.rs",
+                "apps/realworld-next/src/http/mod.rs",
                 "apps/realworld-next/src/routes/api.rs",
                 "apps/realworld-next/tests/article.rs",
             ]
