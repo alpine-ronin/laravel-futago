@@ -1,3 +1,4 @@
+pub mod authenticate;
 mod handle_inertia_requests;
 
 use laravel::http::{Next, middleware};

@@ -133,7 +133,22 @@ starts from.
 - Goal: raise probe-based coverage of known behaviours on Ping CRM from `48.9 %` to at least `80 %` (more branches,
   roles, validation cases, real-id writes), without exposing held-out to the generator.
 - Done when: `futago score` reports coverage at least `80 %` with held-out parity at least `95 %`.
-- Handoff:
+- Handoff (2026-12-08, done):
+  - `futago corpus` adds behaviour probes (`add_behavior_probes` in `corpus.rs`): anonymous on `auth` routes,
+    signed-in and wrong-credential on `guest` routes, missing ids, list filters, and store validation cases. Middleware,
+    filters and rules are read from the PHP code. Splits are fixed by seeded user or id (`1` train, `2` held-out), and
+    no existing record moved.
+  - Gap found and fixed: Rust answered `401` to guests where Laravel redirects to `/login`. Added the `authenticate`
+    route middleware in `apps/next` (redirect plus `url.intended` in the PHP session; `401` JSON when the request
+    expects JSON).
+  - Numbers: replay `--allow-writes` 84 requests, 82 matched, 2 mismatched (`/img`, kept on PHP), 43 writes. Score
+    held-out `81/81` (`100 %`), Ping CRM `79/79`, coverage `122/139` (`87.8 %`). The 17 behaviours left uncovered,
+    and why, are in `FINDINGS.md`.
+  - Checks: build, Clippy, fmt, 155 workspace tests; `apps/next` 116 tests on `futago_test`.
+  - Pending: move the guest redirect into `futago-laravel` and the scaffold template (widening scope to the crate was
+    refused this session); isolate `apps/next` tests from `apps/legacy/storage`; the Step 4 and Step 5 pending items
+    still stand.
+  - Next: Step 7, pick the second Laravel app (Inertia or JSON, on Postgres) and run `futago assess` on it.
 
 ## Step 7: Second app end to end
 - Goal: run assess → env up → corpus → port → score on a second Laravel Inertia or JSON app on Postgres, measuring

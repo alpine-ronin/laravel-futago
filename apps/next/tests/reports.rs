@@ -54,11 +54,11 @@ async fn seed_ping_crm() -> laravel::Result<i64> {
 
 #[laravel::test(app = app_with_identity_secret)]
 async fn the_reports_page_requires_a_signed_identity(app: Application) {
-    app.get("/reports").await.assert_status(401);
+    app.get("/reports").await.assert_redirect_to("/login");
     app.get("/reports")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]

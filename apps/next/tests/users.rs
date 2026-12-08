@@ -70,20 +70,20 @@ async fn delete_zed() -> laravel::Result<()> {
 
 #[laravel::test(app = app_with_identity_secret)]
 async fn the_users_index_requires_a_signed_identity(app: Application) {
-    app.get("/users").await.assert_status(401);
+    app.get("/users").await.assert_redirect_to("/login");
     app.get("/users?role=owner")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
 async fn the_user_create_page_requires_a_signed_identity(app: Application) {
-    app.get("/users/create").await.assert_status(401);
+    app.get("/users/create").await.assert_redirect_to("/login");
     app.get("/users/create")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
@@ -102,11 +102,11 @@ async fn a_user_sees_the_user_create_page(app: Application) -> laravel::Result<(
 
 #[laravel::test(app = app_with_identity_secret)]
 async fn the_user_edit_page_requires_a_signed_identity(app: Application) {
-    app.get("/users/2/edit").await.assert_status(401);
+    app.get("/users/2/edit").await.assert_redirect_to("/login");
     app.get("/users/abc/edit")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
@@ -299,13 +299,13 @@ async fn user_submission_requires_a_signed_identity(app: Application) {
         .header("Sec-Fetch-Site", "same-origin")
         .form([("first_name", "Ada")])
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
     app.post("/users")
         .header("Sec-Fetch-Site", "same-origin")
         .header("X-Futago-Identity", "1")
         .form([("first_name", "Ada")])
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
@@ -507,12 +507,12 @@ async fn a_user_update_requires_a_signed_identity(app: Application) {
     app.put("/users/2")
         .header("Sec-Fetch-Site", "same-origin")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
     app.put("/users/2")
         .header("Sec-Fetch-Site", "same-origin")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
@@ -724,12 +724,12 @@ async fn a_user_deletion_requires_a_signed_identity(app: Application) {
     app.delete("/users/2")
         .header("Sec-Fetch-Site", "same-origin")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
     app.delete("/users/2")
         .header("Sec-Fetch-Site", "same-origin")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
@@ -828,12 +828,12 @@ async fn a_user_restore_requires_a_signed_identity(app: Application) {
     app.put("/users/2/restore")
         .header("Sec-Fetch-Site", "same-origin")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
     app.put("/users/2/restore")
         .header("Sec-Fetch-Site", "same-origin")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]

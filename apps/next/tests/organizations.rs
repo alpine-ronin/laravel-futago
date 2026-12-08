@@ -132,11 +132,11 @@ async fn seed_organization_with_contacts() -> laravel::Result<i64> {
 
 #[laravel::test(app = app_with_identity_secret)]
 async fn the_organization_edit_page_requires_a_signed_identity(app: Application) {
-    app.get("/organizations/10/edit").await.assert_status(401);
+    app.get("/organizations/10/edit").await.assert_redirect_to("/login");
     app.get("/organizations/abc/edit")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
@@ -229,20 +229,20 @@ async fn the_organization_edit_page_is_not_found_for_a_missing_or_malformed_orga
 
 #[laravel::test(app = app_with_identity_secret)]
 async fn the_organizations_index_requires_a_signed_identity(app: Application) {
-    app.get("/organizations").await.assert_status(401);
+    app.get("/organizations").await.assert_redirect_to("/login");
     app.get("/organizations?search=Apple&trashed=with")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
 async fn the_organization_create_page_requires_a_signed_identity(app: Application) {
-    app.get("/organizations/create").await.assert_status(401);
+    app.get("/organizations/create").await.assert_redirect_to("/login");
     app.get("/organizations/create")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
@@ -265,13 +265,13 @@ async fn organization_submission_requires_a_signed_identity(app: Application) {
         .header("Sec-Fetch-Site", "same-origin")
         .form([("name", "Globex")])
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
     app.post("/organizations")
         .header("Sec-Fetch-Site", "same-origin")
         .header("X-Futago-Identity", "1")
         .form([("name", "Globex")])
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
@@ -465,12 +465,12 @@ async fn an_organization_update_requires_a_signed_identity(app: Application) {
     app.put("/organizations/10")
         .header("Sec-Fetch-Site", "same-origin")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
     app.put("/organizations/10")
         .header("Sec-Fetch-Site", "same-origin")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
@@ -634,12 +634,12 @@ async fn an_organization_deletion_requires_a_signed_identity(app: Application) {
     app.delete("/organizations/10")
         .header("Sec-Fetch-Site", "same-origin")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
     app.delete("/organizations/10")
         .header("Sec-Fetch-Site", "same-origin")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
@@ -723,12 +723,12 @@ async fn an_organization_restore_requires_a_signed_identity(app: Application) {
     app.put("/organizations/11/restore")
         .header("Sec-Fetch-Site", "same-origin")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
     app.put("/organizations/11/restore")
         .header("Sec-Fetch-Site", "same-origin")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]

@@ -119,11 +119,11 @@ async fn seed_contacts() -> laravel::Result<i64> {
 
 #[laravel::test(app = app_with_identity_secret)]
 async fn the_contact_edit_page_requires_a_signed_identity(app: Application) {
-    app.get("/contacts/20/edit").await.assert_status(401);
+    app.get("/contacts/20/edit").await.assert_redirect_to("/login");
     app.get("/contacts/abc/edit")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
@@ -215,11 +215,11 @@ async fn the_contact_edit_page_is_not_found_for_a_missing_or_malformed_contact(
 
 #[laravel::test(app = app_with_identity_secret)]
 async fn the_contact_create_page_requires_a_signed_identity(app: Application) {
-    app.get("/contacts/create").await.assert_status(401);
+    app.get("/contacts/create").await.assert_redirect_to("/login");
     app.get("/contacts/create")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
@@ -244,11 +244,11 @@ async fn the_contact_create_page_lists_the_accounts_live_organizations_by_name(
 
 #[laravel::test(app = test_app)]
 async fn the_contacts_index_requires_a_signed_identity(app: Application) {
-    app.get("/contacts").await.assert_status(401);
+    app.get("/contacts").await.assert_redirect_to("/login");
     app.get("/contacts?search=Martin&trashed=with")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = test_app)]
@@ -256,7 +256,7 @@ async fn contact_submission_requires_a_signed_identity(app: Application) {
     app.post("/contacts")
         .header("Sec-Fetch-Site", "same-origin")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = app_with_identity_secret)]
@@ -264,12 +264,12 @@ async fn a_contact_update_requires_a_signed_identity(app: Application) {
     app.put("/contacts/20")
         .header("Sec-Fetch-Site", "same-origin")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
     app.put("/contacts/20")
         .header("Sec-Fetch-Site", "same-origin")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = test_app)]
@@ -432,12 +432,12 @@ async fn a_contact_deletion_requires_a_signed_identity(app: Application) {
     app.delete("/contacts/20")
         .header("Sec-Fetch-Site", "same-origin")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
     app.delete("/contacts/20")
         .header("Sec-Fetch-Site", "same-origin")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = test_app)]
@@ -517,12 +517,12 @@ async fn a_contact_restore_requires_a_signed_identity(app: Application) {
     app.put("/contacts/21/restore")
         .header("Sec-Fetch-Site", "same-origin")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
     app.put("/contacts/21/restore")
         .header("Sec-Fetch-Site", "same-origin")
         .header("X-Futago-Identity", "1")
         .await
-        .assert_status(401);
+        .assert_redirect_to("/login");
 }
 
 #[laravel::test(app = test_app)]

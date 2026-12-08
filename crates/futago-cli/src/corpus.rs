@@ -168,6 +168,7 @@ pub(crate) fn run_corpus(options: CorpusOptions) -> anyhow::Result<()> {
     add_traffic_harness_requests(&mut builder, &root, &routes)?;
     add_form_request_cases(&mut builder, &root, &graph, &routes)?;
     add_real_id_write_probes(&mut builder, &root, &graph, &routes)?;
+    add_behavior_probes(&mut builder, &root, &graph, &routes)?;
     for har_file in &options.har_files {
         let path = resolve_path(&root, har_file);
         add_har_requests(&mut builder, &path, &routes)?;
@@ -679,41 +680,30 @@ fn add_real_id_write_probes(
             let target = seeded_path(&route.path, seeded_id);
             let split = split_label(split);
             let mut add = |kind: &str, body: Option<String>| {
-                let mut headers = BTreeMap::from([("accept".to_owned(), "text/html".to_owned())]);
-                if body.is_some() {
-                    headers.insert(
-                        "content-type".to_owned(),
-                        "application/x-www-form-urlencoded".to_owned(),
+                let headers = request_headers(body.is_some());
+                let mut sources = vec![format!("{REAL_ID_SOURCE}{split}:{kind}")];
+                if kind == "invalid" {
+                    sources.push(format!("{VALIDATION_CASE_SOURCE}{split}"));
+                }
+                for source in sources {
+                    builder.add(
+                        &route.pattern,
+                        method,
+                        &target,
+                        RequestMetadata {
+                            headers: headers.clone(),
+                            body: body.clone(),
+                            user_id: Some(1),
+                            source,
+                        },
                     );
                 }
-                builder.add(
-                    &route.pattern,
-                    method,
-                    &target,
-                    RequestMetadata {
-                        headers,
-                        body,
-                        user_id: Some(1),
-                        source: format!("{REAL_ID_SOURCE}{split}:{kind}"),
-                    },
-                );
             };
             if fields.is_empty() {
                 add("plain", None);
                 continue;
             }
-            let invalid = fields
-                .iter()
-                .filter(|(_, rules)| contains_required_rule(rules))
-                .map(|(field, rules)| {
-                    let value = if rules.contains("email") {
-                        "not-an-email"
-                    } else {
-                        ""
-                    };
-                    (field.as_str(), value.to_owned())
-                })
-                .collect::<Vec<_>>();
+            let invalid = invalid_form(&fields);
             let valid = fields
                 .iter()
                 .filter(|(_, rules)| contains_required_rule(rules))
@@ -724,6 +714,238 @@ fn add_real_id_write_probes(
         }
     }
     Ok(())
+}
+
+/// Probes for the behaviours `futago score` counts, one pair per route and kind: train runs as
+/// seeded user or id 1, held-out as 2, so the generator never sees a held-out request.
+fn add_behavior_probes(
+    builder: &mut CorpusBuilder,
+    root: &Path,
+    graph: &PhpGraph,
+    routes: &[RouteSpec],
+) -> anyhow::Result<()> {
+    for node in graph.nodes.iter().filter(|node| node.kind == "route") {
+        let Some((methods, path)) = route_method_path(node) else {
+            continue;
+        };
+        let Some(method) = methods
+            .split('|')
+            .map(|method| method.trim().to_ascii_uppercase())
+            .find(|method| !method.is_empty() && method != "HEAD")
+        else {
+            continue;
+        };
+        let Some(route) = routes
+            .iter()
+            .find(|route| route.path == path && route.methods.contains(&method))
+        else {
+            continue;
+        };
+        if is_blocked_route(&route.pattern) {
+            continue;
+        }
+        let middleware = route_middleware(root, node)?;
+        let read = is_read(&method);
+        let dynamic = dynamic_segment_count(&route.path) > 0;
+        let validation = if read || dynamic {
+            Vec::new()
+        } else {
+            inline_validation_fields(root, graph, route)?
+        };
+        let filters = if read && !dynamic {
+            list_filter_keys(root, graph, route)?
+        } else {
+            Vec::new()
+        };
+
+        for (split, seeded_id) in [
+            (StoredSplit::Train, TRAIN_SEEDED_ID),
+            (StoredSplit::HeldOut, HELD_OUT_SEEDED_ID),
+        ] {
+            let label = split_label(split);
+            let user = seeded_id
+                .parse::<u64>()
+                .context("seeded ids are integers")?;
+            let seeded_target = seeded_path(&route.path, seeded_id);
+            let mut add = |kind: &str,
+                           target: &str,
+                           user_id: Option<u64>,
+                           body: Option<String>,
+                           tag: Option<&str>| {
+                let headers = request_headers(body.is_some());
+                let sources = [
+                    Some(format!("{BEHAVIOR_SOURCE}{label}:{kind}")),
+                    tag.map(|tag| format!("{tag}{label}")),
+                ];
+                for source in sources.into_iter().flatten() {
+                    builder.add(
+                        &route.pattern,
+                        &method,
+                        target,
+                        RequestMetadata {
+                            headers: headers.clone(),
+                            body: body.clone(),
+                            user_id,
+                            source,
+                        },
+                    );
+                }
+            };
+
+            if middleware.contains("auth") {
+                // A static path has no id to tell the splits apart.
+                let target = if dynamic || split == StoredSplit::Train {
+                    seeded_target.clone()
+                } else {
+                    append_query(&seeded_target, "futago_probe=anonymous")
+                };
+                add("anonymous", &target, None, None, None);
+            }
+            if middleware.contains("guest") {
+                add("authenticated", &seeded_target, Some(user), None, None);
+                if !read {
+                    let body = encode_owned_form(&[
+                        ("email", format!("futago-unknown-{seeded_id}@example.com")),
+                        ("password", "futago-wrong-password".to_owned()),
+                    ]);
+                    add(
+                        "invalid-credentials",
+                        &seeded_target,
+                        None,
+                        Some(body),
+                        Some(INVALID_CREDENTIALS_SOURCE),
+                    );
+                }
+            }
+            if read && dynamic {
+                add(
+                    "missing",
+                    &concrete_path(&route.path, true),
+                    Some(user),
+                    None,
+                    None,
+                );
+            }
+            for key in &filters {
+                let query = format!("{key}={}", filter_value(key, split));
+                add(
+                    &format!("filter-{key}"),
+                    &append_query(&route.path, &query),
+                    Some(user),
+                    None,
+                    None,
+                );
+            }
+            let invalid = invalid_form(&validation);
+            if !invalid.is_empty() {
+                add(
+                    "invalid",
+                    &route.path,
+                    Some(user),
+                    Some(encode_owned_form(&invalid)),
+                    Some(VALIDATION_CASE_SOURCE),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+const BEHAVIOR_SOURCE: &str = "behavior-probe:";
+const VALIDATION_CASE_SOURCE: &str = "validation-case:";
+const INVALID_CREDENTIALS_SOURCE: &str = "invalid-credentials:";
+
+fn request_headers(form_body: bool) -> BTreeMap<String, String> {
+    let mut headers = BTreeMap::from([("accept".to_owned(), "text/html".to_owned())]);
+    if form_body {
+        headers.insert(
+            "content-type".to_owned(),
+            "application/x-www-form-urlencoded".to_owned(),
+        );
+    }
+    headers
+}
+
+/// Required fields emptied, or given a malformed email, so validation rejects the request.
+fn invalid_form(fields: &[(String, String)]) -> Vec<(&str, String)> {
+    fields
+        .iter()
+        .filter(|(_, rules)| contains_required_rule(rules))
+        .map(|(field, rules)| {
+            let value = if rules.contains("email") {
+                "not-an-email"
+            } else {
+                ""
+            };
+            (field.as_str(), value.to_owned())
+        })
+        .collect()
+}
+
+/// A value per split that takes the filter branch; train and held-out differ.
+fn filter_value(key: &str, split: StoredSplit) -> &'static str {
+    match (key, split) {
+        ("trashed", StoredSplit::Train) => "with",
+        ("trashed", StoredSplit::HeldOut) => "only",
+        ("role", StoredSplit::Train) => "user",
+        ("role", StoredSplit::HeldOut) => "owner",
+        (_, StoredSplit::Train) => "an",
+        (_, StoredSplit::HeldOut) => "er",
+    }
+}
+
+/// Middleware names chained on the route definition, such as `auth` or `guest`.
+fn route_middleware(root: &Path, node: &GraphNode) -> anyhow::Result<BTreeSet<String>> {
+    let (Some(file), Some(line)) = (node.file.as_deref(), node.line) else {
+        return Ok(BTreeSet::new());
+    };
+    let path = root.join(LEGACY_DIRECTORY).join(file);
+    let source = fs::read_to_string(&path)
+        .with_context(|| format!("could not read route file {}", path.display()))?;
+    Ok(middleware_in_definition(&source, line))
+}
+
+fn middleware_in_definition(source: &str, line: u64) -> BTreeSet<String> {
+    let definition = &source[line_offset(source, line)..];
+    let definition = definition
+        .find(';')
+        .map_or(definition, |end| &definition[..end]);
+    let Some(start) = definition.find("middleware(") else {
+        return BTreeSet::new();
+    };
+    let arguments = &definition[start + "middleware(".len()..];
+    let arguments = arguments
+        .find(')')
+        .map_or(arguments, |end| &arguments[..end]);
+    quoted_strings(arguments).into_iter().collect()
+}
+
+/// Keys of the handler's `filter(Request::only(...))` list filters.
+fn list_filter_keys(
+    root: &Path,
+    graph: &PhpGraph,
+    route: &RouteSpec,
+) -> anyhow::Result<Vec<String>> {
+    for method in handler_method_sources(root, graph, route)? {
+        if let Some(start) = method.find("filter(Request::only(") {
+            let arguments = &method[start + "filter(Request::only(".len()..];
+            let arguments = arguments
+                .find(')')
+                .map_or(arguments, |end| &arguments[..end]);
+            return Ok(quoted_strings(arguments));
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn quoted_strings(source: &str) -> Vec<String> {
+    source
+        .split(['\'', '"'])
+        .skip(1)
+        .step_by(2)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 const TRAIN_SEEDED_ID: &str = "1";
@@ -737,10 +959,28 @@ fn split_label(split: StoredSplit) -> &'static str {
     }
 }
 
-/// The split a real-id write probe was generated for, from its source.
+/// The split a real-id write or behaviour probe was generated for, from its source. A behaviour
+/// probe that repeats a request another source generated keeps that request's assignment.
 fn seeded_split(sources: &BTreeSet<String>) -> Option<StoredSplit> {
+    let behavior_only = sources.iter().all(|source| {
+        [
+            BEHAVIOR_SOURCE,
+            VALIDATION_CASE_SOURCE,
+            INVALID_CREDENTIALS_SOURCE,
+        ]
+        .iter()
+        .any(|prefix| source.starts_with(prefix))
+    });
     sources.iter().find_map(|source| {
-        let split = source.strip_prefix(REAL_ID_SOURCE)?.split(':').next()?;
+        let split = source
+            .strip_prefix(REAL_ID_SOURCE)
+            .or_else(|| {
+                behavior_only
+                    .then(|| source.strip_prefix(BEHAVIOR_SOURCE))
+                    .flatten()
+            })?
+            .split(':')
+            .next()?;
         match split {
             "train" => Some(StoredSplit::Train),
             "held-out" => Some(StoredSplit::HeldOut),
@@ -790,6 +1030,22 @@ fn inline_validation_fields(
     graph: &PhpGraph,
     route: &RouteSpec,
 ) -> anyhow::Result<Vec<(String, String)>> {
+    for method in handler_method_sources(root, graph, route)? {
+        let fields = validation_fields(&method);
+        if !fields.is_empty() {
+            return Ok(fields);
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// Source text of each handler method of the route.
+fn handler_method_sources(
+    root: &Path,
+    graph: &PhpGraph,
+    route: &RouteSpec,
+) -> anyhow::Result<Vec<String>> {
+    let mut methods = Vec::new();
     for handler in &route.handlers {
         let Some(node) = graph
             .nodes
@@ -804,29 +1060,32 @@ fn inline_validation_fields(
         let path = root.join(LEGACY_DIRECTORY).join(file);
         let source = fs::read_to_string(&path)
             .with_context(|| format!("could not read handler {}", path.display()))?;
-        let fields = validation_fields_in_method(&source, line);
-        if !fields.is_empty() {
-            return Ok(fields);
-        }
+        methods.push(method_source(&source, line).to_owned());
     }
-    Ok(Vec::new())
+    Ok(methods)
 }
 
-fn validation_fields_in_method(source: &str, line: u64) -> Vec<(String, String)> {
-    let start = source
+fn line_offset(source: &str, line: u64) -> usize {
+    source
         .lines()
         .take(usize::try_from(line.saturating_sub(1)).unwrap_or(usize::MAX))
         .map(|line| line.len() + 1)
         .sum::<usize>()
-        .min(source.len());
-    let method = &source[start..];
-    // The method ends where the next one starts.
+        .min(source.len())
+}
+
+/// The method starting at `line`, up to where the next one starts.
+fn method_source(source: &str, line: u64) -> &str {
+    let method = &source[line_offset(source, line)..];
     let body_start = method
         .find("function ")
         .map_or(0, |start| start + "function ".len());
-    let method = method[body_start..]
+    method[body_start..]
         .find("function ")
-        .map_or(method, |end| &method[..body_start + end]);
+        .map_or(method, |end| &method[..body_start + end])
+}
+
+fn validation_fields(method: &str) -> Vec<(String, String)> {
     let Some(rules_start) = method.find("validate([") else {
         return Vec::new();
     };
@@ -1899,11 +2158,12 @@ mod tests {
     use futago_diff::{BodyKind, DiffOutcome};
 
     use super::{
-        CorpusBuilder, PhpGraph, ProxyConfig, REAL_ID_SOURCE, RequestMetadata, StoredSplit,
-        add_configured_routes, add_route_probes, add_row_differences, contains_required_rule,
-        is_blocked_route, php_http_calls, public_host, query_shape, required_form_fields,
-        route_for, route_specs, sanitize_har_body, seeded_path, split_requests, valid_value,
-        validation_fields_in_method,
+        BEHAVIOR_SOURCE, CorpusBuilder, PhpGraph, ProxyConfig, REAL_ID_SOURCE, RequestMetadata,
+        StoredSplit, VALIDATION_CASE_SOURCE, add_configured_routes, add_route_probes,
+        add_row_differences, contains_required_rule, is_blocked_route, method_source,
+        middleware_in_definition, php_http_calls, public_host, query_shape, quoted_strings,
+        required_form_fields, route_for, route_specs, sanitize_har_body, seeded_path,
+        split_requests, valid_value, validation_fields,
     };
     use crate::rows::RowDifference;
 
@@ -2053,10 +2313,10 @@ class ContactsController
     }
 }
 "#;
-        let fields = validation_fields_in_method(source, 4);
+        let fields = validation_fields(method_source(source, 4));
         let names: Vec<&str> = fields.iter().map(|(field, _)| field.as_str()).collect();
         assert_eq!(names, ["first_name", "organization_id", "email"]);
-        let store_fields = validation_fields_in_method(source, 18);
+        let store_fields = validation_fields(method_source(source, 18));
         assert_eq!(store_fields.len(), 1);
         assert_eq!(store_fields[0].0, "last_name");
         assert_eq!(
@@ -2112,6 +2372,93 @@ class ContactsController
         };
         assert_eq!(split_of("/probe/1"), StoredSplit::Train);
         assert_eq!(split_of("/probe/2"), StoredSplit::HeldOut);
+    }
+
+    #[test]
+    fn reads_the_middleware_chained_on_a_route_definition() {
+        let source = "<?php\n\nRoute::get('login', [A::class, 'create'])\n    ->name('login')\n    ->middleware('guest');\n\nRoute::delete('logout', [A::class, 'destroy'])\n    ->name('logout');\nRoute::get('/', [B::class, 'index'])->middleware(['auth', 'verified']);\n";
+        assert_eq!(
+            middleware_in_definition(source, 3)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["guest"]
+        );
+        assert!(middleware_in_definition(source, 7).is_empty());
+        assert_eq!(
+            middleware_in_definition(source, 9)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["auth", "verified"]
+        );
+        assert_eq!(
+            quoted_strings("'search', \"role\", 'trashed'"),
+            ["search", "role", "trashed"]
+        );
+    }
+
+    #[test]
+    fn a_behavior_probe_sets_its_split_only_on_a_request_nothing_else_generated() {
+        let graph = PhpGraph::from_json(GRAPH).expect("graph parses");
+        let routes = route_specs(&graph);
+        let mut builder = CorpusBuilder::default();
+        add_route_probes(&mut builder, &routes);
+        let before = split_requests(builder, &routes).expect("routes split");
+        let existing = before
+            .iter()
+            .find(|record| record.split == StoredSplit::HeldOut)
+            .expect("a held-out record");
+
+        let mut builder = CorpusBuilder::default();
+        add_route_probes(&mut builder, &routes);
+        let route = &routes[0];
+        // Repeats the existing held-out request as a train probe.
+        builder.add(
+            &existing.route,
+            &existing.method,
+            &existing.target,
+            RequestMetadata {
+                headers: existing.headers.clone(),
+                body: existing.body.clone(),
+                user_id: existing.user_id,
+                source: format!("{BEHAVIOR_SOURCE}train:anonymous"),
+            },
+        );
+        for (split, user) in [("train", 1), ("held-out", 2)] {
+            for source in [
+                format!("{BEHAVIOR_SOURCE}{split}:invalid"),
+                format!("{VALIDATION_CASE_SOURCE}{split}"),
+            ] {
+                builder.add(
+                    &route.pattern,
+                    "POST",
+                    "/probe",
+                    RequestMetadata {
+                        headers: BTreeMap::new(),
+                        body: Some("name=".to_owned()),
+                        user_id: Some(user),
+                        source,
+                    },
+                );
+            }
+        }
+        let after = split_requests(builder, &routes).expect("routes split");
+
+        for record in &before {
+            let same = after
+                .iter()
+                .find(|candidate| candidate.id == record.id)
+                .expect("record kept");
+            assert_eq!(same.split, record.split, "{} moved", record.target);
+        }
+        let split_of = |user: u64| {
+            after
+                .iter()
+                .find(|record| record.target == "/probe" && record.user_id == Some(user))
+                .expect("probe kept")
+                .split
+        };
+        assert_eq!(split_of(1), StoredSplit::Train);
+        assert_eq!(split_of(2), StoredSplit::HeldOut);
     }
 
     #[test]
