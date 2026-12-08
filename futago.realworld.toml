@@ -1,0 +1,131 @@
+# Second app of Plan 2 Step 7: RealWorld (Conduit) JSON API, set up by scripts/setup-realworld.sh.
+# Use with FUTAGO_CONFIG=futago.realworld.toml. The CLI still reads apps/legacy and apps/next for
+# env, corpus, port and score; only `futago assess apps/realworld-legacy` runs on this app so far.
+
+[upstreams]
+legacy = "http://127.0.0.1:8010"
+next = "http://127.0.0.1:8011"
+
+# Decision per non-portable package (user, 2026-12-08).
+[[packages]]
+name = "darkaonline/l5-swagger"
+decision = "keep_legacy"
+
+[[packages]]
+name = "spatie/laravel-ignition"
+decision = "keep_legacy"
+
+[[routes]]
+pattern = "POST /_ignition/execute-solution"
+mode = "legacy"
+keep_legacy = true
+
+[[routes]]
+pattern = "GET|HEAD /_ignition/health-check"
+mode = "legacy"
+keep_legacy = true
+
+[[routes]]
+pattern = "POST /_ignition/update-config"
+mode = "legacy"
+keep_legacy = true
+
+[[routes]]
+pattern = "GET|HEAD /api/articles"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/articles"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/articles/feed"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/articles/{slug}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/articles/{slug}"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/articles/{slug}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/articles/{slug}/comments"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/articles/{slug}/comments"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/articles/{slug}/comments/{id}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/articles/{slug}/favorite"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/articles/{slug}/favorite"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/documentation"
+mode = "legacy"
+keep_legacy = true
+
+[[routes]]
+pattern = "GET|HEAD /api/oauth2-callback"
+mode = "legacy"
+keep_legacy = true
+
+[[routes]]
+pattern = "GET|HEAD /api/profiles/{username}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/profiles/{username}/follow"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/profiles/{username}/follow"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/tags"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/user"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/user"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/users"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/users/login"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /docs/asset/{asset}"
+mode = "legacy"
+keep_legacy = true
+
+[[routes]]
+pattern = "GET|HEAD /docs/{jsonFile?}"
+mode = "legacy"
+keep_legacy = true
+
+[[routes]]
+pattern = "GET|HEAD /sanctum/csrf-cookie"
+mode = "legacy"

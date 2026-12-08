@@ -27,6 +27,7 @@ The crates, the `futago` binary, `futago.toml`, the `FUTAGO_*` environment varia
 | Plan 2, Step 3 — Reusable framework layer | Done: `futago-laravel` and `futago scaffold` provide shared redirects, Inertia, Sanctum, and error-view behavior; live parity is unchanged. |
 | Plan 2, Step 5 — Non-portable packages | Done: `futago assess` lists Glide and Ignition with the routes they reach and the decision recorded in `futago.toml` `[[packages]]`; `futago port` refuses while a package is undecided. `GET /img/{path}` is kept on PHP: held-out parity `42/42` (`100 %`), coverage `83/139` (`59.7 %`). |
 | Plan 2, Step 6 — Coverage | Done: `futago corpus` adds behaviour probes (anonymous on `auth` routes, signed-in on `guest` routes, wrong credentials, missing ids, list filters, validation cases). Rust now redirects guests to `/login` like Laravel's `auth` middleware. Held-out parity `81/81` (`100 %`), coverage `122/139` (`87.8 %`). |
+| Plan 2, Step 7 — Second app (session 1, partial) | RealWorld (Conduit) JSON API pinned in `apps/realworld-legacy` by `scripts/setup-realworld.sh` (Postgres `realworld`, PHP on `:8010`). `futago assess apps/realworld-legacy` with `FUTAGO_CONFIG=futago.realworld.toml`: 19/19 routes estimated portable, L5-Swagger and Ignition `keep_legacy`. `env`, `corpus`, `port` and `score` still target Ping CRM. |
 
 ## Observed prerequisites
 
@@ -366,6 +367,7 @@ cargo test --workspace
 
 ## Current limits
 
+- Second app: `scripts/setup-realworld.sh` clones RealWorld into `apps/realworld-legacy` (ignored), creates the `realworld` database, raises Carbon to `2.73.0` because the locked `2.58` breaks on PHP 8.3, seeds with Faker (random data) and serves PHP on `:8010`. Only `futago assess` runs on it: `env`, `corpus`, `replay`, `port`, `score`, `routes sync` and `plan` still use `apps/legacy`, `apps/next` and `pingcrm` directly.
 - `apps/legacy` holds the Ping CRM checkout ignored by the repository; the signed identity middleware is versioned as a patch and re-applied by `scripts/setup-legacy.sh`. A checkout that still carries the old `pingcrm-local-auth.patch` must first get back to its pinned state: `git -C apps/legacy checkout bootstrap/app.php` and delete `apps/legacy/app/Http/Middleware/FutagoUserHeader.php`.
 - `GET /` and `GET /contacts` are ported on the Rust side; `GET /login` stays in shadow without a port and is not covered by the validated parity. `GET /contacts` stays configured `legacy` in the proxy until its parity is validated; the other lists and edit pages are not ported yet.
 - The proxy only mirrors `GET` and `HEAD`. A write (`POST`, `PUT`, `PATCH`, `DELETE`) is never shadowed: it stays on PHP unless its route is declared `rust`, and then Rust alone serves it, with no PHP mirror and no live comparison. Write parity comes from `futago replay --allow-writes`; `set-mode` has no readiness data for writes, so `POST /login` and `DELETE /logout` are set to `rust` in `futago.toml` directly.

@@ -6,3 +6,4 @@ graph.json
 .env
 .idea/
 /apps/legacy/
+/apps/realworld-legacy/

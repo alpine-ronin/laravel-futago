@@ -68,6 +68,13 @@ const NON_PORTABLE_PACKAGES: &[NonPortablePackage] = &[
         source_marker: None,
     },
     NonPortablePackage {
+        name: "darkaonline/l5-swagger",
+        reason: "L5-Swagger generates OpenAPI documentation from PHP annotations and serves Swagger UI; Laravel Rust has no equivalent",
+        project_wide: false,
+        path_prefixes: &["/api/documentation", "/api/oauth2-callback", "/docs/"],
+        source_marker: None,
+    },
+    NonPortablePackage {
         name: "livewire/livewire",
         reason: "Livewire's server-driven component runtime has no Laravel Rust equivalent in the local bento capability reference.",
         project_wide: true,
@@ -1091,6 +1098,46 @@ keep_legacy = true
         assert!(report.contains(
             "warning: route `GET|HEAD /img/{path}` in futago.toml should carry keep_legacy = true"
         ));
+    }
+
+    #[test]
+    fn l5_swagger_routes_are_found_by_path_and_need_a_decision() {
+        let graph = graph(&[("GET /api/tags", "tags", Some("TagsController::list"))]);
+        let composer = json!({
+            "require": {"laravel/framework": "^9.11", "darkaonline/l5-swagger": "^8.3"}
+        });
+        let routes = r#"
+[[routes]]
+pattern = "GET|HEAD /api/documentation"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /docs/{jsonFile?}"
+mode = "legacy"
+"#;
+
+        let undecided = analyze_with(composer.clone(), &graph, routes);
+        assert_eq!(
+            undecided.undecided_packages(),
+            vec!["darkaonline/l5-swagger"]
+        );
+        assert_eq!(
+            route(&undecided, "GET /api/tags").status,
+            RouteStatus::Portable
+        );
+        assert!(format_assessment(&undecided).contains(
+            "darkaonline/l5-swagger: DECISION NEEDED | routes: GET|HEAD /api/documentation, GET|HEAD /docs/{jsonFile?}"
+        ));
+
+        let decided = analyze_with(
+            composer,
+            &graph,
+            &format!(
+                "[[packages]]\nname = \"darkaonline/l5-swagger\"\ndecision = \"keep_legacy\"\n{routes}"
+            ),
+        );
+        assert!(decided.undecided_packages().is_empty());
+        assert!(!format_assessment(&decided).contains("Project-level Composer blockers"));
     }
 
     #[test]

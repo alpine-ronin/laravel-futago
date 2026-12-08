@@ -154,4 +154,16 @@ starts from.
 - Goal: run assess → env up → corpus → port → score on a second Laravel Inertia or JSON app on Postgres, measuring
   active time and cost.
 - Done when: `FINDINGS.md` records the second app's parity, coverage, time, cost and what was app-specific.
-- Handoff:
+- Handoff (2026-12-08, session 1, partial):
+  - App (user): RealWorld JSON API `f1amy/laravel-realworld-example-app` at `c14fb83` (Laravel 9, Postgres, own JWT),
+    set up by `scripts/setup-realworld.sh` in `apps/realworld-legacy` (ignored), database `realworld`, PHP on `:8010`.
+    Carbon raised to `2.73.0` for PHP 8.3; the seed is random (Faker).
+  - `futago.realworld.toml`: upstreams `:8010`/`:8011`, decisions (user) L5-Swagger and Ignition `keep_legacy`, 27
+    routes. `assess.rs` catalogue gained `darkaonline/l5-swagger` with its path prefixes, plus a test.
+  - Numbers: `FUTAGO_CONFIG=futago.realworld.toml futago assess apps/realworld-legacy` gives 19/19 to migrate
+    portable (`100 %`). 156 workspace tests pass. Active time about 70 min, port spend `$0`.
+  - Blocker: `env`, `corpus`, `replay`, `port`, `score`, `routes sync` and `plan` hard-code `apps/legacy`, `apps/next`
+    and `pingcrm` (about 78 places in `crates/futago-cli`).
+  - Next session: add an `[app]` section to the config (legacy path, next path, database, PHP container or compose
+    service) and read it in those commands, keeping Ping CRM's defaults; then `futago scaffold realworld-next` and
+    `futago env up` with `FUTAGO_CONFIG=futago.realworld.toml`. Ask the user to run `kekkai scope clear` first.
