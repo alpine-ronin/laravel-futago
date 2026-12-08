@@ -59,6 +59,38 @@ pub async fn list(guard: Inject<JwtGuard>, request: Request) -> laravel::Result<
     Ok(ArticlesCollection(articles).into_response())
 }
 
+/// `ArticleController::show()`: one article by its slug, wrapped in `article`. Public: a valid
+/// token only adds `favorited` and `author.following`.
+pub async fn show(
+    Params(slug): Params<String>,
+    guard: Inject<JwtGuard>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(article) = Article::query()
+        .filter(Article::slug.eq(slug))
+        .first()
+        .await?
+    else {
+        return Ok(model_not_found());
+    };
+
+    let viewer = guard.user(&request).await?;
+    let mut articles = ArticleResource::collect(vec![article], viewer.as_ref()).await?;
+
+    let mut body = Map::new();
+    body.insert("article".to_owned(), Value::Object(articles.remove(0)));
+
+    Ok(Json(body).into_response())
+}
+
+/// `Handler::register()`'s answer to a `ModelNotFoundException`: `models.resource.404`.
+fn model_not_found() -> Response {
+    let mut body = Map::new();
+    body.insert("message".to_owned(), Value::from("Resource not found."));
+
+    (StatusCode::NOT_FOUND, Json(body)).into_response()
+}
+
 /// `ArticleListRequest` after `TrimStrings` and `ConvertEmptyStringsToNull`: `limit` and `offset`
 /// are `sometimes|integer|min:0`; `tag`, `author` and `favorited` are `sometimes|string`.
 struct ArticleListRequest {

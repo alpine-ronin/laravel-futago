@@ -347,6 +347,108 @@ async fn an_invalid_token_is_served_as_a_guest(app: Application) {
 }
 
 #[laravel::test(app = create)]
+async fn show_returns_the_article_wrapped_like_its_list_item(app: Application) {
+    let slug = latest_slugs(1, 0)
+        .await
+        .pop()
+        .expect("the seeded database should hold articles");
+    let listed = app.get("/api/articles?limit=1").await.assert_ok().json();
+
+    let response = app.get(format!("/api/articles/{slug}")).await;
+    response.assert_ok();
+    let body = response.json();
+
+    assert_eq!(keys(&body), ["article"]);
+    assert_eq!(body["article"], listed["articles"][0]);
+    assert_eq!(
+        keys(&body["article"]),
+        [
+            "slug",
+            "title",
+            "description",
+            "body",
+            "tagList",
+            "createdAt",
+            "updatedAt",
+            "favoritesCount",
+            "author"
+        ]
+    );
+}
+
+#[laravel::test(app = create)]
+async fn show_adds_viewer_fields_for_a_signed_in_viewer(app: Application) {
+    let (viewer_id, article_id): (i64, i64) = db::query!(
+        "select user_id, article_id from article_favorite order by user_id, article_id limit 1"
+    )
+    .select_as::<(i64, i64)>()
+    .await
+    .unwrap()
+    .pop()
+    .expect("the seeded database should hold favorites");
+    let article = Article::find(article_id).await.unwrap().unwrap();
+    let author_id = article.author_id;
+    let following: i64 = db::query!(
+        "select count(*) from author_follower \
+         where author_id = {viewer_id} and follower_id = {author_id}"
+    )
+    .scalar::<i64>()
+    .await
+    .unwrap()
+    .unwrap_or(0);
+
+    let body = app
+        .get(format!("/api/articles/{}", article.slug))
+        .header("Authorization", format!("Token {}", token(viewer_id)))
+        .await
+        .assert_ok()
+        .json();
+
+    assert_eq!(
+        keys(&body["article"]),
+        [
+            "slug",
+            "title",
+            "description",
+            "body",
+            "tagList",
+            "createdAt",
+            "updatedAt",
+            "favorited",
+            "favoritesCount",
+            "author"
+        ]
+    );
+    assert_eq!(body["article"]["favorited"], json!(true));
+    assert_eq!(
+        keys(&body["article"]["author"]),
+        ["username", "bio", "image", "following"]
+    );
+    assert_eq!(body["article"]["author"]["following"], json!(following > 0));
+
+    let guest = app
+        .get(format!("/api/articles/{}", article.slug))
+        .await
+        .assert_ok()
+        .json();
+    let invalid = app
+        .get(format!("/api/articles/{}", article.slug))
+        .header("Authorization", "Token not-a-valid-jwt")
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(invalid, guest);
+}
+
+#[laravel::test(app = create)]
+async fn show_answers_404_json_for_an_unknown_slug(app: Application) {
+    app.get("/api/articles/no-such-article-anywhere")
+        .await
+        .assert_status(404)
+        .assert_exact_json(json!({ "message": "Resource not found." }));
+}
+
+#[laravel::test(app = create)]
 async fn invalid_filters_get_laravel_validation_errors(app: Application) {
     app.get("/api/articles?limit=string&offset=0.123")
         .await
