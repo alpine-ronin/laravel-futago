@@ -282,3 +282,22 @@ starts from.
   - Next session: user reviews and commits the articles port; with permission, `FUTAGO_CONFIG=futago.realworld.toml`
     `futago env up`, `replay --split held-out --allow-writes`, `score`; then ask for a yes on the two remaining reads
     (estimate now `$1`–`$3` each from this run). Ask the user to run `kekkai scope clear` first.
+- Handoff (2026-12-08, session 7, partial):
+  - `env up` with the user's permission; Rust starts only with `~/.cargo/bin` on `PATH` (`env up` runs `cargo run`).
+    Held-out replay with `--allow-writes`: 37 sent, 2 skipped (Ignition), 4 matched (`/api/tags`, `HEAD /api/articles`
+    with user 1's token, two `/docs`), 33 mismatched, 21 writes. `futago score`: held-out parity `2/32` (`6.2 %`),
+    coverage `19/19`, kept on PHP `2/5`.
+  - Guard checked in the real app: with a PHP-issued token for user 1, `GET /api/articles?limit=50` returns the same
+    JSON on both apps (30 articles, 4 `favorited`, 9 `author.following`); with a broken token both return the guest
+    view. Raw bytes differ: PHP `json_encode` writes `\/`, Rust `/` (replay compares parsed JSON, so not counted).
+  - Port `GET /api/articles/{slug}` (user yes): ready in 1 attempt, `$0.56`; committed `64c7c20` (user ok). Real
+    run: existing and missing slug, anonymous and with token, same status and JSON on both apps. Held-out replay and
+    `score` not rerun after it.
+  - Port `GET /api/profiles/{username}`: blocked at attempt 1, `$0`, no files: Claude's 5-hour usage limit was hit.
+  - Checks: only `PLAN.md` changed in futago itself; workspace build/clippy/fmt/test not rerun (no crate touched).
+    Port test env: `FUTAGO_TEST_DATABASE_URL` and `DATABASE_URL` =
+    `postgres://pingcrm:pingcrm@127.0.0.1:5432/realworld_test`. Active time about 30 min, port spend `$0.56`.
+    Environment left up.
+  - Next session: rerun `FUTAGO_CONFIG=futago.realworld.toml futago port "GET /api/profiles/{username}"` (user said
+    yes, `$1`–`$3` left of the `$6` allowed), then `env up`, held-out replay with `--allow-writes`, `score`. Ask the
+    user to run `kekkai scope clear` first.
