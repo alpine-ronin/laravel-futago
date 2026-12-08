@@ -1118,7 +1118,6 @@ class ExampleController
             [
                 "apps/realworld-next/src/http/handlers/article.rs",
                 "apps/realworld-next/src/http/handlers/mod.rs",
-                "apps/realworld-next/src/http/mod.rs",
                 "apps/realworld-next/src/routes/api.rs",
                 "apps/realworld-next/tests/article.rs",
             ]

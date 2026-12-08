@@ -301,3 +301,16 @@ starts from.
   - Next session: rerun `FUTAGO_CONFIG=futago.realworld.toml futago port "GET /api/profiles/{username}"` (user said
     yes, `$1`–`$3` left of the `$6` allowed), then `env up`, held-out replay with `--allow-writes`, `score`. Ask the
     user to run `kekkai scope clear` first.
+- Handoff (2026-12-08, session 8, partial):
+  - The profile port's first Claude attempt was blocked by the five-hour usage limit (`$0`, no files). Implemented
+    `GET /api/profiles/{username}` directly in `apps/realworld-next`: PHP-compatible profile fields, optional
+    `following` for valid JWT viewers, and a JSON `404` for missing usernames. Three integration tests cover guest,
+    followed/unfollowed, and missing-profile behavior.
+  - Fresh `env up` followed by held-out replay: 37 requests, 2 unsafe Ignition routes skipped, 8 matches, 29
+    mismatches, no upstream failures, and 21 writes checked on fresh copies. Profile parity is `2/2`; `futago score`
+    is `6/32` (`18.8 %`) with `19/19` behavior coverage. The environment remains up.
+  - `realworld-next` tests (30), Clippy, and touched-file rustfmt pass. Workspace build, Clippy, fmt, and 165 tests
+    pass; `kekkai check` and the Laravel conventions check pass. A stale `port.rs` scope-test expectation was fixed:
+    the existing `src/http/mod.rs` already declares `handlers`, so it is not part of the changed scope.
+  - Active time about 19 min; no LLM port spend. Step 7 remains partial. Commit the current changes before another
+    `futago port` run (the generator requires a clean working tree).
