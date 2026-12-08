@@ -1,8 +1,9 @@
 use laravel::http::{Request, StatusCode, header};
 use laravel::prelude::*;
 
-/// Sanctum's `CsrfCookieController::show`: an empty `204`; the web group sets `XSRF-TOKEN`.
-pub async fn show(request: Request) -> Response {
+/// Sanctum's `CsrfCookieController::show` for `GET /sanctum/csrf-cookie`: an empty `204`; the web group
+/// sets `XSRF-TOKEN`.
+pub async fn csrf_cookie(request: Request) -> Response {
     let response = Response::new(()).with_status(StatusCode::NO_CONTENT);
     if expects_json(&request) {
         return response.with_header(header::CONTENT_TYPE, "application/json");

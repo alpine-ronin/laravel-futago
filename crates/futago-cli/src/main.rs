@@ -10,6 +10,7 @@ mod environment;
 mod port;
 mod routes;
 mod rows;
+mod scaffold;
 mod score;
 
 pub(crate) const LEGACY_DIRECTORY: &str = "apps/legacy";
@@ -51,6 +52,7 @@ async fn run() -> anyhow::Result<()> {
         commands::Command::Score => score::run_score(),
         commands::Command::Assess(path) => assess::run_assess(&path),
         commands::Command::Port(route) => port::run_port(&route),
+        commands::Command::Scaffold(name) => scaffold::run(&name),
     }
 }
 

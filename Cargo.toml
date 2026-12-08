@@ -2,6 +2,7 @@
 members = [
     "crates/futago-diff",
     "crates/futago-graph",
+    "crates/futago-laravel",
     "crates/futago-proxy",
     "crates/futago-cli",
 ]

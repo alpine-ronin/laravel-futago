@@ -10,6 +10,7 @@ publish = false
 name = "app"
 
 [dependencies]
+futago-laravel = { path = "../../crates/futago-laravel" }
 hex = "0.4"
 hmac = "0.13"
 laravel-rust = { version = "0.2", features = ["database-postgres", "redis", "sqs"] }

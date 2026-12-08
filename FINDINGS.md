@@ -364,3 +364,16 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Tool friction: a non-login shell has no `cargo` on `PATH` (first run exited 127, no spend); the `apps/next` tests need `DATABASE_URL` set to the test database as well as `FUTAGO_TEST_DATABASE_URL`.
 - Approved batch 2, organizations, all ready in 1 attempt with no fix needed: `PUT /organizations/{organization}` `$0.748296` (run by the user; it applied the `Sometimes` partial-update pattern on its own, with a test), `DELETE` `$0.515597`, `PUT .../restore` `$0.602045`. Batch total `$1.865938`; Step 2 spend so far `$4.063763`.
 - Live held-out replay with writes: 44 sent, 37 matched, 7 mismatched, 0 upstream failures. **Held-out `36/41` (`87.8 %`), Ping CRM `34/39` (`87.2 %`), coverage `83/139` (`59.7 %`).** Remaining counted mismatches: the 3 users writes and `GET /img/{path}`.
+
+## Plan 2, Step 2 — Port the remaining writes (complete)
+
+- Ported the three users writes: `PUT /users/{user}` (`$1.444734`), `DELETE /users/{user}` (`$0.624258`) and `PUT /users/{user}/restore` (`$0.586565`). No fix was needed for the first two; restore finds trashed users and is a no-op on a live row. **Step 2 spend: `$6.719320`.**
+- Final live held-out replay with `--allow-writes`: 44 requests, 2 unsafe Ignition mutations skipped, 41 matched, 3 mismatched, 0 upstream failures and 26 writes on fresh disposable copies. **Score: held-out `40/41` (`97.6 %`), Ping CRM `38/39` (`97.4 %`), coverage `83/139` (`59.7 %`).** The only counted mismatch is `GET /img/{path}` (Glide); one `keep_legacy` route is reported separately.
+- The live measure meets Step 2's 95% target. The test suite used `FUTAGO_TEST_DATABASE_URL` and `DATABASE_URL` pointing to `futago_test`; the real replay used `futago env` copies, not the seeded `pingcrm` database.
+
+## Plan 2, Step 3 — Reusable framework parity layer
+
+- Added the workspace crate `futago-laravel` for the Laravel redirect response shape, Sanctum's CSRF-cookie route, Inertia version and validation-error sharing, and Laravel-compatible Inertia page URL normalisation. `apps/next` now calls the crate for redirects, route registration and Inertia settings; its application-specific shared props remain local.
+- Added `futago scaffold <name>` and the `templates/laravel-rust-app` source template. New apps under `apps/` get the shared crate dependency and wiring plus the existing Laravel error views (`403`, `4xx`, `500`, `5xx`, and `minimal`). The template README preserves the requirement to forward the client's `Host` to both apps.
+- The generated `apps/billing` app passed `cargo check --offline` and was removed after verification. The `apps/next` tests passed against `futago_test`; workspace build, Clippy (`-D warnings`), fmt and all 142 workspace tests passed. Live replay and score remained at the Step 2 baseline: held-out `40/41`, Ping CRM `38/39`, coverage `83/139`.
+- No paid `futago port` run was needed. Next planned work: Step 4, design shared identity/session behavior before moving login and logout from PHP.

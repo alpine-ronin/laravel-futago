@@ -23,6 +23,8 @@ The crates, the `futago` binary, `futago.toml`, the `FUTAGO_*` environment varia
 | Step 11 — Laravel Rust conventions | Verified by `kekkai check`: a raw text response is refused, `apps/next` compliant; `check_changes` unavailable |
 | Step 13 — End to end | Done (accepted with a caveat): held-out parity `96.6 %` (`28/29`), Ping CRM `96.3 %` (`26/27`), coverage `48.9 %` (`68/139`); 16 routes ported (pages, `POST /contacts`, `/organizations`, `/users`, csrf-cookie), login/logout and Ignition kept on PHP, `GET /img/{path}` (Glide) blocked; 9 unported `PUT`/`DELETE` writes match only on missing-id probes; known spend `$12.76`. See `FINDINGS.md`. |
 | Plan 2, Step 1 — Real-id writes | Done: write probes on seeded ids replayed on fresh copies with row diff. Honest held-out baseline `68.3 %` (`28/41`), Ping CRM `66.7 %` (`26/39`), coverage `59.7 %` (`83/139`); the 12 real-id probes of the 9 unported writes mismatch. Plan 1 archived in `docs/plans/01-ping-crm-pipeline.md`. |
+| Plan 2, Step 2 — Port remaining writes | Done: all 9 writes ported; final held-out parity `97.6 %` (`40/41`), Ping CRM `97.4 %` (`38/39`), coverage `59.7 %` (`83/139`). `GET /img/{path}` is the only counted mismatch. |
+| Plan 2, Step 3 — Reusable framework layer | Done: `futago-laravel` and `futago scaffold` provide shared redirects, Inertia, Sanctum, and error-view behavior; live parity is unchanged. |
 
 ## Observed prerequisites
 
@@ -292,13 +294,21 @@ The replay sends the same `Host` header to both apps (the one of the legacy URL)
 
 After `replay --split held-out`, run `cargo run -p futago-cli -- score`. The command checks that each identifier of the current held-out file has exactly one result of the same split and route; it therefore refuses a score built on a missing, incomplete or stale replay. Rerun the replay after each corpus regeneration.
 
-The score on 6 December 2026 is `3/32` (`9.4 %`) for all compared held-out records, of which `2/29` (`6.9 %`) on the Ping CRM routes linked by phpgraph alone. Two Ignition mutations are excluded from the comparisons. Behavioural coverage is `68/139` (`48.9 %`) over the 27 phpgraph routes; the output lists each route's unexercised behaviours, its parity and the mismatch categories. The categories (HTTP status, body/props, headers) can overlap for one response.
+The latest live score (7 December 2026, after all 9 write routes were ported) is `40/41` (`97.6 %`) for held-out parity and `38/39` (`97.4 %`) on the Ping CRM routes linked by phpgraph. Behavioural coverage is `83/139` (`59.7 %`) over the 27 phpgraph routes. The only counted mismatch is `GET /img/{path}` (Glide); two unsafe Ignition mutations are skipped. The output lists each route's unexercised behaviours and mismatch categories, which can overlap for one response.
 
 The denominator combines the routes, handlers and binding methods of the phpgraph graph with the Ping CRM behaviours verified in the controllers and routes: auth/guest middleware, validations, list filters, existing/missing binding (`404`), login branches and the demo account guard. Coverage is based on held-out probes and PHP responses, not on line or branch instrumentation. No policy class was found in the graph and `LoginRequest::authorize()` always authorises the request; no policy `403` path is therefore invented. System routes missing from the graph are shown but excluded from the behavioural denominator.
 
 ## Laravel Rust: first route
 
 `apps/next` was generated with the Laravel CLI and `--rust`. The lockfile resolves `laravel-rust` `0.2.0`; the bento installation and its rules were also initialised for this version. The bento repository's `KIT_VERSION.md` still declares `0.1.4`; the spike continues on `0.2.0` at your request, so the examples published by bento may be out of date.
+
+To create another Laravel Rust app with Futago's shared framework compatibility layer, run from the repository root:
+
+```sh
+cargo run -p futago-cli -- scaffold billing
+```
+
+This creates `apps/billing` with the `futago-laravel` dependency, Laravel-compatible redirects and Inertia settings, the Sanctum CSRF-cookie route, and the shared error views. Keep generated apps under `apps/` so the local crate path resolves. The proxy and `futago replay` must forward the client's `Host` header to both apps for absolute redirects and `Redirect::back()` to match.
 
 After starting Postgres and Ping CRM, run the Rust application from `apps/next`:
 

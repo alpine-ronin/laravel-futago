@@ -1,9 +1,10 @@
 use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
-use crate::http::handlers::{authenticated_session, contacts, csrf_cookie, dashboard, organizations, reports, users};
+use crate::http::handlers::{authenticated_session, contacts, dashboard, organizations, reports, users};
 
 pub fn routes(route: &mut Router) {
+    futago_laravel::routes(route);
     route.get("/", dashboard::show);
     route.get("/login", authenticated_session::create);
     route.get("/contacts", contacts::index);
@@ -28,7 +29,6 @@ pub fn routes(route: &mut Router) {
     route.put("/users/{user}", users::update);
     route.delete("/users/{user}", users::destroy);
     route.put("/users/{user}/restore", users::restore);
-    route.get("/sanctum/csrf-cookie", csrf_cookie::show);
 
     route
         .fallback(async || laravel::abort(404))

@@ -38,6 +38,7 @@ pub(crate) enum Command {
     Score,
     Assess(PathBuf),
     Port(String),
+    Scaffold(String),
 }
 
 pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
@@ -79,6 +80,7 @@ pub(crate) fn parse_command(args: impl IntoIterator<Item = String>) -> anyhow::R
         "replay" => parse_replay_args(&mut args),
         "assess" => parse_assess_args(&mut args),
         "port" => parse_port_args(&mut args),
+        "scaffold" => parse_scaffold_args(&mut args),
         "score" => match args.next() {
             None => Ok(Command::Score),
             Some(argument) if argument == "--help" || argument == "-h" => {
@@ -123,6 +125,22 @@ fn parse_port_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Co
         "unexpected extra argument\n\n{USAGE}"
     );
     Ok(Command::Port(route))
+}
+
+fn parse_scaffold_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
+    const USAGE: &str = "Usage: futago scaffold <name> [--help]";
+    let Some(name) = args.next() else {
+        bail!("missing app name\n\n{USAGE}");
+    };
+    if name == "--help" || name == "-h" {
+        ensure!(args.next().is_none(), "unexpected argument after help");
+        return Ok(Command::Help(Some("scaffold".to_owned())));
+    }
+    ensure!(
+        args.next().is_none(),
+        "unexpected extra argument\n\n{USAGE}"
+    );
+    Ok(Command::Scaffold(name))
 }
 
 fn parse_corpus_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
@@ -350,11 +368,14 @@ pub(crate) fn print_help(command: Option<&str>) {
         Some("port") => println!(
             "Usage: futago port <route> [--help]\n\nRuns Claude Code with phpgraph and bento context, declares the route's Kekkai scope, and retries up to three times. Results and cost are saved under .futago/ports/ for human review."
         ),
+        Some("scaffold") => println!(
+            "Usage: futago scaffold <name> [--help]\n\nCreates a new Laravel Rust app under apps/<name>, wired to futago-laravel for redirects, Inertia compatibility, and Sanctum's csrf-cookie route."
+        ),
         None => println!(
-            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  assess    Estimate route portability before generation\n  port      Generate a route with bounded agent retries\n  report    Show comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  corpus    Collect requests and create a held-out split\n  replay    Compare corpus requests against both apps\n  score     Score held-out parity and behavior coverage\n  --help    Show this help"
+            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  assess    Estimate route portability before generation\n  port      Generate a route with bounded agent retries\n  scaffold  Create a Laravel Rust app with shared Laravel compatibility\n  report    Show comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  corpus    Collect requests and create a held-out split\n  replay    Compare corpus requests against both apps\n  score     Score held-out parity and behavior coverage\n  --help    Show this help"
         ),
         _ => println!(
-            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  assess    Estimate route portability before generation\n  port      Generate a route with bounded agent retries\n  report    Show shadow comparison results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  corpus    Collect requests and create a held-out split\n  replay    Compare corpus requests against both apps\n  score     Score held-out parity and behavior coverage\n  --help    Show this help"
+            "Usage: futago <COMMAND>\n\nCommands:\n  plan      Calculate an explainable migration order from phpgraph output\n  assess    Estimate route portability before generation\n  port      Generate a route with bounded agent retries\n  scaffold  Create a Laravel Rust app with shared Laravel compatibility\n  report    Show shadow results by route\n  diff      Show recent differences for a route\n  set-mode  Change a route's mode safely\n  routes    Synchronize the route table from Laravel\n  env       Manage disposable databases and applications\n  corpus    Collect requests and create a held-out split\n  replay    Compare corpus requests against both apps\n  score     Score held-out parity and behavior coverage\n  --help    Show this help"
         ),
     }
 }
@@ -951,6 +972,20 @@ mod tests {
     fn rejects_invalid_route_mode_values() {
         assert!(parse_mode("rust").is_ok());
         assert!(parse_mode("RUST").is_err());
+    }
+
+    #[test]
+    fn parses_scaffold_name_and_help() {
+        assert!(matches!(
+            parse_command(args(&["scaffold", "billing"])).expect("parse scaffold"),
+            Command::Scaffold(name) if name == "billing"
+        ));
+        assert!(matches!(
+            parse_command(args(&["scaffold", "--help"])).expect("parse scaffold help"),
+            Command::Help(Some(command)) if command == "scaffold"
+        ));
+        assert!(parse_command(args(&["scaffold"])).is_err());
+        assert!(parse_command(args(&["scaffold", "billing", "extra"])).is_err());
     }
 
     #[test]

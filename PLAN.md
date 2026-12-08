@@ -76,7 +76,16 @@ starts from.
   `Host` forwarding documented as a proxy/replay requirement.
 - Done when: `apps/next` uses the shared layer with no behaviour change (held-out score unchanged) and the generator's
   template for a new app includes it.
-- Handoff:
+- Handoff (2026-12-07, done):
+  - Added workspace crate `futago-laravel` for Laravel redirect responses, the Sanctum CSRF-cookie route, Inertia URL
+    normalisation/version/validation errors, and route registration. `apps/next` now delegates to the crate.
+  - Added `futago scaffold <name>` and its `templates/laravel-rust-app` template, including the shared crate wiring and
+    Laravel-compatible error views. Documented that proxy and replay must forward `Host`.
+  - Verification: generated `apps/billing` compiled successfully and was removed; `apps/next` tests pass against
+    `futago_test`; live `futago replay --allow-writes` had 44 requests, 2 unsafe skips, 41 matches, 3 mismatches,
+    0 upstream failures and 26 writes. `futago score` unchanged at held-out `40/41` (`97.6 %`), Ping CRM `38/39`
+    (`97.4 %`), coverage `83/139` (`59.7 %`). Workspace build, Clippy, fmt and 142 tests pass.
+  - Next: Step 4, move login and logout off PHP only with an identity/session design that remains shared across apps.
 
 ## Step 4: Login and logout off PHP
 - Goal: serve `POST /login` and `DELETE /logout` from Rust, with a session store both apps can read, or an auth port

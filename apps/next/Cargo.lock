@@ -1372,6 +1372,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "futago-laravel"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "laravel-rust",
+ "md-5",
+ "serde_json",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2967,6 +2977,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 name = "next"
 version = "0.1.0"
 dependencies = [
+ "futago-laravel",
  "hex",
  "hmac",
  "laravel-rust",
