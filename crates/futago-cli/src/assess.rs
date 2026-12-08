@@ -11,7 +11,6 @@ use serde::Deserialize;
 use serde_json::Value;
 
 const GRAPH_DIRECTORY: &str = "phpgraph-out";
-const RUST_LOCK_FILE: &str = "apps/next/Cargo.lock";
 const KNOWN_RUNTIME_PACKAGES: &[&str] = &[
     "fakerphp/faker",
     "guzzlehttp/guzzle",
@@ -213,14 +212,15 @@ pub(crate) fn run_assess(php_path: &Path) -> anyhow::Result<()> {
 /// Refuses to port a route before every non-portable package has a decision, or when a
 /// decision keeps the route on PHP or excludes it.
 pub(crate) fn ensure_route_decided(root: &Path, route_label: &str) -> anyhow::Result<()> {
-    let app_root = root.join(crate::LEGACY_DIRECTORY);
-    let assessment = assess_path(root, &app_root, crate::LEGACY_DIRECTORY.to_owned())?;
+    let app = crate::app::AppConfig::load()?;
+    let app_root = root.join(&app.legacy);
+    let assessment = assess_path(root, &app_root, app.legacy.display().to_string())?;
     let undecided = assessment.undecided_packages();
     ensure!(
         undecided.is_empty(),
         "non-portable package(s) without a decision: {}; run `futago assess {}` and record `port`, `keep_legacy` or `exclude` for each in a [[packages]] entry of {} before porting",
         undecided.join(", "),
-        crate::LEGACY_DIRECTORY,
+        app.legacy.display(),
         crate::commands::config_path().display()
     );
     if let Some(route) = assessment
@@ -267,7 +267,8 @@ fn assess_path(root: &Path, app_root: &Path, app_path: String) -> anyhow::Result
 
     let graph = PhpGraph::from_path(&graph_path)
         .with_context(|| format!("could not load phpgraph output at {}", graph_path.display()))?;
-    let laravel_rust_version = read_laravel_rust_version(&root.join(RUST_LOCK_FILE))?;
+    let next = crate::app::AppConfig::load()?.next;
+    let laravel_rust_version = read_laravel_rust_version(&root.join(next).join("Cargo.lock"))?;
     let config = read_migration_config(&root.join(crate::commands::config_path()))?;
     assess_application(
         app_root,
@@ -322,7 +323,12 @@ fn read_laravel_rust_version(lock_path: &Path) -> anyhow::Result<String> {
         .and_then(|package| package.get("version"))
         .and_then(toml::Value::as_str)
         .map(str::to_owned)
-        .context("apps/next/Cargo.lock does not resolve the `laravel-rust` package")
+        .with_context(|| {
+            format!(
+                "{} does not resolve the `laravel-rust` package",
+                lock_path.display()
+            )
+        })
 }
 
 fn assess_application(
@@ -747,7 +753,7 @@ fn format_assessment(assessment: &Assessment) -> String {
         portable as f64 * 100.0 / to_migrate as f64
     };
     let mut output = format!(
-        "Feasibility assessment: {}\nphpgraph: {} | Laravel Rust: {} (apps/next/Cargo.lock; bento)\nRoutes: {} | to migrate: {to_migrate} | portable: {portable} ({share:.1}%) | blocked: {blocked} | kept on PHP: {kept} | excluded: {excluded}\n",
+        "Feasibility assessment: {}\nphpgraph: {} | Laravel Rust: {} (Cargo.lock; bento)\nRoutes: {} | to migrate: {to_migrate} | portable: {portable} ({share:.1}%) | blocked: {blocked} | kept on PHP: {kept} | excluded: {excluded}\n",
         assessment.app_path,
         assessment.phpgraph_version,
         assessment.laravel_rust_version,

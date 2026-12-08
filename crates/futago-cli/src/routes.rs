@@ -5,7 +5,7 @@ use futago_proxy::{ProxyConfig, RouteMode, RoutePattern};
 use serde::Deserialize;
 use toml_edit::{ArrayOfTables, DocumentMut, Table, value};
 
-use crate::{LEGACY_DIRECTORY, commands::mode_name};
+use crate::{app::AppConfig, commands::mode_name};
 
 #[derive(Debug, Deserialize)]
 struct LaravelRoute {
@@ -131,29 +131,29 @@ fn sync_toml(input: &str, patterns: &[String]) -> anyhow::Result<String> {
 }
 
 fn laravel_route_list(root: &Path) -> anyhow::Result<String> {
+    let app = AppConfig::load()?;
     let output = if php_is_available() {
         Command::new("php")
-            .current_dir(root.join(LEGACY_DIRECTORY))
+            .current_dir(root.join(&app.legacy))
             .args(["artisan", "route:list", "--json"])
             .output()
     } else {
-        Command::new("docker")
+        let (program, arguments) = app
+            .php_command
+            .split_first()
+            .context("php_command must name a program")?;
+        Command::new(program)
             .current_dir(root)
-            .args([
-                "compose",
-                "exec",
-                "-T",
-                "legacy",
-                "php",
-                "artisan",
-                "route:list",
-                "--json",
-            ])
+            .args(arguments)
+            .args(["artisan", "route:list", "--json"])
             .output()
     }
-    .context(
-        "could not run `php artisan route:list --json`; install PHP or start the `legacy` Docker service",
-    )?;
+    .with_context(|| {
+        format!(
+            "could not run `php artisan route:list --json`; install PHP or make `{}` work",
+            app.php_command.join(" ")
+        )
+    })?;
 
     ensure!(
         output.status.success(),

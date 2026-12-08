@@ -145,7 +145,7 @@ fn parse_scaffold_args(args: &mut impl Iterator<Item = String>) -> anyhow::Resul
 
 fn parse_corpus_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
     let mut har_files = Vec::new();
-    let mut output_directory = PathBuf::from(crate::corpus::DEFAULT_CORPUS_DIRECTORY);
+    let mut output_directory = None;
     while let Some(argument) = args.next() {
         match argument.as_str() {
             "--help" | "-h" => {
@@ -156,8 +156,9 @@ fn parse_corpus_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<
                 args.next().context("missing path after `--har`")?,
             )),
             "--output-dir" => {
-                output_directory =
-                    PathBuf::from(args.next().context("missing path after `--output-dir`")?);
+                output_directory = Some(PathBuf::from(
+                    args.next().context("missing path after `--output-dir`")?,
+                ));
             }
             other => bail!(
                 "unexpected argument `{other}`\n\nUsage: futago corpus [--har FILE]... [--output-dir DIR]"
@@ -171,7 +172,7 @@ fn parse_corpus_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<
 }
 
 fn parse_replay_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
-    let mut corpus_directory = PathBuf::from(crate::corpus::DEFAULT_CORPUS_DIRECTORY);
+    let mut corpus_directory = None;
     let mut split = ReplaySplit::HeldOut;
     let mut legacy_url = None;
     let mut next_url = None;
@@ -183,8 +184,9 @@ fn parse_replay_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<
                 return Ok(Command::Help(Some("replay".to_owned())));
             }
             "--corpus-dir" => {
-                corpus_directory =
-                    PathBuf::from(args.next().context("missing path after `--corpus-dir`")?);
+                corpus_directory = Some(PathBuf::from(
+                    args.next().context("missing path after `--corpus-dir`")?,
+                ));
             }
             "--split" => {
                 split = match args.next().as_deref() {
@@ -336,7 +338,7 @@ fn parse_mode(mode: &str) -> anyhow::Result<RouteMode> {
 pub(crate) fn print_help(command: Option<&str>) {
     match command {
         Some("plan") => println!(
-            "Usage: futago plan [--help]\n\nLoads apps/legacy/phpgraph-out/graph.json, refreshing it with phpgraph when missing or older than PHP source files."
+            "Usage: futago plan [--help]\n\nLoads phpgraph-out/graph.json of the [app] legacy directory (apps/legacy by default), refreshing it with phpgraph when missing or older than PHP source files."
         ),
         Some("report") => println!(
             "Usage: futago report [--help]\n\nShows comparison counts, parity, readiness, dropped mirrors, and nearest-rank p50/p95 latencies by route."
@@ -812,7 +814,7 @@ mod tests {
         match corpus {
             Command::Corpus(options) => {
                 assert_eq!(options.har_files, [PathBuf::from("capture.har")]);
-                assert_eq!(options.output_directory, PathBuf::from("tmp/corpus"));
+                assert_eq!(options.output_directory, Some(PathBuf::from("tmp/corpus")));
             }
             _ => panic!("expected corpus command"),
         }

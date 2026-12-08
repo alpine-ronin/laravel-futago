@@ -8,7 +8,6 @@ use anyhow::{Context, ensure};
 use futago_graph::PhpGraph;
 use serde::Deserialize;
 
-const GRAPH_FILE: &str = "apps/legacy/phpgraph-out/graph.json";
 const CORPUS_FILE: &str = "held-out.jsonl";
 const RESULTS_FILE: &str = "held-out-results.jsonl";
 
@@ -105,10 +104,11 @@ struct ScoreSummary {
 
 pub(crate) fn run_score() -> anyhow::Result<()> {
     let root = env::current_dir().context("could not determine the current directory")?;
-    let graph_path = root.join(GRAPH_FILE);
+    let app = crate::app::AppConfig::load()?;
+    let graph_path = root.join(app.graph_file());
     let graph = PhpGraph::from_path(&graph_path)
         .with_context(|| format!("could not load phpgraph output at {}", graph_path.display()))?;
-    let corpus_directory = root.join(crate::corpus::DEFAULT_CORPUS_DIRECTORY);
+    let corpus_directory = root.join(&app.corpus);
     let corpus = read_jsonl::<CorpusRecord>(&corpus_directory.join(CORPUS_FILE))?;
     let results = read_jsonl::<ReplayResult>(&corpus_directory.join(RESULTS_FILE)).with_context(
         || {

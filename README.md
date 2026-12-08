@@ -27,7 +27,7 @@ The crates, the `futago` binary, `futago.toml`, the `FUTAGO_*` environment varia
 | Plan 2, Step 3 — Reusable framework layer | Done: `futago-laravel` and `futago scaffold` provide shared redirects, Inertia, Sanctum, and error-view behavior; live parity is unchanged. |
 | Plan 2, Step 5 — Non-portable packages | Done: `futago assess` lists Glide and Ignition with the routes they reach and the decision recorded in `futago.toml` `[[packages]]`; `futago port` refuses while a package is undecided. `GET /img/{path}` is kept on PHP: held-out parity `42/42` (`100 %`), coverage `83/139` (`59.7 %`). |
 | Plan 2, Step 6 — Coverage | Done: `futago corpus` adds behaviour probes (anonymous on `auth` routes, signed-in on `guest` routes, wrong credentials, missing ids, list filters, validation cases). Rust now redirects guests to `/login` like Laravel's `auth` middleware. Held-out parity `81/81` (`100 %`), coverage `122/139` (`87.8 %`). |
-| Plan 2, Step 7 — Second app (session 1, partial) | RealWorld (Conduit) JSON API pinned in `apps/realworld-legacy` by `scripts/setup-realworld.sh` (Postgres `realworld`, PHP on `:8010`). `futago assess apps/realworld-legacy` with `FUTAGO_CONFIG=futago.realworld.toml`: 19/19 routes estimated portable, L5-Swagger and Ignition `keep_legacy`. `env`, `corpus`, `port` and `score` still target Ping CRM. |
+| Plan 2, Step 7 — Second app (sessions 1–2, partial) | RealWorld (Conduit) JSON API pinned in `apps/realworld-legacy` by `scripts/setup-realworld.sh` (Postgres `realworld`, PHP on `:8010`). `futago assess apps/realworld-legacy` with `FUTAGO_CONFIG=futago.realworld.toml`: 19/19 routes estimated portable, L5-Swagger and Ignition `keep_legacy`. Session 2: an `[app]` config section points every command at another app; `apps/realworld-next` scaffolded, `env up`/`env check` and `corpus` (82 requests) run on RealWorld. |
 
 ## Observed prerequisites
 
@@ -204,6 +204,24 @@ cargo run -p futago-cli -- env check   # identical copies + write isolation
 cargo run -p futago-cli -- env reset   # recreate the copies and restart the apps
 cargo run -p futago-cli -- env down    # stop the PHP container and the Rust process
 ```
+
+### Another app: the `[app]` section
+
+`env`, `corpus`, `replay`, `port`, `score`, `routes sync`, `plan` and the port check of `assess` read the application pair from the `[app]` section of the active configuration (`FUTAGO_CONFIG`, otherwise `futago.toml`). Without the section, every value keeps Ping CRM's layout:
+
+```toml
+[app]
+legacy = "apps/legacy"            # PHP app; phpgraph output in <legacy>/phpgraph-out
+next = "apps/next"                # Laravel Rust app (its Cargo.lock gives the laravel-rust version)
+database = "pingcrm"              # seeded source; copies are <database>_template, _legacy, _next
+ready_path = "/login"             # PHP readiness probe of `env up`
+check_tables = ["users", "contacts", "organizations", "accounts"]   # compared by `env check`
+identity = true                   # FUTAGO_IDENTITY_SECRET required in <legacy>/.env
+php_command = ["docker", "compose", "exec", "-T", "legacy", "php"]  # `routes sync` without host PHP
+corpus = ".futago/corpus"         # default corpus directory
+```
+
+`futago.realworld.toml` sets it for RealWorld (`apps/realworld-legacy`, `apps/realworld-next`, database `realworld`, no identity secret, corpus `.futago/realworld/corpus`). The comparison database stays `.futago/comparisons.sqlite`, shared with the proxy.
 
 Creating both copies takes less than a second; the first Laravel Rust start can take about 30 s if it has to compile. PHP runs in a second `futago-legacy` container with `APP_ENV=futago-legacy` and reads `apps/legacy/.env.futago-legacy` (generated), without changing `.env`. Ports are changed with `FUTAGO_ENV_LEGACY_PORT` and `FUTAGO_ENV_NEXT_PORT`; `FUTAGO_ENV_REFRESH_TEMPLATE=1` rebuilds the template after a new seed. State and log files are under `.futago/env/`.
 

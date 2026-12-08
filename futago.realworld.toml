@@ -1,6 +1,16 @@
 # Second app of Plan 2 Step 7: RealWorld (Conduit) JSON API, set up by scripts/setup-realworld.sh.
-# Use with FUTAGO_CONFIG=futago.realworld.toml. The CLI still reads apps/legacy and apps/next for
-# env, corpus, port and score; only `futago assess apps/realworld-legacy` runs on this app so far.
+# Use with FUTAGO_CONFIG=futago.realworld.toml: every futago command then reads the [app] below.
+
+[app]
+legacy = "apps/realworld-legacy"
+next = "apps/realworld-next"
+database = "realworld"
+ready_path = "/api/tags"
+check_tables = ["users", "articles", "comments", "tags", "article_tag", "article_favorite", "author_follower"]
+# JWT in a header, no Laravel session: the proxy identity secret does not apply.
+identity = false
+php_command = ["docker", "exec", "futago-realworld-legacy", "php"]
+corpus = ".futago/realworld/corpus"
 
 [upstreams]
 legacy = "http://127.0.0.1:8010"

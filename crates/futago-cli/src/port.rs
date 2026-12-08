@@ -10,6 +10,8 @@ use anyhow::{Context, bail, ensure};
 use futago_graph::{PhpGraph, RouteAnalysis, plan_routes};
 use serde::{Deserialize, Serialize};
 
+use crate::app::AppConfig;
+
 const ATTEMPT_CAP: usize = 3;
 const PORT_ARTIFACTS: &str = ".futago/ports";
 const MAX_FEEDBACK_CHARS: usize = 8_000;
@@ -21,10 +23,11 @@ const RUNNER_PATHS: [&str; 3] = [
 
 pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
     let root = env::current_dir().context("could not determine the current directory")?;
+    let app = AppConfig::load()?;
     let test_database_url = test_database_url()?;
-    let analysis = load_route(&root, route)?;
+    let analysis = load_route(&root, &app, route)?;
     crate::assess::ensure_route_decided(&root, route)?;
-    let targets = route_scope(&root, &analysis)?;
+    let targets = route_scope(&root, &app, &analysis)?;
     ensure_clean_working_tree(&root)?;
     declare_scope(&root, route, &targets)?;
 
@@ -56,7 +59,13 @@ pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
 
     for attempt in 1..=ATTEMPT_CAP {
         println!("Porting {route}: attempt {attempt}/{ATTEMPT_CAP}");
-        let prompt = agent_prompt(route, &analysis, attempt, previous_feedback.as_deref());
+        let prompt = agent_prompt(
+            &app,
+            route,
+            &analysis,
+            attempt,
+            previous_feedback.as_deref(),
+        );
         let invocation = invoke_agent(&root, &prompt, &test_database_url);
         let (mut attempt_report, agent_ready) = match invocation {
             Ok((process_succeeded, response)) => {
@@ -91,11 +100,12 @@ pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
             ),
         };
         let ready = if agent_ready {
-            match verify_candidate(&root, &test_database_url) {
+            match verify_candidate(&root, &app, &test_database_url) {
                 Ok(()) => {
-                    attempt_report
-                        .response
-                        .push_str("\nExternal validation passed: apps/next cargo test and Laravel Rust conventions.");
+                    attempt_report.response.push_str(&format!(
+                        "\nExternal validation passed: {} cargo test and Laravel Rust conventions.",
+                        app.next.display()
+                    ));
                     true
                 }
                 Err(error) => {
@@ -158,18 +168,16 @@ pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
     )
 }
 
-fn load_route(root: &Path, label: &str) -> anyhow::Result<RouteAnalysis> {
-    let legacy_directory = root.join(crate::LEGACY_DIRECTORY);
-    let graph_path = root.join(crate::GRAPH_FILE);
+fn load_route(root: &Path, app: &AppConfig, label: &str) -> anyhow::Result<RouteAnalysis> {
+    let legacy_directory = root.join(&app.legacy);
+    let graph_path = root.join(app.graph_file());
     if crate::graph_is_stale(&legacy_directory, &graph_path)? {
         let output = Command::new("phpgraph")
             .current_dir(root)
-            .args([
-                "build",
-                crate::LEGACY_DIRECTORY,
-                "-o",
-                crate::GRAPH_DIRECTORY,
-            ])
+            .arg("build")
+            .arg(&app.legacy)
+            .arg("-o")
+            .arg(app.graph_directory())
             .output()
             .context("could not run `phpgraph`; install it and ensure it is in PATH")?;
         ensure!(
@@ -188,7 +196,12 @@ fn load_route(root: &Path, label: &str) -> anyhow::Result<RouteAnalysis> {
         .with_context(|| format!("phpgraph has no route `{label}`"))
 }
 
-fn route_scope(root: &Path, analysis: &RouteAnalysis) -> anyhow::Result<Vec<PathBuf>> {
+fn route_scope(
+    root: &Path,
+    app: &AppConfig,
+    analysis: &RouteAnalysis,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let next = &app.next;
     let route_path = analysis
         .route
         .label
@@ -224,32 +237,30 @@ fn route_scope(root: &Path, analysis: &RouteAnalysis) -> anyhow::Result<Vec<Path
         .next()
         .is_some_and(|method| matches!(method, "GET" | "HEAD"));
     let inertia_component = if get_route {
-        inertia_component_for_route(root, analysis)?
+        inertia_component_for_route(&root.join(&app.legacy), analysis)?
     } else {
         None
     };
     let mut paths = BTreeSet::from([
-        PathBuf::from(format!("apps/next/src/http/handlers/{resource}.rs")),
-        PathBuf::from("apps/next/src/routes/web.rs"),
-        PathBuf::from(format!("apps/next/tests/{resource}.rs")),
+        next.join(format!("src/http/handlers/{resource}.rs")),
+        next.join("src/routes/web.rs"),
+        next.join(format!("tests/{resource}.rs")),
     ]);
 
     for model in &analysis.models {
         let name = model.rsplit(['\\', '/']).next().unwrap_or(model);
         let file_name = snake_case(name);
         if !file_name.is_empty() {
-            paths.insert(PathBuf::from(format!(
-                "apps/next/src/models/{file_name}.rs"
-            )));
+            paths.insert(next.join(format!("src/models/{file_name}.rs")));
         }
     }
 
     if get_route {
         let page_path = if let Some(inertia_component) = inertia_component.as_deref() {
-            inertia_page_path(inertia_component)?
+            inertia_page_path(next, inertia_component)?
         } else {
-            PathBuf::from(format!(
-                "apps/next/resources/js/pages/{component}/{}.tsx",
+            next.join(format!(
+                "resources/js/pages/{component}/{}.tsx",
                 pascal_case(action)
             ))
         };
@@ -260,7 +271,7 @@ fn route_scope(root: &Path, analysis: &RouteAnalysis) -> anyhow::Result<Vec<Path
 }
 
 fn inertia_component_for_route(
-    root: &Path,
+    legacy: &Path,
     analysis: &RouteAnalysis,
 ) -> anyhow::Result<Option<String>> {
     let Some(handler) = analysis.handler.as_deref() else {
@@ -279,8 +290,8 @@ fn inertia_component_for_route(
         return Ok(None);
     }
 
-    let source_path = root
-        .join("apps/legacy/app")
+    let source_path = legacy
+        .join("app")
         .join(controller_path.replace('\\', "/"))
         .with_extension("php");
     let source = match fs::read_to_string(&source_path) {
@@ -359,7 +370,7 @@ fn php_method_name(line: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
-fn inertia_page_path(component: &str) -> anyhow::Result<PathBuf> {
+fn inertia_page_path(next: &Path, component: &str) -> anyhow::Result<PathBuf> {
     ensure!(
         !component.is_empty()
             && !component.contains('\\')
@@ -368,9 +379,7 @@ fn inertia_page_path(component: &str) -> anyhow::Result<PathBuf> {
                 .all(|segment| !segment.is_empty() && !matches!(segment, "." | "..")),
         "invalid Inertia component name `{component}` from the PHP handler"
     );
-    Ok(PathBuf::from(format!(
-        "apps/next/resources/js/pages/{component}.tsx"
-    )))
+    Ok(next.join(format!("resources/js/pages/{component}.tsx")))
 }
 
 fn declare_scope(root: &Path, route: &str, paths: &[PathBuf]) -> anyhow::Result<()> {
@@ -497,17 +506,18 @@ fn invoke_agent(
     Ok((output.status.success(), response))
 }
 
-fn verify_candidate(root: &Path, test_database_url: &str) -> anyhow::Result<()> {
-    let app_directory = root.join("apps/next");
+fn verify_candidate(root: &Path, app: &AppConfig, test_database_url: &str) -> anyhow::Result<()> {
+    let app_directory = root.join(&app.next);
     let test_output = Command::new("cargo")
         .current_dir(&app_directory)
         .arg("test")
         .env("DATABASE_URL", test_database_url)
         .output()
-        .context("could not run `cargo test` in apps/next")?;
+        .with_context(|| format!("could not run `cargo test` in {}", app.next.display()))?;
     ensure!(
         test_output.status.success(),
-        "apps/next cargo test failed:\n{}{}",
+        "{} cargo test failed:\n{}{}",
+        app.next.display(),
         String::from_utf8_lossy(&test_output.stdout),
         String::from_utf8_lossy(&test_output.stderr)
     );
@@ -528,7 +538,7 @@ fn verify_candidate(root: &Path, test_database_url: &str) -> anyhow::Result<()> 
 
 fn test_database_url() -> anyhow::Result<String> {
     let url = env::var("FUTAGO_TEST_DATABASE_URL").context(
-        "set FUTAGO_TEST_DATABASE_URL to an isolated PostgreSQL test database; apps/next refreshes its database during tests",
+        "set FUTAGO_TEST_DATABASE_URL to an isolated PostgreSQL test database; the Laravel Rust app refreshes its database during tests",
     )?;
     ensure!(
         is_test_database_url(&url),
@@ -554,6 +564,7 @@ fn is_test_database_url(url: &str) -> bool {
 }
 
 fn agent_prompt(
+    app: &AppConfig,
     route: &str,
     analysis: &RouteAnalysis,
     attempt: usize,
@@ -564,15 +575,17 @@ fn agent_prompt(
         |feedback| format!("Previous attempt feedback:\n{feedback}"),
     );
     format!(
-        "Port `{route}` from `apps/legacy` to `apps/next`. This is attempt {attempt}/{ATTEMPT_CAP}.\n\
-         Before editing, inspect this route and its source/tests with the phpgraph MCP tools, then use bento MCP tools for the exact `laravel-rust` version in `apps/next/Cargo.lock`. Read `apps/next/AGENTS.md` and follow the existing conventions.\n\
+        "Port `{route}` from `{legacy}` to `{next}`. This is attempt {attempt}/{ATTEMPT_CAP}.\n\
+         Before editing, inspect this route and its source/tests with the phpgraph MCP tools, then use bento MCP tools for the exact `laravel-rust` version in `{next}/Cargo.lock`. Read `{next}/AGENTS.md` and follow the existing conventions.\n\
          phpgraph handler: {}; models: {}; reachable methods: {}.\n\
-         Implement only this route inside the Kekkai-declared scope. Do not edit `crates/futago-cli/`; those paths are temporarily included only because this step is modifying the generator itself. Add or extend focused feature tests, preserve signed identity behavior, and do not add dependencies, migrations, or unrelated routes. For GET routes, match the PHP Inertia component and all behaviorally relevant props. If frontend files are added or changed, run `vp check --fix` in `apps/next` and confirm it passes. Run the relevant tests and review your diff. Do not commit.\n\
+         Implement only this route inside the Kekkai-declared scope. Do not edit `crates/futago-cli/`; those paths are temporarily included only because this step is modifying the generator itself. Add or extend focused feature tests, preserve signed identity behavior, and do not add dependencies, migrations, or unrelated routes. For GET routes, match the PHP Inertia component and all behaviorally relevant props. If frontend files are added or changed, run `vp check --fix` in `{next}` and confirm it passes. Run the relevant tests and review your diff. Do not commit.\n\
          If the route is implemented, reviewed, and its relevant tests pass, end your response with the exact line `FUTAGO_PORT_READY`. If tool permissions or Kekkai scope prevent progress, stop immediately and end with `FUTAGO_PORT_BLOCKED`. Otherwise end with `FUTAGO_PORT_NEEDS_WORK` and state the remaining blockers.\n\
          {feedback}",
         analysis.handler.as_deref().unwrap_or("unresolved"),
         analysis.models.join(", "),
-        analysis.methods.join(", ")
+        analysis.methods.join(", "),
+        legacy = app.legacy.display(),
+        next = app.next.display(),
     )
 }
 
@@ -762,7 +775,7 @@ mod tests {
     use futago_graph::{GraphNode, RouteAnalysis};
 
     use super::{
-        agent_prompt, blocking_changes, inertia_component_for_action, inertia_page_path,
+        AppConfig, agent_prompt, blocking_changes, inertia_component_for_action, inertia_page_path,
         is_blocked, is_ready, is_test_database_url, parse_agent_response, route_scope, route_slug,
     };
 
@@ -804,7 +817,7 @@ mod tests {
             "App\\Http\\Controllers\\Auth\\AuthenticatedSessionController::create",
         );
 
-        let prompt = agent_prompt("GET /login", &analysis, 1, None);
+        let prompt = agent_prompt(&AppConfig::default(), "GET /login", &analysis, 1, None);
 
         assert!(prompt.contains("vp check --fix"));
     }
@@ -897,7 +910,7 @@ class ExampleController
 
     #[test]
     fn rejects_unsafe_inertia_component_paths() {
-        assert!(inertia_page_path("../Secret").is_err());
+        assert!(inertia_page_path(Path::new("apps/next"), "../Secret").is_err());
     }
 
     #[test]
@@ -925,7 +938,7 @@ class ExampleController
             coupling_score: 0,
         };
 
-        let paths = route_scope(&project_root(), &analysis)
+        let paths = route_scope(&project_root(), &AppConfig::default(), &analysis)
             .expect("derive scope")
             .into_iter()
             .map(|path| path.display().to_string())
@@ -952,7 +965,7 @@ class ExampleController
             "App\\Http\\Controllers\\Auth\\AuthenticatedSessionController::create",
         );
 
-        let paths = route_scope(&project_root(), &analysis)
+        let paths = route_scope(&project_root(), &AppConfig::default(), &analysis)
             .expect("derive scope")
             .into_iter()
             .map(|path| path.display().to_string())

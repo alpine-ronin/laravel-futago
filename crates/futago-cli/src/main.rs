@@ -3,6 +3,7 @@ use std::{env, fs, path::Path, process::Command, time::SystemTime};
 use anyhow::{Context, ensure};
 use futago_graph::{PhpGraph, RouteAnalysis, plan_routes};
 
+mod app;
 mod assess;
 mod commands;
 mod corpus;
@@ -12,10 +13,6 @@ mod routes;
 mod rows;
 mod scaffold;
 mod score;
-
-pub(crate) const LEGACY_DIRECTORY: &str = "apps/legacy";
-pub(crate) const GRAPH_DIRECTORY: &str = "apps/legacy/phpgraph-out";
-pub(crate) const GRAPH_FILE: &str = "apps/legacy/phpgraph-out/graph.json";
 
 #[tokio::main]
 async fn main() {
@@ -58,14 +55,18 @@ async fn run() -> anyhow::Result<()> {
 
 fn run_plan() -> anyhow::Result<()> {
     let root = env::current_dir().context("could not determine the current directory")?;
-    let legacy_directory = root.join(LEGACY_DIRECTORY);
-    let graph_path = root.join(GRAPH_FILE);
+    let app = app::AppConfig::load()?;
+    let legacy_directory = root.join(&app.legacy);
+    let graph_path = root.join(app.graph_file());
 
     if graph_is_stale(&legacy_directory, &graph_path)? {
         eprintln!("phpgraph output is missing or stale; rebuilding it now");
         let status = Command::new("phpgraph")
             .current_dir(&root)
-            .args(["build", LEGACY_DIRECTORY, "-o", GRAPH_DIRECTORY])
+            .arg("build")
+            .arg(&app.legacy)
+            .arg("-o")
+            .arg(app.graph_directory())
             .status()
             .context("could not run `phpgraph`; install it and ensure it is in PATH")?;
         ensure!(

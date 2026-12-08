@@ -18,10 +18,8 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::LEGACY_DIRECTORY;
+use crate::app::AppConfig;
 
-const GRAPH_FILE: &str = "apps/legacy/phpgraph-out/graph.json";
-pub(crate) const DEFAULT_CORPUS_DIRECTORY: &str = ".futago/corpus";
 const COMPARISON_DATABASE: &str = ".futago/comparisons.sqlite";
 const CORPUS_FORMAT_VERSION: u32 = 1;
 const MAX_HAR_BODY_BYTES: usize = 64 * 1024;
@@ -30,7 +28,7 @@ const MAX_RESPONSE_BODY_BYTES: usize = 2 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub(crate) struct CorpusOptions {
     pub har_files: Vec<PathBuf>,
-    pub output_directory: PathBuf,
+    pub output_directory: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +40,7 @@ pub(crate) enum ReplaySplit {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ReplayOptions {
-    pub corpus_directory: PathBuf,
+    pub corpus_directory: Option<PathBuf>,
     pub split: ReplaySplit,
     pub legacy_url: Option<String>,
     pub next_url: Option<String>,
@@ -152,7 +150,8 @@ impl CorpusBuilder {
 
 pub(crate) fn run_corpus(options: CorpusOptions) -> anyhow::Result<()> {
     let root = env::current_dir().context("could not determine the current directory")?;
-    let graph_path = root.join(GRAPH_FILE);
+    let app = AppConfig::load()?;
+    let graph_path = root.join(app.graph_file());
     let graph = PhpGraph::from_path(&graph_path)
         .with_context(|| format!("could not load phpgraph output at {}", graph_path.display()))?;
     let mut routes = route_specs(&graph);
@@ -164,18 +163,22 @@ pub(crate) fn run_corpus(options: CorpusOptions) -> anyhow::Result<()> {
 
     let mut builder = CorpusBuilder::default();
     add_route_probes(&mut builder, &routes);
-    add_feature_test_requests(&mut builder, &root, &routes)?;
+    let legacy = root.join(&app.legacy);
+    add_feature_test_requests(&mut builder, &legacy, &routes)?;
     add_traffic_harness_requests(&mut builder, &root, &routes)?;
-    add_form_request_cases(&mut builder, &root, &graph, &routes)?;
-    add_real_id_write_probes(&mut builder, &root, &graph, &routes)?;
-    add_behavior_probes(&mut builder, &root, &graph, &routes)?;
+    add_form_request_cases(&mut builder, &legacy, &graph, &routes)?;
+    add_real_id_write_probes(&mut builder, &legacy, &graph, &routes)?;
+    add_behavior_probes(&mut builder, &legacy, &graph, &routes)?;
     for har_file in &options.har_files {
         let path = resolve_path(&root, har_file);
         add_har_requests(&mut builder, &path, &routes)?;
     }
 
     let records = split_requests(builder, &routes)?;
-    let output_directory = resolve_path(&root, &options.output_directory);
+    let output_directory = resolve_path(
+        &root,
+        options.output_directory.as_deref().unwrap_or(&app.corpus),
+    );
     let manifest = write_corpus(&output_directory, &routes, &records)?;
 
     println!(
@@ -193,7 +196,11 @@ pub(crate) fn run_corpus(options: CorpusOptions) -> anyhow::Result<()> {
 
 pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
     let root = env::current_dir().context("could not determine the current directory")?;
-    let corpus_directory = resolve_path(&root, &options.corpus_directory);
+    let app = AppConfig::load()?;
+    let corpus_directory = resolve_path(
+        &root,
+        options.corpus_directory.as_deref().unwrap_or(&app.corpus),
+    );
     let manifest_path = corpus_directory.join("manifest.json");
     let manifest: CorpusManifest = serde_json::from_slice(
         &fs::read(&manifest_path)
@@ -303,7 +310,7 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
         .context("could not create replay HTTP client")?;
     let mut legacy_cookies = prime_cookies(&client, legacy_url, &public_host).await;
     let mut next_cookies = prime_cookies(&client, next_url, &public_host).await;
-    let signer = identity_secret(&root)?
+    let signer = identity_secret(&root.join(&app.legacy))?
         .map(|secret| IdentitySigner::new(secret.into_bytes()))
         .transpose()
         .context("could not create identity signer")?;
@@ -657,7 +664,7 @@ fn add_route_probes(builder: &mut CorpusBuilder, routes: &[RouteSpec]) {
 /// Writes on seeded records: the generator learns from id 1, held-out probes id 2.
 fn add_real_id_write_probes(
     builder: &mut CorpusBuilder,
-    root: &Path,
+    legacy: &Path,
     graph: &PhpGraph,
     routes: &[RouteSpec],
 ) -> anyhow::Result<()> {
@@ -672,7 +679,7 @@ fn add_real_id_write_probes(
         if dynamic_segment_count(&route.path) == 0 || is_blocked_route(&route.pattern) {
             continue;
         }
-        let fields = inline_validation_fields(root, graph, route)?;
+        let fields = inline_validation_fields(legacy, graph, route)?;
         for (split, seeded_id) in [
             (StoredSplit::Train, TRAIN_SEEDED_ID),
             (StoredSplit::HeldOut, HELD_OUT_SEEDED_ID),
@@ -720,7 +727,7 @@ fn add_real_id_write_probes(
 /// seeded user or id 1, held-out as 2, so the generator never sees a held-out request.
 fn add_behavior_probes(
     builder: &mut CorpusBuilder,
-    root: &Path,
+    legacy: &Path,
     graph: &PhpGraph,
     routes: &[RouteSpec],
 ) -> anyhow::Result<()> {
@@ -744,16 +751,16 @@ fn add_behavior_probes(
         if is_blocked_route(&route.pattern) {
             continue;
         }
-        let middleware = route_middleware(root, node)?;
+        let middleware = route_middleware(legacy, node)?;
         let read = is_read(&method);
         let dynamic = dynamic_segment_count(&route.path) > 0;
         let validation = if read || dynamic {
             Vec::new()
         } else {
-            inline_validation_fields(root, graph, route)?
+            inline_validation_fields(legacy, graph, route)?
         };
         let filters = if read && !dynamic {
-            list_filter_keys(root, graph, route)?
+            list_filter_keys(legacy, graph, route)?
         } else {
             Vec::new()
         };
@@ -895,11 +902,11 @@ fn filter_value(key: &str, split: StoredSplit) -> &'static str {
 }
 
 /// Middleware names chained on the route definition, such as `auth` or `guest`.
-fn route_middleware(root: &Path, node: &GraphNode) -> anyhow::Result<BTreeSet<String>> {
+fn route_middleware(legacy: &Path, node: &GraphNode) -> anyhow::Result<BTreeSet<String>> {
     let (Some(file), Some(line)) = (node.file.as_deref(), node.line) else {
         return Ok(BTreeSet::new());
     };
-    let path = root.join(LEGACY_DIRECTORY).join(file);
+    let path = legacy.join(file);
     let source = fs::read_to_string(&path)
         .with_context(|| format!("could not read route file {}", path.display()))?;
     Ok(middleware_in_definition(&source, line))
@@ -922,11 +929,11 @@ fn middleware_in_definition(source: &str, line: u64) -> BTreeSet<String> {
 
 /// Keys of the handler's `filter(Request::only(...))` list filters.
 fn list_filter_keys(
-    root: &Path,
+    legacy: &Path,
     graph: &PhpGraph,
     route: &RouteSpec,
 ) -> anyhow::Result<Vec<String>> {
-    for method in handler_method_sources(root, graph, route)? {
+    for method in handler_method_sources(legacy, graph, route)? {
         if let Some(start) = method.find("filter(Request::only(") {
             let arguments = &method[start + "filter(Request::only(".len()..];
             let arguments = arguments
@@ -1026,11 +1033,11 @@ fn encode_owned_form(fields: &[(&str, String)]) -> String {
 
 /// Fields of the first `validate([...])` call in the route's handler methods.
 fn inline_validation_fields(
-    root: &Path,
+    legacy: &Path,
     graph: &PhpGraph,
     route: &RouteSpec,
 ) -> anyhow::Result<Vec<(String, String)>> {
-    for method in handler_method_sources(root, graph, route)? {
+    for method in handler_method_sources(legacy, graph, route)? {
         let fields = validation_fields(&method);
         if !fields.is_empty() {
             return Ok(fields);
@@ -1041,7 +1048,7 @@ fn inline_validation_fields(
 
 /// Source text of each handler method of the route.
 fn handler_method_sources(
-    root: &Path,
+    legacy: &Path,
     graph: &PhpGraph,
     route: &RouteSpec,
 ) -> anyhow::Result<Vec<String>> {
@@ -1057,7 +1064,7 @@ fn handler_method_sources(
         let (Some(file), Some(line)) = (node.file.as_deref(), node.line) else {
             continue;
         };
-        let path = root.join(LEGACY_DIRECTORY).join(file);
+        let path = legacy.join(file);
         let source = fs::read_to_string(&path)
             .with_context(|| format!("could not read handler {}", path.display()))?;
         methods.push(method_source(&source, line).to_owned());
@@ -1129,10 +1136,10 @@ fn append_query(target: &str, query: &str) -> String {
 
 fn add_feature_test_requests(
     builder: &mut CorpusBuilder,
-    root: &Path,
+    legacy: &Path,
     routes: &[RouteSpec],
 ) -> anyhow::Result<()> {
-    let feature_tests = root.join("apps/legacy/tests/Feature");
+    let feature_tests = legacy.join("tests/Feature");
     if !feature_tests.is_dir() {
         return Ok(());
     }
@@ -1143,7 +1150,7 @@ fn add_feature_test_requests(
         let source = fs::read_to_string(&file)
             .with_context(|| format!("could not read PHP feature test {}", file.display()))?;
         let relative = file
-            .strip_prefix(root.join("apps/legacy"))
+            .strip_prefix(legacy)
             .unwrap_or(&file)
             .display()
             .to_string();
@@ -1329,11 +1336,10 @@ fn shell_quoted_values(line: &str) -> Vec<String> {
 
 fn add_form_request_cases(
     builder: &mut CorpusBuilder,
-    root: &Path,
+    legacy: &Path,
     graph: &PhpGraph,
     routes: &[RouteSpec],
 ) -> anyhow::Result<()> {
-    let legacy_root = root.join("apps/legacy");
     for request in graph.nodes.iter().filter(|node| {
         node.kind == "class"
             && node.file.as_deref().is_some_and(|file| {
@@ -1347,7 +1353,7 @@ fn add_form_request_cases(
         let file_path = if file_path.is_absolute() {
             file_path.to_path_buf()
         } else {
-            legacy_root.join(file_path)
+            legacy.join(file_path)
         };
         if !file_path.is_file() {
             continue;
@@ -1855,14 +1861,14 @@ fn validate_base_url(value: &str, name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn identity_secret(root: &Path) -> anyhow::Result<Option<String>> {
+fn identity_secret(legacy: &Path) -> anyhow::Result<Option<String>> {
     if let Some(secret) = env::var("FUTAGO_IDENTITY_SECRET")
         .ok()
         .filter(|value| !value.is_empty())
     {
         return Ok(Some(secret));
     }
-    let env_path = root.join("apps/legacy/.env");
+    let env_path = legacy.join(".env");
     let Ok(input) = fs::read_to_string(&env_path) else {
         return Ok(None);
     };

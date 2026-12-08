@@ -7,3 +7,4 @@ graph.json
 .idea/
 /apps/legacy/
 /apps/realworld-legacy/
+/apps/*/target/

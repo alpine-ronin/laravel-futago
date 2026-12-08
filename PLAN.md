@@ -167,3 +167,20 @@ starts from.
   - Next session: add an `[app]` section to the config (legacy path, next path, database, PHP container or compose
     service) and read it in those commands, keeping Ping CRM's defaults; then `futago scaffold realworld-next` and
     `futago env up` with `FUTAGO_CONFIG=futago.realworld.toml`. Ask the user to run `kekkai scope clear` first.
+- Handoff (2026-12-08, session 2, partial):
+  - New `crates/futago-cli/src/app.rs`: `[app]` section (`legacy`, `next`, `database`, `ready_path`, `check_tables`,
+    `identity`, `php_command`, `corpus`), Ping CRM defaults when absent, names validated before reaching SQL.
+    `env`, `corpus`, `replay`, `port`, `score`, `routes sync`, `plan` and `assess` (port check, `Cargo.lock`) read it.
+    The comparison database stays `.futago/comparisons.sqlite` (the proxy hard-codes it, outside this step's scope).
+  - `futago.realworld.toml` has its `[app]`; `apps/realworld-next` scaffolded and built (own `.env`, ignored);
+    `.gitignore` gained `/apps/*/target/`.
+  - Run on RealWorld: `env up` (template + copies in 1.61 s, PHP ready 0.64 s, Rust 65 s), `env check` OK on 7 tables,
+    PHP `GET /api/tags` 200 and Rust 404 (nothing ported), `corpus` 82 requests (44 train, 38 held-out) in
+    `.futago/realworld/corpus`. Ping CRM unchanged: `plan`, `assess apps/legacy` (26/26), its corpus untouched.
+    159 workspace tests pass. Active time about 45 min, port spend `$0`. Environment left down.
+  - Still Ping CRM-specific for the port: `scripts/check-next-conventions.py` reads `apps/next/src`; `route_scope`
+    and the agent prompt assume `src/routes/web.rs` and Inertia pages (RealWorld is JSON under `/api`);
+    `scripts/traffic.sh` feeds only Ping CRM's corpus.
+  - Next session: `env up` and `replay` the held-out split on RealWorld for the baseline, make the convention checker
+    and `route_scope` follow `[app]` (API routes, no Inertia page), then estimate a first `futago port` run and ask
+    the user before spending. Ask the user to run `kekkai scope clear` first.

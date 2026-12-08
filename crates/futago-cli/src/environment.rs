@@ -16,12 +16,8 @@ use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, value};
 
-use crate::{LEGACY_DIRECTORY, commands::config_path};
+use crate::{app::AppConfig, commands::config_path};
 
-const TEMPLATE_DB: &str = "pingcrm_template";
-const LEGACY_DB: &str = "pingcrm_legacy";
-const NEXT_DB: &str = "pingcrm_next";
-const SOURCE_DB: &str = "pingcrm";
 const LEGACY_CONTAINER: &str = "futago-env-legacy";
 const DEFAULT_LEGACY_IMAGE: &str = "futago-legacy";
 const DEFAULT_NETWORK: &str = "futago_default";
@@ -45,11 +41,12 @@ pub(crate) enum EnvAction {
 
 /// Runs one `futago env` action from the repository root.
 pub(crate) fn run(action: EnvAction, root: &Path) -> anyhow::Result<()> {
+    let app = AppConfig::load()?;
     match action {
-        EnvAction::Up => up(root),
-        EnvAction::Reset => reset(root),
-        EnvAction::Down => down(root),
-        EnvAction::Check => check(root),
+        EnvAction::Up => up(root, &app),
+        EnvAction::Reset => reset(root, &app),
+        EnvAction::Down => down(root, &app),
+        EnvAction::Check => check(root, &app),
     }
 }
 
@@ -60,18 +57,18 @@ struct EnvState {
     next_pid: u32,
 }
 
-fn up(root: &Path) -> anyhow::Result<()> {
+fn up(root: &Path, app: &AppConfig) -> anyhow::Result<()> {
     fs::create_dir_all(root.join(".futago/env"))
         .context("could not create the .futago environment directory")?;
 
     stop_legacy_container();
     if let Some(state) = load_state(root) {
-        stop_next(state.next_pid)?;
+        stop_next(app, state.next_pid)?;
     }
 
-    ensure_template(root)?;
-    let elapsed = recreate_copies(root)?;
-    report_copy_time(elapsed);
+    ensure_template(root, app)?;
+    let elapsed = recreate_copies(root, app)?;
+    report_copy_time(app, elapsed);
 
     let legacy_port = port_env("FUTAGO_ENV_LEGACY_PORT", DEFAULT_LEGACY_PORT);
     let next_port = port_env("FUTAGO_ENV_NEXT_PORT", DEFAULT_NEXT_PORT);
@@ -80,12 +77,18 @@ fn up(root: &Path) -> anyhow::Result<()> {
         "FUTAGO_ENV_LEGACY_PORT and FUTAGO_ENV_NEXT_PORT must differ"
     );
 
-    restart_apps(root, legacy_port, next_port)?;
+    restart_apps(root, app, legacy_port, next_port)?;
     let proxy_config = write_env_config(root, legacy_port, next_port)?;
 
     println!("\nDisposable environment ready:");
-    println!("  PHP:   http://127.0.0.1:{legacy_port}  (database {LEGACY_DB})");
-    println!("  Rust:  http://127.0.0.1:{next_port}  (database {NEXT_DB})");
+    println!(
+        "  PHP:   http://127.0.0.1:{legacy_port}  (database {})",
+        app.legacy_database()
+    );
+    println!(
+        "  Rust:  http://127.0.0.1:{next_port}  (database {})",
+        app.next_database()
+    );
     println!(
         "  Proxy: FUTAGO_CONFIG={} cargo run -p futago-proxy",
         proxy_config.display()
@@ -94,35 +97,40 @@ fn up(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn reset(root: &Path) -> anyhow::Result<()> {
-    ensure_template(root)?;
-    let elapsed = recreate_copies(root)?;
-    report_copy_time(elapsed);
+fn reset(root: &Path, app: &AppConfig) -> anyhow::Result<()> {
+    ensure_template(root, app)?;
+    let elapsed = recreate_copies(root, app)?;
+    report_copy_time(app, elapsed);
 
     // Dropping a database terminates its connections; restart the applications so their
     // pools do not serve a stale connection on the first request after the reset.
     if let Some(state) = load_state(root) {
-        stop_next(state.next_pid)?;
-        restart_apps(root, state.legacy_port, state.next_port)?;
+        stop_next(app, state.next_pid)?;
+        restart_apps(root, app, state.legacy_port, state.next_port)?;
         println!("Restarted both applications on the fresh copies.");
     }
     Ok(())
 }
 
-fn restart_apps(root: &Path, legacy_port: u16, next_port: u16) -> anyhow::Result<()> {
-    write_legacy_env(root, LEGACY_DB, legacy_port)?;
-    start_legacy(root, legacy_port)?;
+fn restart_apps(
+    root: &Path,
+    app: &AppConfig,
+    legacy_port: u16,
+    next_port: u16,
+) -> anyhow::Result<()> {
+    write_legacy_env(root, app, legacy_port)?;
+    start_legacy(root, app, legacy_port)?;
     let legacy_ready = wait_for_http(
         "PHP (legacy)",
         legacy_port,
-        "/login",
+        &app.ready_path,
         Duration::from_secs(30),
         None,
         None,
     )?;
     println!("PHP ready in {:.2} s.", legacy_ready.as_secs_f64());
 
-    let (mut child, log_path) = start_next(root, NEXT_DB, next_port)?;
+    let (mut child, log_path) = start_next(root, app, next_port)?;
     let next_pid = child.id();
     let next_ready = wait_for_http(
         "Laravel Rust (next)",
@@ -143,10 +151,10 @@ fn restart_apps(root: &Path, legacy_port: u16, next_port: u16) -> anyhow::Result
     )
 }
 
-fn down(root: &Path) -> anyhow::Result<()> {
+fn down(root: &Path, app: &AppConfig) -> anyhow::Result<()> {
     stop_legacy_container();
     if let Some(state) = load_state(root) {
-        stop_next(state.next_pid)?;
+        stop_next(app, state.next_pid)?;
     }
     let state_path = root.join(STATE_FILE);
     if state_path.exists() {
@@ -157,8 +165,13 @@ fn down(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn check(root: &Path) -> anyhow::Result<()> {
-    for database in [LEGACY_DB, NEXT_DB, TEMPLATE_DB] {
+fn check(root: &Path, app: &AppConfig) -> anyhow::Result<()> {
+    let (legacy_db, next_db, template_db) = (
+        app.legacy_database(),
+        app.next_database(),
+        app.template_database(),
+    );
+    for database in [&legacy_db, &next_db, &template_db] {
         ensure!(
             database_exists(root, database)?,
             "database `{database}` does not exist; run `futago env up` first"
@@ -166,53 +179,55 @@ fn check(root: &Path) -> anyhow::Result<()> {
     }
 
     println!("Comparing seeded tables:");
-    for table in ["users", "contacts", "organizations", "accounts"] {
-        let legacy = psql(root, LEGACY_DB, &format!("SELECT count(*) FROM {table}"))?;
-        let next = psql(root, NEXT_DB, &format!("SELECT count(*) FROM {table}"))?;
+    for table in &app.check_tables {
+        let legacy = psql(root, &legacy_db, &format!("SELECT count(*) FROM {table}"))?;
+        let next = psql(root, &next_db, &format!("SELECT count(*) FROM {table}"))?;
         ensure!(
             legacy == next,
-            "`{table}` differs: {LEGACY_DB}={legacy}, {NEXT_DB}={next}"
+            "`{table}` differs: {legacy_db}={legacy}, {next_db}={next}"
         );
         println!("  {table}: {legacy} rows in both copies");
     }
 
     psql_exec(
         root,
-        LEGACY_DB,
+        &legacy_db,
         "CREATE TABLE futago_env_probe (id integer)",
     )?;
     let isolation = (|| -> anyhow::Result<()> {
-        psql_exec(root, LEGACY_DB, "INSERT INTO futago_env_probe VALUES (1)")?;
+        psql_exec(root, &legacy_db, "INSERT INTO futago_env_probe VALUES (1)")?;
         let next_has = psql(
             root,
-            NEXT_DB,
+            &next_db,
             "SELECT to_regclass('public.futago_env_probe') IS NOT NULL",
         )?;
         let template_has = psql(
             root,
-            TEMPLATE_DB,
+            &template_db,
             "SELECT to_regclass('public.futago_env_probe') IS NOT NULL",
         )?;
-        ensure!(next_has == "f", "the probe table leaked into `{NEXT_DB}`");
+        ensure!(next_has == "f", "the probe table leaked into `{next_db}`");
         ensure!(
             template_has == "f",
-            "the probe table leaked into `{TEMPLATE_DB}`"
+            "the probe table leaked into `{template_db}`"
         );
         Ok(())
     })();
-    let cleanup = psql_exec(root, LEGACY_DB, "DROP TABLE futago_env_probe");
+    let cleanup = psql_exec(root, &legacy_db, "DROP TABLE futago_env_probe");
     isolation?;
     cleanup?;
 
     println!(
-        "Isolation OK: a write in `{LEGACY_DB}` is absent from `{NEXT_DB}` and `{TEMPLATE_DB}`."
+        "Isolation OK: a write in `{legacy_db}` is absent from `{next_db}` and `{template_db}`."
     );
     Ok(())
 }
 
-fn ensure_template(root: &Path) -> anyhow::Result<()> {
+fn ensure_template(root: &Path, app: &AppConfig) -> anyhow::Result<()> {
+    let template = app.template_database();
+    let source = &app.database;
     let refresh = flag_env("FUTAGO_ENV_REFRESH_TEMPLATE");
-    let exists = database_exists(root, TEMPLATE_DB)?;
+    let exists = database_exists(root, &template)?;
     if exists && !refresh {
         return Ok(());
     }
@@ -220,15 +235,15 @@ fn ensure_template(root: &Path) -> anyhow::Result<()> {
         psql_exec(
             root,
             "postgres",
-            &format!("DROP DATABASE IF EXISTS {TEMPLATE_DB} WITH (FORCE)"),
+            &format!("DROP DATABASE IF EXISTS {template} WITH (FORCE)"),
         )?;
     }
 
-    println!("Creating Postgres template database `{TEMPLATE_DB}` from `{SOURCE_DB}`...");
-    psql_exec(root, "postgres", &format!("CREATE DATABASE {TEMPLATE_DB}"))?;
+    println!("Creating Postgres template database `{template}` from `{source}`...");
+    psql_exec(root, "postgres", &format!("CREATE DATABASE {template}"))?;
     let script = format!(
-        "set -e; pg_dump -U \"$POSTGRES_USER\" --no-owner --no-privileges {SOURCE_DB} > /tmp/futago_template.sql; \
-         psql -q -U \"$POSTGRES_USER\" -v ON_ERROR_STOP=1 -d {TEMPLATE_DB} -f /tmp/futago_template.sql > /dev/null; \
+        "set -e; pg_dump -U \"$POSTGRES_USER\" --no-owner --no-privileges {source} > /tmp/futago_template.sql; \
+         psql -q -U \"$POSTGRES_USER\" -v ON_ERROR_STOP=1 -d {template} -f /tmp/futago_template.sql > /dev/null; \
          rm -f /tmp/futago_template.sql"
     );
     let mut command = Command::new("docker");
@@ -242,36 +257,38 @@ fn ensure_template(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn recreate_copies(root: &Path) -> anyhow::Result<Duration> {
+fn recreate_copies(root: &Path, app: &AppConfig) -> anyhow::Result<Duration> {
+    let template = app.template_database();
     // `CREATE DATABASE ... TEMPLATE` refuses to run while another session uses the template.
     psql_exec(
         root,
         "postgres",
         &format!(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
-             WHERE datname = '{TEMPLATE_DB}' AND pid <> pg_backend_pid()"
+             WHERE datname = '{template}' AND pid <> pg_backend_pid()"
         ),
     )?;
 
     let start = Instant::now();
-    for database in [LEGACY_DB, NEXT_DB] {
+    let copies = [app.legacy_database(), app.next_database()];
+    for database in &copies {
         psql_exec(
             root,
             "postgres",
             &format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"),
         )?;
     }
-    for database in [LEGACY_DB, NEXT_DB] {
+    for database in &copies {
         psql_exec(
             root,
             "postgres",
-            &format!("CREATE DATABASE {database} TEMPLATE {TEMPLATE_DB}"),
+            &format!("CREATE DATABASE {database} TEMPLATE {template}"),
         )?;
     }
     Ok(start.elapsed())
 }
 
-fn report_copy_time(elapsed: Duration) {
+fn report_copy_time(app: &AppConfig, elapsed: Duration) {
     let seconds = elapsed.as_secs_f64();
     let verdict = if elapsed < COPY_BUDGET {
         "under 10 s"
@@ -279,23 +296,26 @@ fn report_copy_time(elapsed: Duration) {
         "OVER 10 s"
     };
     println!(
-        "Created `{LEGACY_DB}` and `{NEXT_DB}` from `{TEMPLATE_DB}` in {seconds:.2} s ({verdict})."
+        "Created `{}` and `{}` from `{}` in {seconds:.2} s ({verdict}).",
+        app.legacy_database(),
+        app.next_database(),
+        app.template_database()
     );
 }
 
-fn write_legacy_env(root: &Path, database: &str, port: u16) -> anyhow::Result<PathBuf> {
-    let source = root.join(LEGACY_DIRECTORY).join(".env");
+fn write_legacy_env(root: &Path, app: &AppConfig, port: u16) -> anyhow::Result<PathBuf> {
+    let source = root.join(&app.legacy).join(".env");
     let input = fs::read_to_string(&source).with_context(|| {
         format!(
-            "could not read {}; run scripts/setup-legacy.sh first",
+            "could not read {}; run the app's setup script first",
             source.display()
         )
     })?;
     let mut output = set_env_line(&input, "APP_ENV", "futago-legacy");
-    output = set_env_line(&output, "DB_DATABASE", database);
+    output = set_env_line(&output, "DB_DATABASE", &app.legacy_database());
     output = set_env_line(&output, "APP_URL", &format!("http://127.0.0.1:{port}"));
 
-    let path = root.join(LEGACY_DIRECTORY).join(".env.futago-legacy");
+    let path = root.join(&app.legacy).join(".env.futago-legacy");
     fs::write(&path, output).with_context(|| format!("could not write {}", path.display()))?;
     Ok(path)
 }
@@ -323,8 +343,8 @@ fn set_env_line(input: &str, key: &str, value: &str) -> String {
     output
 }
 
-fn read_identity_secret(root: &Path) -> anyhow::Result<String> {
-    let path = root.join(LEGACY_DIRECTORY).join(".env");
+fn read_identity_secret(root: &Path, app: &AppConfig) -> anyhow::Result<String> {
+    let path = root.join(&app.legacy).join(".env");
     let input =
         fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
     input
@@ -340,8 +360,8 @@ fn read_identity_secret(root: &Path) -> anyhow::Result<String> {
         })
 }
 
-fn start_legacy(root: &Path, port: u16) -> anyhow::Result<()> {
-    let app_dir = root.join(LEGACY_DIRECTORY);
+fn start_legacy(root: &Path, app: &AppConfig, port: u16) -> anyhow::Result<()> {
+    let app_dir = root.join(&app.legacy);
     let metadata = fs::metadata(&app_dir)
         .with_context(|| format!("could not inspect {}", app_dir.display()))?;
     let image =
@@ -380,8 +400,13 @@ fn start_legacy(root: &Path, port: u16) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn start_next(root: &Path, database: &str, port: u16) -> anyhow::Result<(Child, PathBuf)> {
-    let secret = read_identity_secret(root)?;
+fn start_next(root: &Path, app: &AppConfig, port: u16) -> anyhow::Result<(Child, PathBuf)> {
+    let secret = if app.identity {
+        Some(read_identity_secret(root, app)?)
+    } else {
+        None
+    };
+    let database = app.next_database();
     let log_path = root.join(".futago/env/next.log");
     fs::create_dir_all(log_path.parent().context("log path has no parent")?)
         .context("could not create the .futago environment directory")?;
@@ -396,10 +421,10 @@ fn start_next(root: &Path, database: &str, port: u16) -> anyhow::Result<(Child, 
     let pg_port = port_env("FUTAGO_PG_PORT", 5432);
     let database_url = format!("postgres://{user}:{password}@127.0.0.1:{pg_port}/{database}");
 
-    // Run from apps/next so the application loads its own `.env` (APP_KEY, etc.).
+    // Run from the app directory so it loads its own `.env` (APP_KEY, etc.).
     let mut command = Command::new("cargo");
     command
-        .current_dir(root.join("apps/next"))
+        .current_dir(root.join(&app.next))
         .args([
             "run",
             "--",
@@ -412,14 +437,16 @@ fn start_next(root: &Path, database: &str, port: u16) -> anyhow::Result<(Child, 
         .env("APP_ENV", "local")
         .env("DATABASE_URL", &database_url)
         .env("SESSION_DRIVER", "memory")
-        .env("FUTAGO_IDENTITY_SECRET", &secret)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log_err));
+    if let Some(secret) = &secret {
+        command.env("FUTAGO_IDENTITY_SECRET", secret);
+    }
     command.process_group(0);
     let child = command
         .spawn()
-        .context("could not start `cargo run` for apps/next")?;
+        .with_context(|| format!("could not start `cargo run` for {}", app.next.display()))?;
     println!(
         "Laravel Rust (next) starting on http://127.0.0.1:{port} (pid {}); log: {}",
         child.id(),
@@ -534,21 +561,23 @@ pub(crate) fn running_ports(root: &Path) -> Option<(u16, u16)> {
 
 /// Recreates both copies from the template and restarts both applications, for a replayed write.
 pub(crate) fn reset_for_replay(root: &Path) -> anyhow::Result<()> {
+    let app = AppConfig::load()?;
     let state = load_state(root).context("no disposable environment; run `futago env up` first")?;
-    ensure_template(root)?;
-    recreate_copies(root)?;
-    stop_next(state.next_pid)?;
-    restart_apps(root, state.legacy_port, state.next_port)
+    ensure_template(root, &app)?;
+    recreate_copies(root, &app)?;
+    stop_next(&app, state.next_pid)?;
+    restart_apps(root, &app, state.legacy_port, state.next_port)
 }
 
 /// Rows of every application table of the template, the PHP copy and the Rust copy.
 pub(crate) fn snapshot_databases(
     root: &Path,
 ) -> anyhow::Result<(serde_json::Value, serde_json::Value, serde_json::Value)> {
+    let app = AppConfig::load()?;
     Ok((
-        snapshot_database(root, TEMPLATE_DB)?,
-        snapshot_database(root, LEGACY_DB)?,
-        snapshot_database(root, NEXT_DB)?,
+        snapshot_database(root, &app.template_database())?,
+        snapshot_database(root, &app.legacy_database())?,
+        snapshot_database(root, &app.next_database())?,
     ))
 }
 
@@ -596,17 +625,25 @@ fn stop_legacy_container() {
         .output();
 }
 
-fn stop_next(pid: u32) -> anyhow::Result<()> {
+fn stop_next(app: &AppConfig, pid: u32) -> anyhow::Result<()> {
     let proc_dir = PathBuf::from(format!("/proc/{pid}"));
     if !proc_dir.exists() {
         return Ok(());
     }
 
-    // Only signal a process that still looks like our `cargo run ... apps/next` group.
+    // Only signal a process that still looks like our `cargo run` group of the Rust app.
     let command = fs::read_to_string(proc_dir.join("comm")).unwrap_or_default();
     let args = fs::read(proc_dir.join("cmdline")).unwrap_or_default();
     let args = String::from_utf8_lossy(&args);
-    let is_ours = matches!(command.trim(), "cargo" | "next") || args.contains("apps/next");
+    let binary = app
+        .next
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let next = app.next.to_string_lossy();
+    let is_ours = command.trim() == "cargo"
+        || (!binary.is_empty() && binary.starts_with(command.trim()) && !command.trim().is_empty())
+        || args.contains(next.as_ref());
     if !is_ours {
         return Ok(());
     }
