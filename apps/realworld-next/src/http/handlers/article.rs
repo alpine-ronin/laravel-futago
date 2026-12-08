@@ -1,0 +1,558 @@
+use std::collections::{HashMap, HashSet};
+
+use laravel::auth::RequestGuard;
+use laravel::db;
+use laravel::http::StatusCode;
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde_json::{Map, Value};
+
+use crate::http::guards::JwtGuard;
+use crate::models::{Article, User};
+
+/// `ArticleController::FILTER_LIMIT` and `FILTER_OFFSET`.
+const FILTER_LIMIT: u64 = 20;
+const FILTER_OFFSET: u64 = 0;
+
+/// `ArticleController::list()`: the latest articles, filtered by tag, author and the user who
+/// favorited them. Public: a valid token only adds `favorited` and `author.following`.
+pub async fn list(guard: Inject<JwtGuard>, request: Request) -> laravel::Result<Response> {
+    let filter = match ArticleListRequest::validate(request.uri().query().unwrap_or_default()) {
+        Ok(filter) => filter,
+        Err(errors) => return Ok(ValidationErrorResponse::from(errors).into_response()),
+    };
+
+    // `Article::list()` then the `havingTag`, `ofAuthor` and `favoredByUser` scopes, each applied
+    // only when its filter is truthy in PHP.
+    let mut query = Article::query()
+        .latest(Article::created_at)
+        .limit(filter.limit)
+        .offset(filter.offset);
+    if let Some(tag) = filter.tag.as_deref().filter(|value| php_truthy(value)) {
+        query = query.filter(db::raw!(
+            "exists (select * from tags inner join article_tag on tags.id = article_tag.tag_id \
+             where articles.id = article_tag.article_id and name = {tag})"
+        ));
+    }
+    if let Some(author) = filter.author.as_deref().filter(|value| php_truthy(value)) {
+        query = query.filter(db::raw!(
+            "exists (select * from users where articles.author_id = users.id \
+             and username = {author})"
+        ));
+    }
+    if let Some(favorited) = filter
+        .favorited
+        .as_deref()
+        .filter(|value| php_truthy(value))
+    {
+        query = query.filter(db::raw!(
+            "exists (select * from users inner join article_favorite \
+             on users.id = article_favorite.user_id \
+             where articles.id = article_favorite.article_id and username = {favorited})"
+        ));
+    }
+    let articles = query.get().await?;
+
+    let viewer = guard.user(&request).await?;
+    let articles = ArticleResource::collect(articles, viewer.as_ref()).await?;
+
+    Ok(ArticlesCollection(articles).into_response())
+}
+
+/// `ArticleListRequest` after `TrimStrings` and `ConvertEmptyStringsToNull`: `limit` and `offset`
+/// are `sometimes|integer|min:0`; `tag`, `author` and `favorited` are `sometimes|string`.
+struct ArticleListRequest {
+    limit: u64,
+    offset: u64,
+    tag: Option<String>,
+    author: Option<String>,
+    favorited: Option<String>,
+}
+
+impl ArticleListRequest {
+    fn validate(query: &str) -> Result<Self, ValidationErrors> {
+        let input = QueryInput::parse(query);
+        let mut errors = ValidationErrors::default();
+
+        let limit = Self::non_negative_integer(&input, "limit", FILTER_LIMIT, &mut errors);
+        let offset = Self::non_negative_integer(&input, "offset", FILTER_OFFSET, &mut errors);
+        let tag = Self::string(&input, "tag", &mut errors);
+        let author = Self::string(&input, "author", &mut errors);
+        let favorited = Self::string(&input, "favorited", &mut errors);
+
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+
+        Ok(Self {
+            limit,
+            offset,
+            tag,
+            author,
+            favorited,
+        })
+    }
+
+    fn non_negative_integer(
+        input: &QueryInput,
+        name: &str,
+        default: u64,
+        errors: &mut ValidationErrors,
+    ) -> u64 {
+        let Some(value) = input.get(name) else {
+            return default;
+        };
+
+        let integer = match value {
+            InputValue::String(string) => php_filter_int(string),
+            InputValue::Null | InputValue::Array => None,
+        };
+        if integer.is_none() {
+            errors.add(name, format!("The {name} must be an integer."));
+        }
+        // `getSize()` compares the number itself only when the value is numeric; a string's
+        // length, an array's count and null's `0` are never below `0`.
+        let below_zero = match value {
+            InputValue::String(string) => php_numeric(string).is_some_and(|number| number < 0.0),
+            InputValue::Null | InputValue::Array => false,
+        };
+        if below_zero {
+            errors.add(name, format!("The {name} must be at least 0."));
+        }
+
+        // A negative integer has failed `min:0` above, so this value is only kept when valid.
+        integer.map_or(0, i64::unsigned_abs)
+    }
+
+    fn string(input: &QueryInput, name: &str, errors: &mut ValidationErrors) -> Option<String> {
+        match input.get(name)? {
+            InputValue::String(string) => Some(string.clone()),
+            InputValue::Null | InputValue::Array => {
+                errors.add(name, format!("The {name} must be a string."));
+                None
+            }
+        }
+    }
+}
+
+/// A query string value as PHP parses it and the global middleware leave it.
+#[derive(Debug, PartialEq)]
+enum InputValue {
+    String(String),
+    Null,
+    /// `name[]=…` or `name[key]=…`: no rule here accepts an array, so its items don't matter.
+    Array,
+}
+
+/// `$_GET` for the keys this request reads: the last value of a key wins, and a bracketed key
+/// such as `limit[]` makes an array.
+#[derive(Debug, Default)]
+struct QueryInput(HashMap<String, InputValue>);
+
+impl QueryInput {
+    fn parse(query: &str) -> Self {
+        let mut input = HashMap::new();
+        for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+            match key.split_once('[') {
+                Some((name, rest)) if rest.contains(']') => {
+                    input.insert(name.to_owned(), InputValue::Array);
+                }
+                _ => {
+                    let trimmed =
+                        value.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+                    let value = match trimmed {
+                        "" => InputValue::Null,
+                        _ => InputValue::String(trimmed.to_owned()),
+                    };
+                    input.insert(key.into_owned(), value);
+                }
+            }
+        }
+
+        Self(input)
+    }
+
+    fn get(&self, name: &str) -> Option<&InputValue> {
+        self.0.get(name)
+    }
+}
+
+/// Laravel's 422 JSON for a failed `FormRequest`: the first message summarized, then every
+/// message by attribute in rule order.
+#[derive(Debug, Default)]
+struct ValidationErrors(Map<String, Value>);
+
+impl ValidationErrors {
+    fn add(&mut self, attribute: &str, message: String) {
+        let messages = self
+            .0
+            .entry(attribute.to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Value::Array(messages) = messages {
+            messages.push(Value::from(message));
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// The 422 body: `message`, then `errors`.
+struct ValidationErrorResponse {
+    message: String,
+    errors: Map<String, Value>,
+}
+
+impl From<ValidationErrors> for ValidationErrorResponse {
+    /// `message` is `ValidationException::summarize()`.
+    fn from(errors: ValidationErrors) -> Self {
+        let messages: Vec<&str> = errors
+            .0
+            .values()
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let message = match messages.split_first() {
+            None => "The given data was invalid.".to_owned(),
+            Some((first, [])) => (*first).to_owned(),
+            Some((first, [_])) => format!("{first} (and 1 more error)"),
+            Some((first, rest)) => format!("{first} (and {} more errors)", rest.len()),
+        };
+
+        Self {
+            message,
+            errors: errors.0,
+        }
+    }
+}
+
+impl IntoResponse for ValidationErrorResponse {
+    fn into_response(self) -> Response {
+        let mut body = Map::new();
+        body.insert("message".to_owned(), Value::from(self.message));
+        body.insert("errors".to_owned(), Value::Object(self.errors));
+
+        (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+    }
+}
+
+/// `ArticlesCollection`: the articles under `articles`, then `articlesCount`.
+struct ArticlesCollection(Vec<Map<String, Value>>);
+
+impl IntoResponse for ArticlesCollection {
+    fn into_response(self) -> Response {
+        let count = self.0.len();
+        let mut body = Map::new();
+        body.insert(
+            "articles".to_owned(),
+            Value::Array(self.0.into_iter().map(Value::Object).collect()),
+        );
+        body.insert("articlesCount".to_owned(), Value::from(count));
+
+        Json(body).into_response()
+    }
+}
+
+#[derive(db::FromRow)]
+struct ArticleTag {
+    article_id: i64,
+    name: String,
+}
+
+#[derive(db::FromRow)]
+struct FavoritesCount {
+    article_id: i64,
+    count: i64,
+}
+
+/// `ArticleResource` with its `ProfileResource` author. The relations PHP lazy-loads per article
+/// are loaded here for the whole page at once.
+struct ArticleResource;
+
+impl ArticleResource {
+    async fn collect(
+        articles: Vec<Article>,
+        viewer: Option<&User>,
+    ) -> laravel::Result<Vec<Map<String, Value>>> {
+        if articles.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let ids: Vec<i64> = articles.iter().map(|article| article.id).collect();
+        let author_ids: Vec<i64> = articles
+            .iter()
+            .map(|article| article.author_id)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+
+        // The `tags` relation's query, without an `ORDER BY` as in PHP.
+        let mut tags: HashMap<i64, Vec<String>> = HashMap::new();
+        for row in db::query!(
+            "select article_tag.article_id, tags.name from tags \
+             inner join article_tag on tags.id = article_tag.tag_id \
+             where article_tag.article_id in ({...ids})"
+        )
+        .select_as::<ArticleTag>()
+        .await?
+        {
+            tags.entry(row.article_id).or_default().push(row.name);
+        }
+
+        let favorites_counts: HashMap<i64, i64> = db::query!(
+            "select article_favorite.article_id, count(*) as count from users \
+             inner join article_favorite on users.id = article_favorite.user_id \
+             where article_favorite.article_id in ({...ids}) \
+             group by article_favorite.article_id"
+        )
+        .select_as::<FavoritesCount>()
+        .await?
+        .into_iter()
+        .map(|row| (row.article_id, row.count))
+        .collect();
+
+        let authors: HashMap<i64, User> = User::find_many(author_ids.iter().copied())
+            .await?
+            .into_iter()
+            .map(|author| (author.id, author))
+            .collect();
+
+        let (favorited, following) = match viewer {
+            Some(viewer) => {
+                let viewer_id = viewer.id;
+                let favorited: HashSet<i64> = db::query!(
+                    "select article_id from article_favorite \
+                     where user_id = {viewer_id} and article_id in ({...ids})"
+                )
+                .select_as::<i64>()
+                .await?
+                .into_iter()
+                .collect();
+                // `User::authors()` pivots on `author_id` for the user itself and `follower_id`
+                // for the related user, so `following()` reads the columns this way round.
+                let following: HashSet<i64> = db::query!(
+                    "select follower_id from author_follower \
+                     where author_id = {viewer_id} and follower_id in ({...author_ids})"
+                )
+                .select_as::<i64>()
+                .await?
+                .into_iter()
+                .collect();
+                (Some(favorited), Some(following))
+            }
+            None => (None, None),
+        };
+
+        articles
+            .into_iter()
+            .map(|article| {
+                let author = authors.get(&article.author_id).ok_or_else(|| {
+                    laravel::Error::msg(format!(
+                        "Article {} has no author {}.",
+                        article.id, article.author_id
+                    ))
+                })?;
+
+                let mut profile = Map::new();
+                profile.insert("username".to_owned(), Value::from(author.username.clone()));
+                profile.insert("bio".to_owned(), Value::from(author.bio.clone()));
+                profile.insert("image".to_owned(), Value::from(author.image.clone()));
+                if let Some(following) = &following {
+                    profile.insert(
+                        "following".to_owned(),
+                        Value::from(following.contains(&author.id)),
+                    );
+                }
+
+                let mut resource = Map::new();
+                resource.insert("slug".to_owned(), Value::from(article.slug));
+                resource.insert("title".to_owned(), Value::from(article.title));
+                resource.insert("description".to_owned(), Value::from(article.description));
+                resource.insert("body".to_owned(), Value::from(article.body));
+                resource.insert(
+                    "tagList".to_owned(),
+                    Value::from(tags.remove(&article.id).unwrap_or_default()),
+                );
+                resource.insert("createdAt".to_owned(), json_date(article.created_at));
+                resource.insert("updatedAt".to_owned(), json_date(article.updated_at));
+                if let Some(favorited) = &favorited {
+                    resource.insert(
+                        "favorited".to_owned(),
+                        Value::from(favorited.contains(&article.id)),
+                    );
+                }
+                resource.insert(
+                    "favoritesCount".to_owned(),
+                    Value::from(favorites_counts.get(&article.id).copied().unwrap_or(0)),
+                );
+                resource.insert("author".to_owned(), Value::Object(profile));
+
+                Ok(resource)
+            })
+            .collect()
+    }
+}
+
+/// `Model::serializeDate()`: Carbon's `toJSON()`, in UTC with microseconds.
+fn json_date(timestamp: Option<Timestamp>) -> Value {
+    timestamp.map_or(Value::Null, |timestamp| {
+        Value::from(timestamp.strftime("%Y-%m-%dT%H:%M:%S.%6fZ").to_string())
+    })
+}
+
+/// A non-empty string other than `"0"`.
+fn php_truthy(value: &str) -> bool {
+    !value.is_empty() && value != "0"
+}
+
+/// `filter_var($value, FILTER_VALIDATE_INT)` on a string: optional surrounding whitespace, an
+/// optional sign, then `0` or digits without a leading zero, within `PHP_INT_MIN..=PHP_INT_MAX`.
+fn php_filter_int(value: &str) -> Option<i64> {
+    let trimmed = value.trim_matches([' ', '\t', '\r', '\u{b}', '\0', '\n']);
+    let digits = trimmed.strip_prefix(['-', '+']).unwrap_or(trimmed);
+    if digits.is_empty()
+        || !digits.bytes().all(|byte| byte.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+    {
+        return None;
+    }
+
+    let unsigned = trimmed.strip_prefix('+').unwrap_or(trimmed);
+    unsigned.parse().ok()
+}
+
+/// `is_numeric()` on a string, with its value: optional surrounding whitespace, an optional sign,
+/// decimal digits with an optional fraction, and an optional exponent.
+fn php_numeric(value: &str) -> Option<f64> {
+    let trimmed = value
+        .trim_start_matches([' ', '\t', '\n', '\r', '\u{b}', '\u{c}'])
+        .trim_end_matches([' ', '\t', '\n', '\r', '\u{b}', '\u{c}']);
+    let bytes = trimmed.as_bytes();
+    let digits_from = |start: usize| {
+        bytes[start..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count()
+    };
+
+    let mut end = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    let integer = digits_from(end);
+    end += integer;
+    let mut fraction = 0;
+    if bytes.get(end) == Some(&b'.') {
+        fraction = digits_from(end + 1);
+        end += 1 + fraction;
+    }
+    if integer == 0 && fraction == 0 {
+        return None;
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+        let exponent = digits_from(end + 1 + sign);
+        if exponent == 0 {
+            return None;
+        }
+        end += 1 + sign + exponent;
+    }
+
+    (end == bytes.len()).then(|| trimmed.parse().ok()).flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_int_follows_php() {
+        for (value, expected) in [
+            ("0", Some(0)),
+            ("-0", Some(0)),
+            ("+5", Some(5)),
+            ("25", Some(25)),
+            ("-123", Some(-123)),
+            ("05", None),
+            ("0.123", None),
+            ("1e3", None),
+            ("string", None),
+            ("", None),
+            ("-", None),
+            ("9223372036854775807", Some(i64::MAX)),
+            ("9223372036854775808", None),
+        ] {
+            assert_eq!(php_filter_int(value), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn is_numeric_follows_php() {
+        for (value, expected) in [
+            ("1", Some(1.0)),
+            ("-1.5", Some(-1.5)),
+            (".5", Some(0.5)),
+            ("1.", Some(1.0)),
+            ("-1e3", Some(-1000.0)),
+            ("0x1A", None),
+            (".", None),
+            ("1e", None),
+            ("abc", None),
+            ("", None),
+        ] {
+            assert_eq!(php_numeric(value), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn dates_serialize_like_carbon_to_json() {
+        let timestamp: Timestamp = "2021-05-23T15:08:28.5Z".parse().unwrap();
+
+        assert_eq!(
+            json_date(Some(timestamp)),
+            Value::from("2021-05-23T15:08:28.500000Z")
+        );
+        assert_eq!(json_date(None), Value::Null);
+    }
+
+    #[test]
+    fn query_input_trims_nulls_empties_and_spots_arrays() {
+        let input =
+            QueryInput::parse("limit=+7+&offset=&tag[]=a&author=x&author=y&favorited%5B0%5D=z");
+
+        assert_eq!(
+            input.get("limit"),
+            Some(&InputValue::String("7".to_owned()))
+        );
+        assert_eq!(input.get("offset"), Some(&InputValue::Null));
+        assert_eq!(input.get("tag"), Some(&InputValue::Array));
+        assert_eq!(
+            input.get("author"),
+            Some(&InputValue::String("y".to_owned()))
+        );
+        assert_eq!(input.get("favorited"), Some(&InputValue::Array));
+        assert_eq!(input.get("missing"), None);
+    }
+
+    #[test]
+    fn validation_collects_every_failing_rule_in_order() {
+        let Err(errors) = ArticleListRequest::validate("limit=-1.5&offset=string&tag=") else {
+            panic!("the input is invalid");
+        };
+
+        let response = ValidationErrorResponse::from(errors);
+
+        let expected: Value = serde_json::from_str(
+            r#"{
+                "limit": ["The limit must be an integer.", "The limit must be at least 0."],
+                "offset": ["The offset must be an integer."],
+                "tag": ["The tag must be a string."]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(Value::Object(response.errors), expected);
+        assert_eq!(
+            response.message,
+            "The limit must be an integer. (and 3 more errors)"
+        );
+    }
+}

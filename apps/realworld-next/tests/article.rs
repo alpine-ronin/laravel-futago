@@ -1,0 +1,383 @@
+use app::models::{Article, User};
+use hmac::{Hmac, KeyInit, Mac};
+use laravel::db;
+use laravel::testing::prelude::*;
+use serde_json::Value;
+use sha2::Sha256;
+
+// No migrations: DATABASE_URL already holds the PHP app's schema and seed, so these tests only read.
+fn create() -> Application {
+    app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .create()
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    let mut encoded = String::new();
+    for chunk in bytes.chunks(3) {
+        let triple = chunk
+            .iter()
+            .enumerate()
+            .fold(0_u32, |triple, (index, byte)| {
+                triple | (u32::from(*byte) << (16 - 8 * index))
+            });
+        for index in 0..4 {
+            match index <= chunk.len() {
+                true => encoded.push(char::from(
+                    ALPHABET[(triple >> (18 - 6 * index)) as usize & 63],
+                )),
+                false => encoded.push('='),
+            }
+        }
+    }
+
+    encoded
+}
+
+/// A token as `App\Jwt\Generator::token()` builds it, signed with this app's `APP_KEY`.
+fn token(subject: i64) -> String {
+    let key = laravel::config().app.key.clone().expect("APP_KEY is set");
+    let expires_at = laravel::now().timestamp().as_second() + 3600;
+    let header = base64(br#"{"alg":"HS256","typ":"JWT"}"#);
+    let claims =
+        base64(format!(r#"{{"sub":{subject},"iat":{expires_at},"exp":{expires_at}}}"#).as_bytes());
+    let data = format!("{header}.{claims}");
+
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).unwrap();
+    mac.update(data.as_bytes());
+
+    format!(
+        "{data}.{}",
+        base64(hex::encode(mac.finalize().into_bytes()).as_bytes())
+    )
+}
+
+fn slugs(body: &Value) -> Vec<String> {
+    body["articles"]
+        .as_array()
+        .expect("`articles` is a list")
+        .iter()
+        .map(|article| article["slug"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn keys(value: &Value) -> Vec<&str> {
+    value
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+
+async fn latest_slugs(limit: u64, offset: u64) -> Vec<String> {
+    Article::query()
+        .latest(Article::created_at)
+        .limit(limit)
+        .offset(offset)
+        .get()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|article| article.slug)
+        .collect()
+}
+
+#[laravel::test(app = create)]
+async fn guests_get_the_twenty_latest_articles_without_viewer_fields(app: Application) {
+    let expected = latest_slugs(20, 0).await;
+    assert!(
+        !expected.is_empty(),
+        "the seeded database should hold articles"
+    );
+
+    let response = app.get("/api/articles").await;
+    response.assert_ok();
+    let body = response.json();
+
+    assert_eq!(keys(&body), ["articles", "articlesCount"]);
+    assert_eq!(slugs(&body), expected);
+    assert_eq!(body["articlesCount"], json!(expected.len()));
+
+    let article = &body["articles"][0];
+    assert_eq!(
+        keys(article),
+        [
+            "slug",
+            "title",
+            "description",
+            "body",
+            "tagList",
+            "createdAt",
+            "updatedAt",
+            "favoritesCount",
+            "author"
+        ]
+    );
+    assert_eq!(keys(&article["author"]), ["username", "bio", "image"]);
+
+    let first = Article::query()
+        .filter(Article::slug.eq(expected[0].clone()))
+        .first()
+        .await
+        .unwrap()
+        .unwrap();
+    let author = User::find(first.author_id).await.unwrap().unwrap();
+    let created_at = first.created_at.expect("seeded articles have timestamps");
+    assert_eq!(article["title"], json!(first.title));
+    assert_eq!(article["description"], json!(first.description));
+    assert_eq!(article["body"], json!(first.body));
+    assert_eq!(
+        article["createdAt"],
+        json!(created_at.strftime("%Y-%m-%dT%H:%M:%S.%6fZ").to_string())
+    );
+    assert_eq!(
+        article["author"],
+        json!({ "username": author.username, "bio": author.bio, "image": author.image })
+    );
+
+    let id = first.id;
+    let mut tags: Vec<String> = db::query!(
+        "select tags.name from tags inner join article_tag on tags.id = article_tag.tag_id \
+         where article_tag.article_id = {id}"
+    )
+    .select_as::<String>()
+    .await
+    .unwrap();
+    let mut tag_list: Vec<String> = serde_json::from_value(article["tagList"].clone()).unwrap();
+    tags.sort();
+    tag_list.sort();
+    assert_eq!(tag_list, tags);
+
+    let favorites: i64 =
+        db::query!("select count(*) from article_favorite where article_id = {id}")
+            .scalar::<i64>()
+            .await
+            .unwrap()
+            .unwrap_or(0);
+    assert_eq!(article["favoritesCount"], json!(favorites));
+}
+
+#[laravel::test(app = create)]
+async fn limit_and_offset_page_through_the_latest_articles(app: Application) {
+    let expected = latest_slugs(2, 1).await;
+
+    let response = app.get("/api/articles?limit=2&offset=1").await;
+    response.assert_ok();
+    let body = response.json();
+
+    assert_eq!(slugs(&body), expected);
+    assert_eq!(body["articlesCount"], json!(expected.len()));
+
+    app.get("/api/articles?limit=0")
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({ "articles": [], "articlesCount": 0 }));
+}
+
+#[laravel::test(app = create)]
+async fn author_tag_and_favorited_filter_the_list(app: Application) {
+    let article = Article::query()
+        .latest(Article::created_at)
+        .first()
+        .await
+        .unwrap()
+        .expect("the seeded database should hold articles");
+    let author = User::find(article.author_id).await.unwrap().unwrap();
+    let author_id = author.id;
+    let written: i64 = db::query!("select count(*) from articles where author_id = {author_id}")
+        .scalar::<i64>()
+        .await
+        .unwrap()
+        .unwrap_or(0);
+
+    let body = app
+        .get(format!(
+            "/api/articles?author={}&limit=100",
+            author.username
+        ))
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(body["articlesCount"], json!(written.min(100)));
+    for item in body["articles"].as_array().unwrap() {
+        assert_eq!(item["author"]["username"], json!(author.username));
+    }
+
+    let tag: Option<String> = db::query!(
+        "select tags.name from tags inner join article_tag on tags.id = article_tag.tag_id \
+         order by tags.name limit 1"
+    )
+    .scalar::<String>()
+    .await
+    .unwrap();
+    if let Some(tag) = tag {
+        let body = app
+            .get(format!("/api/articles?tag={tag}"))
+            .await
+            .assert_ok()
+            .json();
+        assert!(body["articlesCount"].as_u64().unwrap() > 0);
+        for item in body["articles"].as_array().unwrap() {
+            assert!(item["tagList"].as_array().unwrap().contains(&json!(tag)));
+        }
+    }
+
+    let favoriter: Option<String> = db::query!(
+        "select users.username from users \
+         inner join article_favorite on users.id = article_favorite.user_id \
+         order by users.id limit 1"
+    )
+    .scalar::<String>()
+    .await
+    .unwrap();
+    if let Some(favoriter) = favoriter {
+        let favorites: i64 = db::query!(
+            "select count(*) from article_favorite \
+             inner join users on users.id = article_favorite.user_id \
+             where users.username = {favoriter}"
+        )
+        .scalar::<i64>()
+        .await
+        .unwrap()
+        .unwrap_or(0);
+        let body = app
+            .get(format!("/api/articles?favorited={favoriter}&limit=100"))
+            .await
+            .assert_ok()
+            .json();
+        assert_eq!(body["articlesCount"], json!(favorites.min(100)));
+    }
+
+    app.get("/api/articles?author=no-such-author-anywhere")
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({ "articles": [], "articlesCount": 0 }));
+}
+
+#[laravel::test(app = create)]
+async fn a_falsy_filter_is_ignored_like_php(app: Application) {
+    let expected = latest_slugs(20, 0).await;
+
+    let body = app.get("/api/articles?tag=0").await.assert_ok().json();
+
+    assert_eq!(slugs(&body), expected);
+}
+
+#[laravel::test(app = create)]
+async fn a_signed_in_viewer_also_gets_favorited_and_following(app: Application) {
+    // The `author_follower` row that `User::following()` reads: `author_id` is the viewer.
+    let viewer_id: i64 =
+        db::query!("select author_id from author_follower order by author_id limit 1")
+            .scalar::<i64>()
+            .await
+            .unwrap()
+            .expect("the seeded database should hold followers");
+    let followed: Vec<i64> =
+        db::query!("select follower_id from author_follower where author_id = {viewer_id}")
+            .select_as::<i64>()
+            .await
+            .unwrap();
+    let favorited: Vec<String> = db::query!(
+        "select articles.slug from articles \
+         inner join article_favorite on articles.id = article_favorite.article_id \
+         where article_favorite.user_id = {viewer_id}"
+    )
+    .select_as::<String>()
+    .await
+    .unwrap();
+    let followed_names: Vec<String> = User::find_many(followed.iter().copied())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|user| user.username)
+        .collect();
+
+    let response = app
+        .get("/api/articles?limit=100")
+        .header("Authorization", format!("Token {}", token(viewer_id)))
+        .await;
+    response.assert_ok();
+    let body = response.json();
+
+    for item in body["articles"].as_array().unwrap() {
+        assert_eq!(
+            keys(item),
+            [
+                "slug",
+                "title",
+                "description",
+                "body",
+                "tagList",
+                "createdAt",
+                "updatedAt",
+                "favorited",
+                "favoritesCount",
+                "author"
+            ]
+        );
+        assert_eq!(
+            keys(&item["author"]),
+            ["username", "bio", "image", "following"]
+        );
+        let slug = item["slug"].as_str().unwrap().to_owned();
+        assert_eq!(item["favorited"], json!(favorited.contains(&slug)));
+        let username = item["author"]["username"].as_str().unwrap().to_owned();
+        assert_eq!(
+            item["author"]["following"],
+            json!(followed_names.contains(&username))
+        );
+    }
+}
+
+#[laravel::test(app = create)]
+async fn an_invalid_token_is_served_as_a_guest(app: Application) {
+    let guest = app.get("/api/articles").await.assert_ok().json();
+
+    let body = app
+        .get("/api/articles")
+        .header("Authorization", "Token not-a-valid-jwt")
+        .await
+        .assert_ok()
+        .json();
+
+    assert_eq!(body, guest);
+}
+
+#[laravel::test(app = create)]
+async fn invalid_filters_get_laravel_validation_errors(app: Application) {
+    app.get("/api/articles?limit=string&offset=0.123")
+        .await
+        .assert_status(422)
+        .assert_exact_json(json!({
+            "message": "The limit must be an integer. (and 1 more error)",
+            "errors": {
+                "limit": ["The limit must be an integer."],
+                "offset": ["The offset must be an integer."],
+            },
+        }));
+
+    app.get("/api/articles?limit=-123&offset=-321")
+        .await
+        .assert_status(422)
+        .assert_exact_json(json!({
+            "message": "The limit must be at least 0. (and 1 more error)",
+            "errors": {
+                "limit": ["The limit must be at least 0."],
+                "offset": ["The offset must be at least 0."],
+            },
+        }));
+
+    app.get("/api/articles?tag=&author[]=a")
+        .await
+        .assert_status(422)
+        .assert_exact_json(json!({
+            "message": "The tag must be a string. (and 1 more error)",
+            "errors": {
+                "tag": ["The tag must be a string."],
+                "author": ["The author must be a string."],
+            },
+        }));
+}

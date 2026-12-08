@@ -1,8 +1,9 @@
 use laravel::prelude::*;
 
-use crate::http::handlers::tags;
+use crate::http::handlers::{article, tags};
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
 pub fn routes(route: &mut Router) {
+    route.get("/articles", article::list);
     route.get("/tags", tags::list);
 }

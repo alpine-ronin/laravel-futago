@@ -258,3 +258,27 @@ starts from.
     yes on the next routes (no-auth reads first: `GET /api/articles`, `GET /api/articles/{slug}`,
     `GET /api/profiles/{username}`; about `$1.20` each from this run), export `FUTAGO_TEST_DATABASE_URL` to
     `realworld_test`. Ask the user to run `kekkai scope clear` first.
+- Handoff (2026-12-08, session 6, partial):
+  - Port run 1 of `GET /api/articles` blocked, `$1.02`, no files: the route reads PHP's optional JWT (no `auth:api`,
+    but the default guard is `api`), `favorited`/`author.following` appear only with a valid token, and the app had no
+    guard, `User` model or HMAC. Decision (user): write the guard by hand in the app, with app dependencies.
+  - Hand-written (commit `6af5889`, app-specific work for `FINDINGS.md`): `apps/realworld-next/src/http/guards.rs`,
+    `JwtGuard` (`RequestGuard`) copying `App\Auth\JwtGuard` + `App\Jwt\*`: `Authorization: Token`, then trimmed
+    `?token=` (PHP `empty()`), strict PHP base64, header merged over `{"alg","typ"}`, PHP `json_encode` re-encoding,
+    hex HMAC-SHA256 keyed by the `APP_KEY` string (constant-time), `exp` via PHP `(int)` at microsecond `now`,
+    subject must exist. Not copied: the `token` body field (a request guard can't read the body), non-numeric
+    subjects (PHP fails in SQL; needs `APP_KEY` to forge). `src/models/user.rs` (`Authenticatable`), deps `hmac`,
+    `sha2`, `hex`, `form_urlencoded`, `serde_json` `preserve_order`; 7 unit tests, `tests/guards.rs` (3, via a
+    test-only route behind `Authenticate::via::<JwtGuard>()`). About 45 min.
+  - Port run 2 of `GET /api/articles` ready in 2 attempts, `$3.08` (attempt 1 `$2.52` failed verification, attempt 2
+    `$0.57`). Uncommitted for review: `handlers/article.rs` (558 lines), `models/article.rs`, `tests/article.rs`
+    (7 tests), `routes/api.rs`, two `mod.rs`. Session spend `$4.10` of the `$4.60` the user allowed, so
+    `GET /api/articles/{slug}` and `GET /api/profiles/{username}` were not run.
+  - Checks: realworld-next 24 tests pass on `realworld_test`, clippy clean, fmt fails only on the scaffold's
+    `src/app.rs` (pre-existing). Workspace crates untouched.
+  - Not done: `env up` + held-out replay + `score` (the auto-mode classifier refused `env up`, which recreates the
+    RealWorld copies; needs the user's permission). The replay is also the first check that the guard accepts a
+    PHP-issued token in the real app.
+  - Next session: user reviews and commits the articles port; with permission, `FUTAGO_CONFIG=futago.realworld.toml`
+    `futago env up`, `replay --split held-out --allow-writes`, `score`; then ask for a yes on the two remaining reads
+    (estimate now `$1`–`$3` each from this run). Ask the user to run `kekkai scope clear` first.
