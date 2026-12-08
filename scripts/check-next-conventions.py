@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_ROOT = ROOT / "apps/next/src"
+DEFAULT_SOURCE = Path("apps/next/src")
 SNAKE_CASE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")
 HANDLER_ACTIONS = {"index", "show", "create", "store", "edit", "update", "destroy", "restore"}
 COMMENTS = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
@@ -47,7 +48,9 @@ FORBIDDEN_HANDLER_APIS = (
 )
 
 
-def check_file(relative_path: Path, source: str) -> list[str]:
+def check_file(
+    relative_path: Path, source: str, extra_actions: frozenset[str] = frozenset()
+) -> list[str]:
     relative_path = Path(relative_path)
     path_parts = relative_path.parts
     code = COMMENTS.sub("", source)
@@ -75,10 +78,10 @@ def check_file(relative_path: Path, source: str) -> list[str]:
         for action in re.findall(r"\bpub(?:\([^)]*\))?\s+async\s+fn\s+([A-Za-z0-9_]+)", code):
             if not SNAKE_CASE.fullmatch(action):
                 report(f"Public handler function `{action}` must use lower snake_case.")
-            elif action not in HANDLER_ACTIONS:
+            elif action not in HANDLER_ACTIONS | extra_actions:
                 report(
                     f"Public handler function `{action}` must use a resource action "
-                    f"({', '.join(sorted(HANDLER_ACTIONS))})."
+                    f"({', '.join(sorted(HANDLER_ACTIONS | extra_actions))})."
                 )
 
         for name, pattern, message in HANDLER_RESPONSE_RULES:
@@ -92,15 +95,18 @@ def check_file(relative_path: Path, source: str) -> list[str]:
     return violations
 
 
-def check_application() -> tuple[list[str], int]:
-    files = sorted(SOURCE_ROOT.rglob("*.rs"))
-    if not SOURCE_ROOT.is_dir():
-        return [f"Laravel Rust source directory not found: {SOURCE_ROOT}"], 0
+def check_application(source: Path, extra_actions: frozenset[str]) -> tuple[list[str], int]:
+    source_root = (ROOT / source).resolve()
+    if not source_root.is_relative_to(ROOT) or not source_root.is_dir():
+        return [f"Laravel Rust source directory not found in the repository: {source}"], 0
 
+    files = sorted(source_root.rglob("*.rs"))
     violations = [
         violation
         for path in files
-        for violation in check_file(path.relative_to(ROOT), path.read_text(encoding="utf-8"))
+        for violation in check_file(
+            path.relative_to(ROOT), path.read_text(encoding="utf-8"), extra_actions
+        )
     ]
     return violations, len(files)
 
@@ -149,6 +155,12 @@ def run_self_tests() -> None:
         ),
     )
 
+    feed = "pub async fn feed() -> ArticleList { articles::feed().await }"
+    if not any("must use a resource action" in v for v in check_file(Path("apps/x/src/http/handlers/articles.rs"), feed)):
+        raise AssertionError("`feed` must be refused without --allow-action")
+    if check_file(Path("apps/x/src/http/handlers/articles.rs"), feed, frozenset({"feed"})):
+        raise AssertionError("`feed` must be accepted with --allow-action feed")
+
     for path, source, expected in cases:
         violations = check_file(path, source)
         if expected is None and violations:
@@ -156,18 +168,31 @@ def run_self_tests() -> None:
         if expected is not None and not any(expected in violation for violation in violations):
             raise AssertionError(f"expected `{expected}` for {path}, got {violations}")
 
-    print(f"Convention-check self-tests passed ({len(cases)} cases).")
+    print(f"Convention-check self-tests passed ({len(cases) + 2} cases).")
 
 
 def main() -> int:
-    if sys.argv[1:] == ["--self-test"]:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--self-test", action="store_true", help="run the checker's own tests")
+    parser.add_argument(
+        "--source",
+        type=Path,
+        default=DEFAULT_SOURCE,
+        help="Laravel Rust source directory, relative to the repository (default: apps/next/src)",
+    )
+    parser.add_argument(
+        "--allow-action",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="handler name allowed besides the resource actions (repeatable)",
+    )
+    arguments = parser.parse_args()
+    if arguments.self_test:
         run_self_tests()
         return 0
-    if sys.argv[1:]:
-        print("Usage: check-next-conventions.py [--self-test]", file=sys.stderr)
-        return 2
 
-    violations, file_count = check_application()
+    violations, file_count = check_application(arguments.source, frozenset(arguments.allow_action))
     if violations:
         print("Laravel Rust convention check failed:", file=sys.stderr)
         print("\n".join(f"- {violation}" for violation in violations), file=sys.stderr)

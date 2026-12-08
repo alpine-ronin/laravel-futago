@@ -184,3 +184,29 @@ starts from.
   - Next session: `env up` and `replay` the held-out split on RealWorld for the baseline, make the convention checker
     and `route_scope` follow `[app]` (API routes, no Inertia page), then estimate a first `futago port` run and ask
     the user before spending. Ask the user to run `kekkai scope clear` first.
+- Handoff (2026-12-08, session 3, partial):
+  - `[app]` gained `inertia` (default `true`), `routes_file` (default `src/routes/web.rs`, must stay under
+    `src/routes`) and `handler_actions` (extra handler names, lower snake_case). `route_scope` uses `routes_file` and
+    adds no page when `inertia = false`; the agent prompt asks a JSON API port to match status, JSON body and auth
+    behaviour; `verify_candidate` runs `check-next-conventions.py --source <next>/src --allow-action …` (the
+    checker's new flags; default source `apps/next/src`, refuses a directory outside the repository).
+  - `futago.realworld.toml`: `inertia = false`, `routes_file = "src/routes/api.rs"`, the PHP action names. The
+    realworld-next app now registers an empty `src/routes/api.rs` in the `api` group (`/api` prefix, stateless).
+  - Checks: 160 workspace tests pass, clippy and fmt clean, checker self-tests 10/10 and passes on both apps,
+    realworld-next clippy and build clean. Real run: `env up`, PHP `/api/tags` 200, Rust 404 with the api group
+    wired, `/api/nothing` 404 on both. Port spend `$0`, active time about 35 min. Environment left down.
+  - Pre-existing: the scaffold template's files have no final newline, so `cargo fmt --check` fails in
+    `apps/realworld-next` (not changed here).
+  - Blocker, baseline not taken: `futago replay` refuses because 32/38 held-out requests carry `user_id` and RealWorld
+    authenticates with its own HS256 JWT (`App\Jwt\Generator`, HMAC hex over `APP_KEY`, header
+    `Authorization: Token <jwt>`), not the futago identity header. The corpus is also Ping CRM-shaped for this app:
+    `accept: text/html`, form bodies, and numeric ids (`2`, `99999999`) for `{slug}`/`{username}`.
+  - Decision (user, 2026-12-08): replay authenticates a JSON API with `[app] auth = "bearer"` with a
+    `token_command` run through `php_command` (tinker, e.g. `Generator::token(User::find({user_id}))`) and a header
+    template `Authorization: Token {token}`; the same PHP-issued token goes to both apps, so the Rust port must
+    validate PHP's tokens. Then JSON accept/bodies and seeded slugs/usernames in the corpus.
+  - Port estimate: Plan 1 spent `$12.76` over about 16 routes (about `$0.80` each, cap 3 attempts); a first
+    RealWorld route (`GET /api/tags`, no auth) is about `$0.50`–`$1.50`, all 19 about `$15`. Not run.
+  - Next session: implement that token mode in replay and the JSON corpus fixes, take the
+    held-out baseline, then ask before a first `futago port "GET /api/tags"`. Ask the user to run
+    `kekkai scope clear` first.

@@ -31,6 +31,12 @@ pub(crate) struct AppConfig {
     pub(crate) php_command: Vec<String>,
     /// Default corpus directory of `futago corpus`, `replay` and `score`.
     pub(crate) corpus: PathBuf,
+    /// Whether GET routes render Inertia pages; `false` for JSON APIs, whose port has no frontend page.
+    pub(crate) inertia: bool,
+    /// Route file a port edits, relative to `next`.
+    pub(crate) routes_file: PathBuf,
+    /// Handler names allowed besides the resource actions, such as the PHP controller's own `feed` or `login`.
+    pub(crate) handler_actions: Vec<String>,
 }
 
 impl Default for AppConfig {
@@ -48,6 +54,9 @@ impl Default for AppConfig {
                 .map(str::to_owned)
                 .to_vec(),
             corpus: PathBuf::from(".futago/corpus"),
+            inertia: true,
+            routes_file: PathBuf::from("src/routes/web.rs"),
+            handler_actions: Vec::new(),
         }
     }
 }
@@ -105,6 +114,27 @@ impl AppConfig {
             app.ready_path.starts_with('/'),
             "ready_path must start with `/`"
         );
+        ensure!(
+            app.routes_file.starts_with("src/routes")
+                && app
+                    .routes_file
+                    .extension()
+                    .is_some_and(|extension| extension == "rs")
+                && app
+                    .routes_file
+                    .components()
+                    .all(|component| matches!(component, std::path::Component::Normal(_))),
+            "routes_file must be a `.rs` file under `src/routes`"
+        );
+        for action in &app.handler_actions {
+            ensure!(
+                action.starts_with(|first: char| first.is_ascii_lowercase())
+                    && action.bytes().all(|byte| byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || byte == b'_'),
+                "handler action `{action}` must use lower snake_case"
+            );
+        }
         Ok(app)
     }
 
@@ -169,5 +199,7 @@ mod tests {
         assert!(AppConfig::from_toml("[app]\ndatabase = \"x; drop\"\n").is_err());
         assert!(AppConfig::from_toml("[app]\ncheck_tables = [\"a b\"]\n").is_err());
         assert!(AppConfig::from_toml("[app]\nlegacy_dir = \"x\"\n").is_err());
+        assert!(AppConfig::from_toml("[app]\nroutes_file = \"src/routes/../app.rs\"\n").is_err());
+        assert!(AppConfig::from_toml("[app]\nhandler_actions = [\"Feed\"]\n").is_err());
     }
 }

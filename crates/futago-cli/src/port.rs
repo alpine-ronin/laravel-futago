@@ -236,14 +236,14 @@ fn route_scope(
         .split_whitespace()
         .next()
         .is_some_and(|method| matches!(method, "GET" | "HEAD"));
-    let inertia_component = if get_route {
+    let inertia_component = if get_route && app.inertia {
         inertia_component_for_route(&root.join(&app.legacy), analysis)?
     } else {
         None
     };
     let mut paths = BTreeSet::from([
         next.join(format!("src/http/handlers/{resource}.rs")),
-        next.join("src/routes/web.rs"),
+        next.join(&app.routes_file),
         next.join(format!("tests/{resource}.rs")),
     ]);
 
@@ -255,7 +255,7 @@ fn route_scope(
         }
     }
 
-    if get_route {
+    if get_route && app.inertia {
         let page_path = if let Some(inertia_component) = inertia_component.as_deref() {
             inertia_page_path(next, inertia_component)?
         } else {
@@ -522,9 +522,16 @@ fn verify_candidate(root: &Path, app: &AppConfig, test_database_url: &str) -> an
         String::from_utf8_lossy(&test_output.stderr)
     );
 
-    let convention_output = Command::new("python3")
+    let mut convention_command = Command::new("python3");
+    convention_command
         .current_dir(root)
         .arg("scripts/check-next-conventions.py")
+        .arg("--source")
+        .arg(app.next.join("src"));
+    for action in &app.handler_actions {
+        convention_command.arg("--allow-action").arg(action);
+    }
+    let convention_output = convention_command
         .output()
         .context("could not run the Laravel Rust convention checker")?;
     ensure!(
@@ -574,11 +581,21 @@ fn agent_prompt(
         || "This is the first attempt.".to_owned(),
         |feedback| format!("Previous attempt feedback:\n{feedback}"),
     );
+    let response_rule = if app.inertia {
+        "For GET routes, match the PHP Inertia component and all behaviorally relevant props. If frontend files are added or changed, run `vp check --fix` in `{next}` and confirm it passes."
+            .replace("{next}", &app.next.display().to_string())
+    } else {
+        format!(
+            "This is a JSON API with no frontend: match the PHP response's status, JSON body (keys, order, null fields, error shape) and authentication behaviour exactly. Register the route in `{}/{}`.",
+            app.next.display(),
+            app.routes_file.display()
+        )
+    };
     format!(
         "Port `{route}` from `{legacy}` to `{next}`. This is attempt {attempt}/{ATTEMPT_CAP}.\n\
          Before editing, inspect this route and its source/tests with the phpgraph MCP tools, then use bento MCP tools for the exact `laravel-rust` version in `{next}/Cargo.lock`. Read `{next}/AGENTS.md` and follow the existing conventions.\n\
          phpgraph handler: {}; models: {}; reachable methods: {}.\n\
-         Implement only this route inside the Kekkai-declared scope. Do not edit `crates/futago-cli/`; those paths are temporarily included only because this step is modifying the generator itself. Add or extend focused feature tests, preserve signed identity behavior, and do not add dependencies, migrations, or unrelated routes. For GET routes, match the PHP Inertia component and all behaviorally relevant props. If frontend files are added or changed, run `vp check --fix` in `{next}` and confirm it passes. Run the relevant tests and review your diff. Do not commit.\n\
+         Implement only this route inside the Kekkai-declared scope. Do not edit `crates/futago-cli/`; those paths are temporarily included only because this step is modifying the generator itself. Add or extend focused feature tests, preserve signed identity behavior, and do not add dependencies, migrations, or unrelated routes. {response_rule} Run the relevant tests and review your diff. Do not commit.\n\
          If the route is implemented, reviewed, and its relevant tests pass, end your response with the exact line `FUTAGO_PORT_READY`. If tool permissions or Kekkai scope prevent progress, stop immediately and end with `FUTAGO_PORT_BLOCKED`. Otherwise end with `FUTAGO_PORT_NEEDS_WORK` and state the remaining blockers.\n\
          {feedback}",
         analysis.handler.as_deref().unwrap_or("unresolved"),
@@ -770,7 +787,10 @@ struct PortAttemptReport {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, path::Path};
+    use std::{
+        collections::BTreeMap,
+        path::{Path, PathBuf},
+    };
 
     use futago_graph::{GraphNode, RouteAnalysis};
 
@@ -801,7 +821,7 @@ mod tests {
         }
     }
 
-    fn project_root() -> std::path::PathBuf {
+    fn project_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)
@@ -954,6 +974,40 @@ class ExampleController
                 "apps/next/src/routes/web.rs",
                 "apps/next/tests/contacts.rs",
             ]
+        );
+    }
+
+    #[test]
+    fn json_api_scope_uses_the_configured_route_file_and_no_page() {
+        let analysis = route_analysis(
+            "GET /api/articles/feed",
+            "App\\Http\\Controllers\\Api\\Articles\\ArticleController",
+            "App\\Http\\Controllers\\Api\\Articles\\ArticleController::feed",
+        );
+        let app = AppConfig {
+            next: PathBuf::from("apps/realworld-next"),
+            inertia: false,
+            routes_file: PathBuf::from("src/routes/api.rs"),
+            ..AppConfig::default()
+        };
+
+        let paths = route_scope(&project_root(), &app, &analysis)
+            .expect("derive scope")
+            .into_iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            paths,
+            [
+                "apps/realworld-next/src/http/handlers/article.rs",
+                "apps/realworld-next/src/routes/api.rs",
+                "apps/realworld-next/tests/article.rs",
+            ]
+        );
+        assert!(
+            agent_prompt(&app, "GET /api/articles/feed", &analysis, 1, None)
+                .contains("JSON API with no frontend")
         );
     }
 

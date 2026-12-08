@@ -219,9 +219,12 @@ check_tables = ["users", "contacts", "organizations", "accounts"]   # compared b
 identity = true                   # FUTAGO_IDENTITY_SECRET required in <legacy>/.env
 php_command = ["docker", "compose", "exec", "-T", "legacy", "php"]  # `routes sync` without host PHP
 corpus = ".futago/corpus"         # default corpus directory
+inertia = true                    # GET ports render an Inertia page; false for a JSON API (no page in the port scope)
+routes_file = "src/routes/web.rs" # route file of the port scope, relative to `next`
+handler_actions = []              # handler names the convention checker accepts besides the resource actions
 ```
 
-`futago.realworld.toml` sets it for RealWorld (`apps/realworld-legacy`, `apps/realworld-next`, database `realworld`, no identity secret, corpus `.futago/realworld/corpus`). The comparison database stays `.futago/comparisons.sqlite`, shared with the proxy.
+`futago.realworld.toml` sets it for RealWorld (`apps/realworld-legacy`, `apps/realworld-next`, database `realworld`, no identity secret, corpus `.futago/realworld/corpus`, `inertia = false`, ports in `src/routes/api.rs`, the PHP action names `list`, `feed`, `login`… allowed). `futago port` runs `scripts/check-next-conventions.py --source <next>/src --allow-action <name>…` with these values. The comparison database stays `.futago/comparisons.sqlite`, shared with the proxy.
 
 Creating both copies takes less than a second; the first Laravel Rust start can take about 30 s if it has to compile. PHP runs in a second `futago-legacy` container with `APP_ENV=futago-legacy` and reads `apps/legacy/.env.futago-legacy` (generated), without changing `.env`. Ports are changed with `FUTAGO_ENV_LEGACY_PORT` and `FUTAGO_ENV_NEXT_PORT`; `FUTAGO_ENV_REFRESH_TEMPLATE=1` rebuilds the template after a new seed. State and log files are under `.futago/env/`.
 

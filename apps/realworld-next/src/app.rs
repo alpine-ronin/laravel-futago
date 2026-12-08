@@ -7,7 +7,10 @@ use crate::routes;
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_routing(|routing, _| {
-            routing.web(routes::web::routes).health("/up");
+            routing
+                .web(routes::web::routes)
+                .api(routes::api::routes)
+                .health("/up");
         })
         .with_middleware(|middleware, _| {
             middleware.web(|web| {
