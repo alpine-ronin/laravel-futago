@@ -314,3 +314,11 @@ starts from.
     the existing `src/http/mod.rs` already declares `handlers`, so it is not part of the changed scope.
   - Active time about 19 min; no LLM port spend. Step 7 remains partial. Commit the current changes before another
     `futago port` run (the generator requires a clean working tree).
+- Handoff (2026-12-09, session 9, done):
+  - Decision (user): close the step at 4/19 routes ported, no further spend. `FINDINGS.md` "Plan 2, Step 7 —
+    Second app end to end (result)" records parity `6/32` (`18.8 %`, rerun unchanged), coverage `19/19`, about
+    5 h 10 min active time, port spend `$6.43`, the app-specific work and the 15 unported routes. The mislabelled
+    session-8 heading in `FINDINGS.md` ("session 2") was corrected.
+  - Only `FINDINGS.md` and `PLAN.md` changed. The RealWorld environment is still up.
+  - Next session: Plan 2 has no step left; start from `FINDINGS.md`'s open items (score label, FormRequest bodies,
+    scaffold newline, remaining RealWorld routes) to write the next plan.
