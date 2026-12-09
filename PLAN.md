@@ -61,7 +61,19 @@ generator. `FINDINGS.md` "Plan 2, Step 7 — Second app end to end (result)" is 
 - Work: `futago port` each route (estimate about `$1.60` each, about `$6.50` for the step), reusing the JWT guard
   already in `apps/realworld-next`; password hashing and token issuance must stay compatible with PHP.
 - Done when: all held-out records of these 4 routes match; a token issued by Rust is accepted by PHP and the reverse.
-- Handoff:
+- Handoff (2026-12-09, session 1, partial): register `3/3` and login `4/4` committed (`ba13b56`, `224dab3`),
+  then `GET /api/user` `2/2` (generated ready, 1 attempt, no hand fix, committed with this handoff): held-out
+  `15/57`, all 3 ported auth routes at full parity; `PUT /api/user` `0/4`. Spend: register `$4.88` (blocked on conventions, fixed by hand), login
+  `$1.19` (same), `GET /api/user` `$1.14`; plan total `$7.21` of `$35`. Done by hand: helpers moved out of handler
+  files (the checker scans the whole file) into `src/http/requests/{new_user,login,validation}.rs` and
+  `src/http/resources/user.rs`; token issuance in `guards::issue_token`; bcrypt/blowfish optimised in the dev
+  profile. Comparator (`bf29f85`): JWTs compared by header and claims, `iat`/`nbf`/`exp` within 5 s (a register
+  token flickered on a second boundary); Ping CRM still `81/81`. Rust token accepted by PHP (`GET /api/user` `200`);
+  PHP tokens accepted by Rust through replay. Env is up on RealWorld. Friction: `futago port` needs
+  `FUTAGO_TEST_DATABASE_URL` and `DATABASE_URL` on `realworld_test`, and the route as `GET /api/user` (phpgraph name),
+  not the config's `GET|HEAD`. Next: `kekkai scope clear` (by the user), then `futago port "PUT /api/user"`
+  (already approved, stop if over `$5`), fix to conventions, `env down`/`env up`, held-out `replay --allow-writes`,
+  `score`, commit, and write the step's FINDINGS entry.
 
 ## Step 4: Port profiles, follows and feed
 - Goal: `POST`/`DELETE /api/profiles/{username}/follow` and `GET /api/articles/feed` served by Rust at parity.
