@@ -8,5 +8,6 @@ pub fn routes(route: &mut Router) {
     route.get("/articles/{slug}", article::show);
     route.get("/profiles/{username}", profile::show);
     route.get("/tags", tags::list);
+    route.post("/users/login", auth::login);
     route.post("/users", auth::register);
 }

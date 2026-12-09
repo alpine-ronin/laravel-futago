@@ -58,6 +58,16 @@ pub struct ValidationErrorResponse {
     pub errors: Map<String, Value>,
 }
 
+impl ValidationErrorResponse {
+    /// A `422` a controller builds itself, with `trans('validation.invalid')` as its message.
+    pub fn invalid(errors: ValidationErrors) -> Self {
+        Self {
+            message: "The given data was invalid.".to_owned(),
+            errors: errors.0,
+        }
+    }
+}
+
 impl From<ValidationErrors> for ValidationErrorResponse {
     /// `message` is `ValidationException::summarize()`.
     fn from(errors: ValidationErrors) -> Self {

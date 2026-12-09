@@ -371,7 +371,7 @@ async fn regex_matches(pattern: &str, subject: &str) -> laravel::Result<bool> {
 
 /// Laravel's `email` rule: egulias/email-validator 3.2.1's `RFCValidation`, where warnings
 /// don't fail an address.
-async fn valid_email(email: &str) -> laravel::Result<bool> {
+pub async fn valid_email(email: &str) -> laravel::Result<bool> {
     Ok(!regex_matches(INVALID_EMAIL_CHARACTER, email).await? && rfc::is_valid(email))
 }
 
