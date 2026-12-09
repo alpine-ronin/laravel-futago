@@ -50,6 +50,17 @@ pub(crate) struct AppConfig {
     /// Route parameters bound by a column other than the id, as `name = "table.column"`: the corpus
     /// probes the seeded row whose id it would have used.
     pub(crate) route_keys: BTreeMap<String, String>,
+    /// Route parameters whose record has an owner, as `name = "table.column"` holding the owner's
+    /// user id: a write guarded by `$this->authorize(...)` runs as that owner, and as another user
+    /// to probe the `403`.
+    pub(crate) owner_keys: BTreeMap<String, String>,
+    /// Nested route parameters, as `name = "table.column"` holding the id of the record bound by
+    /// the parameter before it: the corpus probes a child that belongs to the seeded parent.
+    pub(crate) parent_keys: BTreeMap<String, String>,
+    /// Credentials of the seeded users, as `field = "table.column"` read from the seeded row or a
+    /// literal value (the factory password): a route whose required fields are exactly these keys
+    /// gets a valid login probe.
+    pub(crate) seeded_login: BTreeMap<String, String>,
 }
 
 /// How replay proves who sends an authenticated request.
@@ -86,6 +97,9 @@ impl Default for AppConfig {
             token_command: None,
             token_header: None,
             route_keys: BTreeMap::new(),
+            owner_keys: BTreeMap::new(),
+            parent_keys: BTreeMap::new(),
+            seeded_login: BTreeMap::new(),
         }
     }
 }
@@ -176,16 +190,26 @@ impl AppConfig {
                 "auth = \"bearer\" needs a token_header `Name: value` holding `{{token}}`"
             );
         }
-        for (name, column) in &app.route_keys {
+        for (kind, keys) in [
+            ("route key", &app.route_keys),
+            ("owner key", &app.owner_keys),
+            ("parent key", &app.parent_keys),
+        ] {
+            for (name, column) in keys {
+                ensure!(
+                    is_identifier(name),
+                    "{kind} `{name}` must use ASCII letters, digits or `_`"
+                );
+                ensure!(
+                    is_table_column(column),
+                    "{kind} `{name}` must name `table.column`"
+                );
+            }
+        }
+        for field in app.seeded_login.keys() {
             ensure!(
-                is_identifier(name),
-                "route key `{name}` must use ASCII letters, digits or `_`"
-            );
-            ensure!(
-                column
-                    .split_once('.')
-                    .is_some_and(|(table, column)| is_identifier(table) && is_identifier(column)),
-                "route key `{name}` must name `table.column`"
+                is_identifier(field),
+                "seeded_login field `{field}` must use ASCII letters, digits or `_`"
             );
         }
         Ok(app)
@@ -255,6 +279,13 @@ impl AppConfig {
     pub(crate) fn next_database(&self) -> String {
         format!("{}_next", self.database)
     }
+}
+
+/// `table.column` with both parts identifiers, safe to put in SQL.
+pub(crate) fn is_table_column(value: &str) -> bool {
+    value
+        .split_once('.')
+        .is_some_and(|(table, column)| is_identifier(table) && is_identifier(column))
 }
 
 fn is_identifier(value: &str) -> bool {
@@ -329,5 +360,19 @@ mod tests {
         assert_eq!(app.auth, AuthMode::Bearer);
         assert_eq!(app.token_header(), Some(("Authorization", "Token {token}")));
         assert_eq!(app.route_keys["slug"], "articles.slug");
+    }
+
+    #[test]
+    fn owner_parent_and_login_keys_are_checked() {
+        let app = AppConfig::from_toml(
+            "[app]\nowner_keys = { slug = \"articles.author_id\" }\nparent_keys = { id = \"comments.article_id\" }\nseeded_login = { email = \"users.email\", password = \"password\" }\n",
+        )
+        .expect("app");
+        assert_eq!(app.owner_keys["slug"], "articles.author_id");
+        assert_eq!(app.parent_keys["id"], "comments.article_id");
+        assert_eq!(app.seeded_login["password"], "password");
+        assert!(AppConfig::from_toml("[app]\nowner_keys = { slug = \"articles\" }\n").is_err());
+        assert!(AppConfig::from_toml("[app]\nparent_keys = { id = \"a.b c\" }\n").is_err());
+        assert!(AppConfig::from_toml("[app]\nseeded_login = { \"e-mail\" = \"x\" }\n").is_err());
     }
 }

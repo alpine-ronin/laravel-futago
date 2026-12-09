@@ -764,6 +764,22 @@ pub(crate) fn seeded_column(
         .collect())
 }
 
+/// Lowest id of a `table` row whose `parent_column` holds `parent_id`.
+pub(crate) fn first_child(
+    root: &Path,
+    app: &AppConfig,
+    table: &str,
+    parent_column: &str,
+    parent_id: u64,
+) -> anyhow::Result<Option<u64>> {
+    let output = psql(
+        root,
+        &app.database,
+        &format!("SELECT min(id) FROM {table} WHERE {parent_column} = {parent_id}"),
+    )?;
+    Ok(output.trim().parse().ok())
+}
+
 fn psql(root: &Path, database: &str, sql: &str) -> anyhow::Result<String> {
     let user = env::var("POSTGRES_USER").unwrap_or_else(|_| "pingcrm".to_owned());
     let mut command = Command::new("docker");

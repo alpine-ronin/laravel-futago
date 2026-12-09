@@ -47,7 +47,14 @@ generator. `FINDINGS.md` "Plan 2, Step 7 — Second app end to end (result)" is 
 - Done when: every RealWorld write route has at least one held-out record with a valid body on a real id; held-out
   replay with `--allow-writes` on the unchanged Rust app keeps the 4 ported routes at full parity; `futago score`
   reports the new held-out size and coverage; Ping CRM's corpus keeps its records (no record moved split).
-- Handoff:
+- Handoff: done 2026-12-09. FormRequest bodies (invalid and valid) on seeded ids for every write, `auth:api` group
+  middleware, owner and forbidden probes, nested comment ids, valid login; new `[app]` keys `owner_keys`,
+  `parent_keys`, `seeded_login`. RealWorld held-out `6/57` (`10.5 %`, 64 records), ported routes all at parity, every
+  write route has a held-out valid or plain probe on a real id answered `2xx` by PHP. Ping CRM corpus identical,
+  `81/81`. Spend `$0` (plan total `$0` of `$35`). Files: `crates/futago-cli/src/{corpus,app,environment}.rs`,
+  `futago.realworld.toml`, `README.md`. Pending decision: `futago score`'s coverage stays Ping CRM-specific
+  (RealWorld `19/19` only counts "handler replayed"); fix before Step 7 or accept. Env left up on Ping CRM. Next:
+  Step 3, `env down`, RealWorld `env up`, `corpus`, commit, then ask for the port-run go with its estimate.
 
 ## Step 3: Port users and auth
 - Goal: `POST /api/users`, `POST /api/users/login`, `GET /api/user`, `PUT /api/user` served by Rust at parity.

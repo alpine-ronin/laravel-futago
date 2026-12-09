@@ -167,7 +167,11 @@ pub(crate) fn run_corpus(options: CorpusOptions) -> anyhow::Result<()> {
     add_feature_test_requests(&mut builder, &legacy, &routes)?;
     add_traffic_harness_requests(&mut builder, &root, &routes)?;
     add_form_request_cases(&mut builder, &legacy, &graph, &routes)?;
-    add_real_id_write_probes(&mut builder, &legacy, &graph, &routes)?;
+    let seeds = Seeds {
+        root: &root,
+        app: &app,
+    };
+    add_real_id_write_probes(&mut builder, &legacy, &graph, &routes, &seeds)?;
     add_behavior_probes(&mut builder, &legacy, &graph, &routes)?;
     for har_file in &options.har_files {
         let path = resolve_path(&root, har_file);
@@ -659,12 +663,87 @@ fn add_route_probes(builder: &mut CorpusBuilder, routes: &[RouteSpec]) {
     }
 }
 
-/// Writes on seeded records: the generator learns from id 1, held-out probes id 2.
+/// Seed rows the corpus reads from the source database, only for the `[app]` keys that need them.
+struct Seeds<'a> {
+    root: &'a Path,
+    app: &'a AppConfig,
+}
+
+impl Seeds<'_> {
+    /// Id of the user owning the record bound by `param`, when `owner_keys` names its column.
+    fn owner(&self, param: &str, record_id: u64) -> anyhow::Result<Option<u64>> {
+        let Some((table, column)) = self
+            .app
+            .owner_keys
+            .get(param)
+            .and_then(|key| key.split_once('.'))
+        else {
+            return Ok(None);
+        };
+        let rows =
+            crate::environment::seeded_column(self.root, self.app, table, column, &[record_id])
+                .with_context(|| format!("could not read the owner of {table} {record_id}"))?;
+        let owner = rows.get(&record_id).with_context(|| {
+            format!("owner key `{param}` needs a seeded {table} row {record_id}")
+        })?;
+        owner
+            .parse()
+            .with_context(|| format!("owner of {table} {record_id} is not a user id: `{owner}`"))
+            .map(Some)
+    }
+
+    /// Id of a `param` record that belongs to the seeded parent, when `parent_keys` names it.
+    fn child(&self, param: &str, parent_id: u64) -> anyhow::Result<Option<u64>> {
+        let Some((table, column)) = self
+            .app
+            .parent_keys
+            .get(param)
+            .and_then(|key| key.split_once('.'))
+        else {
+            return Ok(None);
+        };
+        crate::environment::first_child(self.root, self.app, table, column, parent_id)?
+            .with_context(|| {
+                format!("parent key `{param}` needs a {table} row of {column} {parent_id}")
+            })
+            .map(Some)
+    }
+
+    /// The seeded user's credentials, field by field, from `seeded_login`.
+    fn login(&self, user_id: u64) -> anyhow::Result<Vec<(String, String)>> {
+        self.app
+            .seeded_login
+            .iter()
+            .map(|(field, value)| {
+                if !crate::app::is_table_column(value) {
+                    return Ok((field.clone(), value.clone()));
+                }
+                let (table, column) = value.split_once('.').context("checked table.column")?;
+                let rows = crate::environment::seeded_column(
+                    self.root,
+                    self.app,
+                    table,
+                    column,
+                    &[user_id],
+                )?;
+                let value = rows
+                    .get(&user_id)
+                    .with_context(|| format!("seeded_login needs a {table} row {user_id}"))?;
+                Ok((field.clone(), value.clone()))
+            })
+            .collect()
+    }
+}
+
+/// Writes on seeded records: the generator learns from id 1, held-out probes id 2. A write whose
+/// handler validates a FormRequest also gets an invalid and a valid body from its `rules()`; one
+/// guarded by `$this->authorize(...)` runs as the record's owner, and as another user (`403`).
 fn add_real_id_write_probes(
     builder: &mut CorpusBuilder,
     legacy: &Path,
     graph: &PhpGraph,
     routes: &[RouteSpec],
+    seeds: &Seeds<'_>,
 ) -> anyhow::Result<()> {
     for route in routes {
         let Some(method) = route
@@ -674,51 +753,333 @@ fn add_real_id_write_probes(
         else {
             continue;
         };
-        if dynamic_segment_count(&route.path) == 0 || is_blocked_route(&route.pattern) {
+        if is_blocked_route(&route.pattern) {
             continue;
         }
-        let fields = inline_validation_fields(legacy, graph, route)?;
-        for (split, seeded_id) in [
-            (StoredSplit::Train, TRAIN_SEEDED_ID),
-            (StoredSplit::HeldOut, HELD_OUT_SEEDED_ID),
-        ] {
-            let target = seeded_path(&route.path, seeded_id);
-            let split = split_label(split);
-            let mut add = |kind: &str, body: Option<String>| {
-                let headers = request_headers(body.is_some());
-                let mut sources = vec![format!("{REAL_ID_SOURCE}{split}:{kind}")];
-                if kind == "invalid" {
-                    sources.push(format!("{VALIDATION_CASE_SOURCE}{split}"));
-                }
-                for source in sources {
-                    builder.add(
-                        &route.pattern,
-                        method,
-                        &target,
-                        RequestMetadata {
-                            headers: headers.clone(),
-                            body: body.clone(),
-                            user_id: Some(1),
-                            source,
-                        },
-                    );
-                }
-            };
-            if fields.is_empty() {
-                add("plain", None);
-                continue;
+        let dynamic = dynamic_segment_count(&route.path) > 0;
+        let inline = inline_validation_fields(legacy, graph, route)?;
+        let fields = if inline.is_empty() {
+            form_request_fields(legacy, graph, route)?
+        } else {
+            Vec::new()
+        };
+        let authorized = handler_method_sources(legacy, graph, route)?
+            .iter()
+            .any(|source| source.contains("$this->authorize("));
+        if fields.is_empty() && !authorized {
+            if dynamic {
+                add_inline_write_probes(builder, route, method, &inline);
             }
-            let invalid = invalid_form(&fields);
-            let valid = fields
+            continue;
+        }
+        add_form_request_write_probes(
+            builder, legacy, graph, route, method, &fields, authorized, seeds,
+        )?;
+    }
+    Ok(())
+}
+
+/// Real-id writes of a handler with inline `validate([...])` rules, or none, as user 1.
+fn add_inline_write_probes(
+    builder: &mut CorpusBuilder,
+    route: &RouteSpec,
+    method: &str,
+    fields: &[(String, String)],
+) {
+    for (split, seeded_id) in [
+        (StoredSplit::Train, TRAIN_SEEDED_ID),
+        (StoredSplit::HeldOut, HELD_OUT_SEEDED_ID),
+    ] {
+        let target = seeded_path(&route.path, seeded_id);
+        let split = split_label(split);
+        let mut add = |kind: &str, body: Option<String>| {
+            add_real_id_probe(builder, route, method, &target, split, kind, body, Some(1));
+        };
+        if fields.is_empty() {
+            add("plain", None);
+            continue;
+        }
+        let invalid = invalid_form(fields);
+        let valid = fields
+            .iter()
+            .filter(|(_, rules)| contains_required_rule(rules))
+            .map(|(field, rules)| (field.as_str(), valid_value(field, rules, seeded_id)))
+            .collect::<Vec<_>>();
+        add("invalid", Some(encode_owned_form(&invalid)));
+        add("valid", Some(encode_owned_form(&valid)));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_real_id_probe(
+    builder: &mut CorpusBuilder,
+    route: &RouteSpec,
+    method: &str,
+    target: &str,
+    split: &str,
+    kind: &str,
+    body: Option<String>,
+    user_id: Option<u64>,
+) {
+    let headers = request_headers(body.is_some());
+    let mut sources = vec![format!("{REAL_ID_SOURCE}{split}:{kind}")];
+    if kind == "invalid" {
+        sources.push(format!("{VALIDATION_CASE_SOURCE}{split}"));
+    }
+    for source in sources {
+        builder.add(
+            &route.pattern,
+            method,
+            target,
+            RequestMetadata {
+                headers: headers.clone(),
+                body: body.clone(),
+                user_id,
+                source,
+            },
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_form_request_write_probes(
+    builder: &mut CorpusBuilder,
+    legacy: &Path,
+    graph: &PhpGraph,
+    route: &RouteSpec,
+    method: &str,
+    fields: &[(String, String)],
+    authorized: bool,
+    seeds: &Seeds<'_>,
+) -> anyhow::Result<()> {
+    let authenticated = graph_route_node(graph, route)
+        .map(|node| route_middleware(legacy, node))
+        .transpose()?
+        .is_some_and(|middleware| middleware.contains("auth"));
+    let required = fields
+        .iter()
+        .filter(|(_, rules)| contains_required_rule(rules))
+        .map(|(field, _)| field.as_str())
+        .collect::<BTreeSet<_>>();
+    let login_route = !required.is_empty()
+        && required
+            == seeds
+                .app
+                .seeded_login
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>();
+    if required == BTreeSet::from(["email", "password"]) && !login_route {
+        // A login form: without the seeded credentials there is no valid body to send.
+        return Ok(());
+    }
+    let params = route_params(&route.path);
+
+    for (split, seeded_id) in [
+        (StoredSplit::Train, TRAIN_SEEDED_ID),
+        (StoredSplit::HeldOut, HELD_OUT_SEEDED_ID),
+    ] {
+        let label = split_label(split);
+        let seeded = seeded_id
+            .parse::<u64>()
+            .context("seeded ids are integers")?;
+        let mut target = seeded_path(&route.path, seeded_id);
+        let mut record_id = seeded;
+        if let [.., parent, last] = params.as_slice()
+            && let Some(child) = seeds.child(last, seeded)?
+        {
+            target = nested_path(&route.path, parent, seeded, last, child);
+            record_id = child;
+        }
+        if params.is_empty() && split == StoredSplit::HeldOut {
+            // A static path has no id to tell the splits apart.
+            target = append_query(&target, "futago_probe=held-out");
+        }
+        let owner = match params.last() {
+            Some(param) if authorized => seeds.owner(param, record_id)?,
+            _ => None,
+        };
+        let user = owner.or(authenticated.then_some(seeded));
+
+        let valid = if login_route {
+            seeds.login(seeded)?
+        } else {
+            valid_form_request_body(fields, seeded_id)
+        };
+        let body = |fields: &[(String, String)]| {
+            let pairs = fields
                 .iter()
-                .filter(|(_, rules)| contains_required_rule(rules))
-                .map(|(field, rules)| (field.as_str(), valid_value(field, rules, seeded_id)))
+                .map(|(field, value)| (field.as_str(), value.clone()))
                 .collect::<Vec<_>>();
-            add("invalid", Some(encode_owned_form(&invalid)));
-            add("valid", Some(encode_owned_form(&valid)));
+            encode_owned_form(&pairs)
+        };
+        if fields.is_empty() {
+            add_real_id_probe(builder, route, method, &target, label, "plain", None, user);
+        } else {
+            let invalid = invalid_form_request_body(fields, seeded_id);
+            if !invalid.is_empty() {
+                add_real_id_probe(
+                    builder,
+                    route,
+                    method,
+                    &target,
+                    label,
+                    "invalid",
+                    Some(body(&invalid)),
+                    user,
+                );
+            }
+            add_real_id_probe(
+                builder,
+                route,
+                method,
+                &target,
+                label,
+                "valid",
+                Some(body(&valid)),
+                user,
+            );
+        }
+        if let Some(owner) = owner {
+            let other = if owner == seeded {
+                other_seeded_user(seeded)
+            } else {
+                seeded
+            };
+            let valid = (!fields.is_empty()).then(|| body(&valid));
+            add_real_id_probe(
+                builder,
+                route,
+                method,
+                &target,
+                label,
+                "forbidden",
+                valid,
+                Some(other),
+            );
         }
     }
     Ok(())
+}
+
+fn other_seeded_user(user: u64) -> u64 {
+    let train = TRAIN_SEEDED_ID.parse().expect("seeded ids are integers");
+    let held_out = HELD_OUT_SEEDED_ID.parse().expect("seeded ids are integers");
+    if user == train { held_out } else { train }
+}
+
+fn graph_route_node<'a>(graph: &'a PhpGraph, route: &RouteSpec) -> Option<&'a GraphNode> {
+    graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == "route")
+        .find(|node| {
+            route_method_path(node).is_some_and(|(methods, path)| {
+                path == route.path
+                    && methods
+                        .split('|')
+                        .any(|method| route.methods.contains(&method.trim().to_ascii_uppercase()))
+            })
+        })
+}
+
+fn route_params(pattern: &str) -> Vec<&str> {
+    pattern
+        .split('/')
+        .filter_map(|part| part.strip_prefix('{')?.strip_suffix('}'))
+        .map(|name| name.trim_end_matches('?'))
+        .collect()
+}
+
+/// The pattern with `parent` on the seeded id and `child` on a record of that parent.
+fn nested_path(pattern: &str, parent: &str, parent_id: u64, child: &str, child_id: u64) -> String {
+    pattern
+        .split('/')
+        .map(|part| {
+            match part
+                .strip_prefix('{')
+                .and_then(|part| part.strip_suffix('}'))
+            {
+                Some(name) if name == child => child_id.to_string(),
+                Some(name) if name == parent => parent_id.to_string(),
+                Some(_) => parent_id.to_string(),
+                None => part.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Values that pass the FormRequest's rules, distinct per split: its required fields, or every
+/// scalar field when none is required (an update where each field is `sometimes`).
+fn valid_form_request_body(fields: &[(String, String)], seeded_id: &str) -> Vec<(String, String)> {
+    let any_required = fields
+        .iter()
+        .any(|(_, rules)| contains_required_rule(rules));
+    fields
+        .iter()
+        .filter(|(_, rules)| !any_required || contains_required_rule(rules))
+        .filter_map(|(field, rules)| {
+            form_request_value(field, rules, seeded_id).map(|value| (field.clone(), value))
+        })
+        .collect()
+}
+
+fn form_request_value(field: &str, rules: &str, seeded_id: &str) -> Option<String> {
+    let rule_names = rules
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .collect::<BTreeSet<_>>();
+    if field.contains(['.', '*']) || rule_names.contains("array") {
+        return None;
+    }
+    Some(if rule_names.contains("email") {
+        format!("futago-{seeded_id}@example.com")
+    } else if rule_names.contains("url") {
+        format!("https://example.com/futago-{seeded_id}.png")
+    } else if rule_names.contains("integer") || rule_names.contains("numeric") {
+        seeded_id.to_owned()
+    } else if rule_names.contains("boolean") {
+        "0".to_owned()
+    } else if field.to_ascii_lowercase().contains("password") {
+        format!("futago-secret-{seeded_id}")
+    } else {
+        format!("futago-{seeded_id}")
+    })
+}
+
+/// Required fields emptied (a malformed email for email fields); with no required field, the
+/// email or url fields malformed.
+fn invalid_form_request_body(
+    fields: &[(String, String)],
+    seeded_id: &str,
+) -> Vec<(String, String)> {
+    let scalar = fields
+        .iter()
+        .filter(|(field, _)| !field.contains(['.', '*']))
+        .cloned()
+        .collect::<Vec<_>>();
+    let required = invalid_form(&scalar);
+    if !required.is_empty() {
+        return required
+            .into_iter()
+            .map(|(field, value)| (field.to_owned(), value))
+            .collect();
+    }
+    fields
+        .iter()
+        .filter_map(|(field, rules)| {
+            let rule_names = rules
+                .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+                .collect::<BTreeSet<_>>();
+            if rule_names.contains("email") {
+                Some((field.clone(), format!("not-an-email-{seeded_id}")))
+            } else if rule_names.contains("url") {
+                Some((field.clone(), format!("not-a-url-{seeded_id}")))
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Probes for the behaviours `futago score` counts, one pair per route and kind: train runs as
@@ -910,7 +1271,65 @@ fn route_middleware(legacy: &Path, node: &GraphNode) -> anyhow::Result<BTreeSet<
     Ok(middleware_in_definition(&source, line))
 }
 
+/// Middleware chained on the definition at `line` or on a `Route::middleware(...)->group(...)` that
+/// encloses it; a guard suffix such as `auth:api` also counts as `auth`.
 fn middleware_in_definition(source: &str, line: u64) -> BTreeSet<String> {
+    let mut names = chained_middleware(source, line);
+    names.extend(group_middleware(source, line_offset(source, line)));
+    let guarded = names
+        .iter()
+        .filter_map(|name| name.split_once(':').map(|(base, _)| base.to_owned()))
+        .collect::<Vec<_>>();
+    names.extend(guarded);
+    names
+}
+
+fn group_middleware(source: &str, offset: usize) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for (start, _) in source[..offset].match_indices("middleware(") {
+        let arguments_start = start + "middleware(".len();
+        let Some(arguments_end) = source[arguments_start..]
+            .find(')')
+            .map(|end| arguments_start + end)
+        else {
+            continue;
+        };
+        let after = source[arguments_end + 1..].trim_start();
+        if !after.starts_with("->group(") {
+            continue;
+        }
+        let Some(open) = source[arguments_end..]
+            .find('{')
+            .map(|open| arguments_end + open)
+        else {
+            continue;
+        };
+        if open < offset && closing_brace(source, open).is_none_or(|close| offset < close) {
+            names.extend(quoted_strings(&source[arguments_start..arguments_end]));
+        }
+    }
+    names
+}
+
+/// Index of the `}` that closes the `{` at `open`.
+fn closing_brace(source: &str, open: usize) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (index, character) in source[open..].char_indices() {
+        match character {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn chained_middleware(source: &str, line: u64) -> BTreeSet<String> {
     let definition = &source[line_offset(source, line)..];
     let definition = definition
         .find(';')
@@ -1674,6 +2093,94 @@ fn required_form_fields(source: &str) -> Vec<(String, String)> {
         fields.push((field.to_owned(), rules.to_owned()));
     }
     fields
+}
+
+/// Every field of the FormRequest `rules()` array literal returned (also the literal merged with
+/// `parent::rules()`), with its rules as written, including rules spread over several lines.
+fn form_request_rules(source: &str) -> Vec<(String, String)> {
+    let Some(rules_start) = source.find("function rules") else {
+        return Vec::new();
+    };
+    let rules_source = &source[rules_start..];
+    let Some(array_start) = rules_source
+        .find("return ")
+        .and_then(|start| rules_source[start..].find('[').map(|open| start + open))
+    else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    let mut entry = String::new();
+    let mut depth = 0_usize;
+    let mut quote = None;
+    for character in rules_source[array_start..].chars() {
+        if let Some(open) = quote {
+            if character == open {
+                quote = None;
+            }
+        } else {
+            match character {
+                '\'' | '"' => quote = Some(character),
+                '[' | '(' => depth += 1,
+                ']' | ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        entries.push(std::mem::take(&mut entry));
+                        break;
+                    }
+                }
+                ',' if depth == 1 => {
+                    entries.push(std::mem::take(&mut entry));
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if depth > 1 || (depth == 1 && character != '[') {
+            entry.push(character);
+        }
+    }
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let (key, rules) = entry.split_once("=>")?;
+            let field = key
+                .trim()
+                .trim_matches(|character| character == '\'' || character == '"');
+            (!field.is_empty() && !field.contains(char::is_whitespace))
+                .then(|| (field.to_owned(), rules.trim().to_owned()))
+        })
+        .collect()
+}
+
+/// Fields of the FormRequest a route's handler takes, with their rules.
+fn form_request_fields(
+    legacy: &Path,
+    graph: &PhpGraph,
+    route: &RouteSpec,
+) -> anyhow::Result<Vec<(String, String)>> {
+    for request in graph.nodes.iter().filter(|node| {
+        node.kind == "class"
+            && node.file.as_deref().is_some_and(|file| {
+                file.contains("/Requests/") || file.starts_with("app/Http/Requests/")
+            })
+    }) {
+        let Some(file) = request.file.as_deref() else {
+            continue;
+        };
+        if !form_request_route(graph, request, std::slice::from_ref(route))
+            .is_some_and(|found| found.pattern == route.pattern)
+        {
+            continue;
+        }
+        let path = legacy.join(file);
+        if !path.is_file() {
+            continue;
+        }
+        let source = fs::read_to_string(&path)
+            .with_context(|| format!("could not read FormRequest {}", path.display()))?;
+        return Ok(form_request_rules(&source));
+    }
+    Ok(Vec::new())
 }
 
 fn contains_required_rule(rules: &str) -> bool {
@@ -2490,10 +2997,11 @@ mod tests {
     use super::{
         BEHAVIOR_SOURCE, CorpusBuilder, PhpGraph, ProxyConfig, REAL_ID_SOURCE, RequestMetadata,
         StoredSplit, VALIDATION_CASE_SOURCE, Value, add_configured_routes, add_route_probes,
-        add_row_differences, as_json_api, contains_required_rule, is_blocked_route, method_source,
-        middleware_in_definition, parse_tokens, php_http_calls, public_host, query_shape,
-        quoted_strings, request_headers, required_form_fields, route_for, route_specs,
-        sanitize_har_body, seeded_path, split_requests, token_script, valid_value,
+        add_row_differences, as_json_api, contains_required_rule, form_request_rules,
+        invalid_form_request_body, is_blocked_route, method_source, middleware_in_definition,
+        nested_path, parse_tokens, php_http_calls, public_host, query_shape, quoted_strings,
+        request_headers, required_form_fields, route_for, route_specs, sanitize_har_body,
+        seeded_path, split_requests, token_script, valid_form_request_body, valid_value,
         validation_data_key, validation_fields,
     };
     use crate::rows::RowDifference;
@@ -2724,6 +3232,81 @@ class ContactsController
         assert_eq!(
             quoted_strings("'search', \"role\", 'trashed'"),
             ["search", "role", "trashed"]
+        );
+    }
+
+    #[test]
+    fn reads_the_middleware_of_an_enclosing_route_group() {
+        let source = "<?php\nRoute::name('api.')->group(function () {\n    Route::middleware('auth:api')->group(function () {\n        Route::get('user', [U::class, 'show']);\n    });\n    Route::post('users/login', [A::class, 'login']);\n});\n";
+        assert_eq!(
+            middleware_in_definition(source, 4)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["auth", "auth:api"]
+        );
+        assert!(middleware_in_definition(source, 6).is_empty());
+    }
+
+    #[test]
+    fn reads_form_request_rules_over_several_lines_and_merged_with_the_parent() {
+        let source = "<?php\nclass NewUserRequest extends FormRequest\n{\n    public function rules()\n    {\n        return [\n            'username' => [\n                'required', 'string', 'regex:' . User::REGEX_USERNAME,\n                'max:255', 'unique:users,username'\n            ],\n            'email' => 'required|string|email|max:255',\n            'password' => ['required', Password::min(8)],\n        ];\n    }\n}\n";
+        let fields = form_request_rules(source);
+        assert_eq!(
+            fields
+                .iter()
+                .map(|(field, _)| field.as_str())
+                .collect::<Vec<_>>(),
+            ["username", "email", "password"]
+        );
+        assert!(fields[0].1.contains("unique:users,username"));
+
+        let merged = "<?php\n    public function rules()\n    {\n        return array_merge_recursive(parent::rules(), [\n            'title' => ['required'],\n            'tagList' => 'sometimes|array',\n            'tagList.*' => 'required|string|max:255',\n        ]);\n    }\n";
+        let fields = form_request_rules(merged);
+        assert_eq!(fields.len(), 3);
+        assert_eq!(
+            valid_form_request_body(&fields, "2"),
+            [("title".to_owned(), "futago-2".to_owned())]
+        );
+        assert_eq!(
+            invalid_form_request_body(&fields, "2"),
+            [("title".to_owned(), String::new())]
+        );
+    }
+
+    #[test]
+    fn an_update_without_required_fields_gets_every_scalar_field() {
+        let fields = [
+            (
+                "email".to_owned(),
+                "'sometimes', 'string', 'email'".to_owned(),
+            ),
+            ("bio".to_owned(), "'sometimes|nullable|string'".to_owned()),
+            (
+                "image".to_owned(),
+                "'sometimes|nullable|string|url'".to_owned(),
+            ),
+        ];
+        assert_eq!(
+            valid_form_request_body(&fields, "1"),
+            [
+                ("email".to_owned(), "futago-1@example.com".to_owned()),
+                ("bio".to_owned(), "futago-1".to_owned()),
+                (
+                    "image".to_owned(),
+                    "https://example.com/futago-1.png".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            invalid_form_request_body(&fields, "1"),
+            [
+                ("email".to_owned(), "not-an-email-1".to_owned()),
+                ("image".to_owned(), "not-a-url-1".to_owned()),
+            ]
+        );
+        assert_eq!(
+            nested_path("/api/articles/{slug}/comments/{id}", "slug", 2, "id", 7),
+            "/api/articles/2/comments/7"
         );
     }
 

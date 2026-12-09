@@ -24,6 +24,13 @@ token_command = 'App\Jwt\Generator::token(App\Models\User::findOrFail({user_id})
 token_header = "Authorization: Token {token}"
 # Routes bind these by column: probes use the seeded rows with ids 1 (train) and 2 (held-out).
 route_keys = { slug = "articles.slug", username = "users.username" }
+# Writes the PHP code guards with `$this->authorize(...)` (ArticlePolicy, CommentPolicy): the corpus
+# sends the valid write as the record's author and probes the 403 as another user.
+owner_keys = { slug = "articles.author_id", id = "comments.author_id" }
+# `articles/{slug}/comments/{id}`: probe a comment of the seeded article.
+parent_keys = { id = "comments.article_id" }
+# UserFactory hashes `password` for every seeded user: a valid login on the seeded email.
+seeded_login = { email = "users.email", password = "password" }
 
 [upstreams]
 legacy = "http://127.0.0.1:8010"
