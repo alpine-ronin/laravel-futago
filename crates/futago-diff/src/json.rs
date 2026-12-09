@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE};
 use chrono::{DateTime, FixedOffset};
-use serde_json::{Number, Value};
+use serde_json::{Map, Number, Value};
 
 use crate::{config::Differ, model::Difference, pointer::encode_token};
 
@@ -102,6 +104,7 @@ fn compare_value(
         }
         (Value::Number(left), Value::Number(right)) if numbers_match(left, right, differ) => {}
         (Value::String(left), Value::String(right)) if dates_match(left, right) => {}
+        (Value::String(left), Value::String(right)) if tokens_match(left, right) => {}
         _ if legacy == next => {}
         _ => push_difference(path, Some(legacy.clone()), Some(next.clone()), differences),
     }
@@ -138,6 +141,69 @@ fn dates_match(left: &str, right: &str) -> bool {
 
 fn parse_datetime(value: &str) -> Option<DateTime<FixedOffset>> {
     DateTime::parse_from_rfc3339(value).ok()
+}
+
+/// JWT claims set from the clock: the two apps answer a moment apart, so they may differ by this
+/// many seconds.
+const JWT_TIME_TOLERANCE_SECONDS: i64 = 5;
+const JWT_TIME_CLAIMS: [&str; 3] = ["iat", "nbf", "exp"];
+
+/// Two JWTs match when their headers are equal and their claims are equal, time claims within
+/// [`JWT_TIME_TOLERANCE_SECONDS`]. The signature covers the time claims, so it is not compared:
+/// whether each app accepts the other's tokens is checked by sending tokens, not by the diff.
+fn tokens_match(left: &str, right: &str) -> bool {
+    let (Some((left_header, left_claims)), Some((right_header, right_claims))) =
+        (decode_jwt(left), decode_jwt(right))
+    else {
+        return false;
+    };
+    if left_header != right_header || left_claims.len() != right_claims.len() {
+        return false;
+    }
+
+    left_claims.iter().all(|(name, left_value)| {
+        let Some(right_value) = right_claims.get(name) else {
+            return false;
+        };
+        if !JWT_TIME_CLAIMS.contains(&name.as_str()) {
+            return left_value == right_value;
+        }
+        match (left_value.as_i64(), right_value.as_i64()) {
+            (Some(left), Some(right)) => (left - right).abs() <= JWT_TIME_TOLERANCE_SECONDS,
+            _ => left_value == right_value,
+        }
+    })
+}
+
+/// The header and claims of a `header.claims.signature` string whose header names an `alg`.
+fn decode_jwt(token: &str) -> Option<(Map<String, Value>, Map<String, Value>)> {
+    let mut parts = token.split('.');
+    let (Some(header), Some(claims), Some(_), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    let header = decode_jwt_part(header)?;
+    if !header.contains_key("alg") {
+        return None;
+    }
+
+    Some((header, decode_jwt_part(claims)?))
+}
+
+/// Base64url as RFC 7519 says, or standard base64 with padding as some PHP signers write it.
+fn decode_jwt_part(part: &str) -> Option<Map<String, Value>> {
+    let unpadded = part.trim_end_matches('=');
+    let padded = format!("{unpadded}{}", "=".repeat((4 - unpadded.len() % 4) % 4));
+    let bytes = URL_SAFE
+        .decode(&padded)
+        .or_else(|_| STANDARD.decode(&padded))
+        .ok()?;
+
+    match serde_json::from_slice(&bytes).ok()? {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
 }
 
 fn unordered_arrays_match(
@@ -249,9 +315,56 @@ fn push_difference(
 
 #[cfg(test)]
 mod tests {
-    use super::{compare_json, dates_match};
+    use super::{compare_json, dates_match, tokens_match};
     use crate::{DiffConfig, Differ};
     use serde_json::json;
+
+    fn jwt(header: &str, claims: &str, signature: &str) -> String {
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
+
+        format!(
+            "{}.{}.{signature}",
+            STANDARD.encode(header),
+            STANDARD.encode(claims)
+        )
+    }
+
+    #[test]
+    fn jwts_issued_seconds_apart_match() {
+        let header = r#"{"alg":"HS256","typ":"JWT"}"#;
+        assert!(tokens_match(
+            &jwt(header, r#"{"sub":21,"iat":100,"exp":100}"#, "c2ln"),
+            &jwt(header, r#"{"sub":21,"iat":101,"exp":101}"#, "b3RoZXI="),
+        ));
+    }
+
+    #[test]
+    fn jwts_with_other_claims_or_distant_times_differ() {
+        let header = r#"{"alg":"HS256","typ":"JWT"}"#;
+        let token = jwt(header, r#"{"sub":21,"iat":100,"exp":100}"#, "c2ln");
+        assert!(!tokens_match(
+            &token,
+            &jwt(header, r#"{"sub":22,"iat":100,"exp":100}"#, "c2ln")
+        ));
+        assert!(!tokens_match(
+            &token,
+            &jwt(header, r#"{"sub":21,"iat":106,"exp":106}"#, "c2ln")
+        ));
+        assert!(!tokens_match(
+            &token,
+            &jwt(header, r#"{"sub":21,"iat":100}"#, "c2ln")
+        ));
+        assert!(!tokens_match(
+            &token,
+            &jwt(
+                r#"{"alg":"HS512","typ":"JWT"}"#,
+                r#"{"sub":21,"iat":100,"exp":100}"#,
+                "c2ln"
+            )
+        ));
+        assert!(!tokens_match("a.b.c", "a.b.c"));
+    }
 
     #[test]
     fn dates_with_different_offsets_compare_as_the_same_instant() {
