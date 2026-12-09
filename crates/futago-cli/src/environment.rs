@@ -422,7 +422,7 @@ fn start_next(root: &Path, app: &AppConfig, port: u16) -> anyhow::Result<(Child,
     let database_url = format!("postgres://{user}:{password}@127.0.0.1:{pg_port}/{database}");
 
     // Run from the app directory so it loads its own `.env` (APP_KEY, etc.).
-    let mut command = Command::new("cargo");
+    let mut command = Command::new(cargo_program());
     command
         .current_dir(root.join(&app.next))
         .args([
@@ -617,6 +617,65 @@ fn snapshot_database(root: &Path, database: &str) -> anyhow::Result<serde_json::
 fn load_state(root: &Path) -> Option<EnvState> {
     let contents = fs::read(root.join(STATE_FILE)).ok()?;
     serde_json::from_slice(&contents).ok()
+}
+
+/// The cargo to start the Rust app with: rustup's proxy, which reads the toolchain file, even when
+/// `~/.cargo/bin` is not on `PATH`; then the cargo running Futago; then `cargo` from `PATH`.
+fn cargo_program() -> PathBuf {
+    let cargo_home = env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
+    cargo_home
+        .map(|home| home.join("bin/cargo"))
+        .filter(|cargo| cargo.is_file())
+        .or_else(|| env::var_os("CARGO").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("cargo"))
+}
+
+/// Runs `php artisan <arguments>` in the environment's PHP container when it serves this app, so
+/// replay asks the app and database copy it compares; otherwise on the host or through `php_command`.
+pub(crate) fn legacy_artisan(
+    root: &Path,
+    app: &AppConfig,
+    arguments: &[&str],
+) -> anyhow::Result<Output> {
+    if !legacy_container_serves(&root.join(&app.legacy)) {
+        return app.artisan(root, arguments);
+    }
+    Command::new("docker")
+        .args([
+            "exec",
+            "-w",
+            "/var/www/html",
+            LEGACY_CONTAINER,
+            "php",
+            "artisan",
+        ])
+        .args(arguments)
+        .output()
+        .with_context(|| format!("could not run `php artisan` in `{LEGACY_CONTAINER}`"))
+}
+
+fn legacy_container_serves(app_dir: &Path) -> bool {
+    let Ok(output) = Command::new("docker")
+        .args([
+            "inspect",
+            "-f",
+            "{{.State.Running}} {{range .Mounts}}{{if eq .Destination \"/var/www/html\"}}{{.Source}}{{end}}{{end}}",
+            LEGACY_CONTAINER,
+        ])
+        .output()
+    else {
+        return false;
+    };
+    let inspected = String::from_utf8_lossy(&output.stdout);
+    let Some(source) = inspected.trim().strip_prefix("true ") else {
+        return false;
+    };
+    match (fs::canonicalize(source), fs::canonicalize(app_dir)) {
+        (Ok(source), Ok(app_dir)) => source == app_dir,
+        _ => false,
+    }
 }
 
 fn stop_legacy_container() {

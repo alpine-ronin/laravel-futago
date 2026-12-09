@@ -211,6 +211,7 @@ cargo run -p futago-cli -- env down    # stop the PHP container and the Rust pro
 
 ```toml
 [app]
+name = "Ping CRM"                 # app name in `futago score` output
 legacy = "apps/legacy"            # PHP app; phpgraph output in <legacy>/phpgraph-out
 next = "apps/next"                # Laravel Rust app (its Cargo.lock gives the laravel-rust version)
 database = "pingcrm"              # seeded source; copies are <database>_template, _legacy, _next
@@ -228,11 +229,11 @@ auth = "identity"                 # replay sends the proxy identity header; "bea
 route_keys = {}                   # e.g. { slug = "articles.slug" }: probes use the seeded rows 1 and 2 by that column
 ```
 
-With `inertia = false`, `futago corpus` rewrites its requests for a JSON API: `accept: application/json`, form bodies sent as JSON under the root key the route's FormRequest validates (`validationData()` returning `$this->input('user')`, looked up through `extends`), and seeded ids replaced by the `route_keys` column read from the source database. With `auth = "bearer"`, `futago replay` runs `token_command` once in tinker (through `php_command` without host PHP) for every user of the selected records and sends the same PHP-issued token to both apps, so a port must accept PHP's tokens.
+With `inertia = false`, `futago corpus` rewrites its requests for a JSON API: `accept: application/json`, form bodies sent as JSON under the root key the route's FormRequest validates (`validationData()` returning `$this->input('user')`, looked up through `extends`), and seeded ids replaced by the `route_keys` column read from the source database. With `auth = "bearer"`, `futago replay` runs `token_command` once in tinker for every user of the selected records: in the `futago env` PHP container (`futago-env-legacy`) when it serves this app, so the token comes from the app and database copy replay compares, otherwise on the host PHP or through `php_command`. It then sends the same PHP-issued token to both apps and sends the same PHP-issued token to both apps, so a port must accept PHP's tokens.
 
-`futago.realworld.toml` sets it for RealWorld (`apps/realworld-legacy`, `apps/realworld-next`, database `realworld`, no identity secret, corpus `.futago/realworld/corpus`, `inertia = false`, ports in `src/routes/api.rs`, the PHP action names `list`, `feed`, `login`… allowed, bearer tokens from `App\Jwt\Generator::token`, `slug` and `username` route keys). `futago port` runs `scripts/check-next-conventions.py --source <next>/src --allow-action <name>…` with these values. The comparison database stays `.futago/comparisons.sqlite`, shared with the proxy.
+`futago.realworld.toml` sets it for RealWorld (name `RealWorld`, `apps/realworld-legacy`, `apps/realworld-next`, database `realworld`, no identity secret, corpus `.futago/realworld/corpus`, `inertia = false`, ports in `src/routes/api.rs`, the PHP action names `list`, `feed`, `login`… allowed, bearer tokens from `App\Jwt\Generator::token`, `slug` and `username` route keys). `futago port` runs `scripts/check-next-conventions.py --source <next>/src --allow-action <name>…` with these values. The comparison database stays `.futago/comparisons.sqlite`, shared with the proxy.
 
-Creating both copies takes less than a second; the first Laravel Rust start can take about 30 s if it has to compile. PHP runs in a second `futago-legacy` container with `APP_ENV=futago-legacy` and reads `apps/legacy/.env.futago-legacy` (generated), without changing `.env`. Ports are changed with `FUTAGO_ENV_LEGACY_PORT` and `FUTAGO_ENV_NEXT_PORT`; `FUTAGO_ENV_REFRESH_TEMPLATE=1` rebuilds the template after a new seed. State and log files are under `.futago/env/`.
+`env up` starts the Rust app with rustup's `cargo` from `$CARGO_HOME/bin` (or `~/.cargo/bin`) even when that directory is not on `PATH`, then the `cargo` that runs Futago (`$CARGO`), then `cargo` from `PATH`. Creating both copies takes less than a second; the first Laravel Rust start can take about 30 s if it has to compile. PHP runs in a second `futago-legacy` container with `APP_ENV=futago-legacy` and reads `apps/legacy/.env.futago-legacy` (generated), without changing `.env`. Ports are changed with `FUTAGO_ENV_LEGACY_PORT` and `FUTAGO_ENV_NEXT_PORT`; `FUTAGO_ENV_REFRESH_TEMPLATE=1` rebuilds the template after a new seed. State and log files are under `.futago/env/`.
 
 ## Write parity: `POST /contacts` (Step 5)
 

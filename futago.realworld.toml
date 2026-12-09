@@ -2,6 +2,7 @@
 # Use with FUTAGO_CONFIG=futago.realworld.toml: every futago command then reads the [app] below.
 
 [app]
+name = "RealWorld"
 legacy = "apps/realworld-legacy"
 next = "apps/realworld-next"
 database = "realworld"

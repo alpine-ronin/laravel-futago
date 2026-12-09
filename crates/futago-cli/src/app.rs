@@ -16,6 +16,8 @@ use serde::Deserialize;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct AppConfig {
+    /// Application name printed by `futago score`.
+    pub(crate) name: String,
     /// PHP application directory, relative to the repository root.
     pub(crate) legacy: PathBuf,
     /// Laravel Rust application directory, relative to the repository root.
@@ -64,6 +66,7 @@ pub(crate) enum AuthMode {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            name: "Ping CRM".to_owned(),
             legacy: PathBuf::from("apps/legacy"),
             next: PathBuf::from("apps/next"),
             database: "pingcrm".to_owned(),
@@ -289,9 +292,10 @@ mod tests {
     #[test]
     fn app_table_overrides_only_given_fields() {
         let app = AppConfig::from_toml(
-            "[app]\nlegacy = \"apps/realworld-legacy\"\ndatabase = \"realworld\"\nidentity = false\n",
+            "[app]\nname = \"RealWorld\"\nlegacy = \"apps/realworld-legacy\"\ndatabase = \"realworld\"\nidentity = false\n",
         )
         .expect("app");
+        assert_eq!(app.name, "RealWorld");
         assert_eq!(app.legacy, PathBuf::from("apps/realworld-legacy"));
         assert_eq!(app.next, PathBuf::from("apps/next"));
         assert_eq!(app.next_database(), "realworld_next");

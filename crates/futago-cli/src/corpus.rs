@@ -2324,7 +2324,7 @@ fn issue_tokens(
         .as_deref()
         .context("auth = \"bearer\" needs a token_command")?;
     let code = token_script(expression, user_ids);
-    let output = app.artisan(root, &["tinker", "--execute", &code])?;
+    let output = crate::environment::legacy_artisan(root, app, &["tinker", "--execute", &code])?;
     ensure!(
         output.status.success(),
         "token_command failed in tinker: {}",

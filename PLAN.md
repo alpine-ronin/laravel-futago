@@ -29,7 +29,13 @@ generator. `FINDINGS.md` "Plan 2, Step 7 — Second app end to end (result)" is 
 - Done when: `futago score` on RealWorld prints its app name; `futago scaffold tmpapp` then `cargo fmt --check` in
   it passes (app removed afterwards); `env up` succeeds from a shell whose `PATH` lacks `~/.cargo/bin`; Ping CRM and
   RealWorld scores are unchanged (`81/81`, `6/32`).
-- Handoff:
+- Handoff: done 2026-12-09. `[app] name` in score, template final newlines, cargo lookup in `env up`, `token_command`
+  in the env PHP container (decision and live proof in `FINDINGS.md` "Plan 3, Step 1"). Scores unchanged: Ping CRM
+  `81/81`, RealWorld `6/32`. Spend `$0` (plan total `$0` of `$35`). Files: `crates/futago-cli/src/{app,score,
+  environment,corpus}.rs`, `templates/laravel-rust-app/*`, `futago.realworld.toml`, `README.md`. Pending gap: `env up`
+  does not stop another app's Rust process (run `env down` with the previous config before switching apps). The env
+  is left up on Ping CRM. Next: Step 2, start with `env down` then RealWorld `env up`, and read how `futago corpus`
+  builds write bodies.
 
 ## Step 2: A corpus that measures a JSON API
 - Goal: RealWorld's held-out set probes valid writes on real ids and the behaviours a JSON API has, so parity means

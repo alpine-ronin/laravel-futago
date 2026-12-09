@@ -128,7 +128,7 @@ pub(crate) fn run_score() -> anyhow::Result<()> {
         .map(|route| route.pattern)
         .collect();
     let summary = calculate_score(&graph, &corpus, &results, &kept_legacy)?;
-    print!("{}", format_score(&summary));
+    print!("{}", format_score(&summary, &app.name));
     Ok(())
 }
 
@@ -642,7 +642,7 @@ fn mismatch_categories(result: &ReplayResult) -> BTreeSet<String> {
     categories
 }
 
-fn format_score(summary: &ScoreSummary) -> String {
+fn format_score(summary: &ScoreSummary, app_name: &str) -> String {
     let mut output = String::new();
     output.push_str(&format!(
         "Held-out corpus: {} records; {} phpgraph routes\n",
@@ -656,7 +656,7 @@ fn format_score(summary: &ScoreSummary) -> String {
         summary.held_out_skipped
     ));
     output.push_str(&format!(
-        "Ping CRM PHP/Rust parity: {}/{} = {} ({} skipped)\n",
+        "{app_name} PHP/Rust parity: {}/{} = {} ({} skipped)\n",
         summary.app_matched,
         summary.app_compared,
         percent(summary.app_matched, summary.app_compared),
@@ -847,7 +847,10 @@ mod tests {
         );
         assert!(score.app_behavior_count > 0);
         assert!(score.mismatch_categories.is_empty());
-        assert!(format_score(&score).contains("GET|HEAD /contacts [kept on PHP]: parity 0/1"));
+        let output = format_score(&score, "RealWorld");
+        assert!(output.contains("GET|HEAD /contacts [kept on PHP]: parity 0/1"));
+        assert!(output.contains("RealWorld PHP/Rust parity: 0/0"));
+        assert!(!output.contains("Ping CRM"));
     }
 
     #[test]
