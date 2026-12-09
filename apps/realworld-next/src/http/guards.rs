@@ -45,6 +45,47 @@ impl RequestGuard for JwtGuard {
 
 /// `getTokenForRequest()`: the `Authorization: Token` header, then the `token` query parameter.
 /// PHP falls back to a `token` body field last; a request guard can't read the body.
+/// `App\Jwt\Generator::token()`. Carbon's `addSeconds()` moves `$now` too, so `iat` equals `exp`.
+pub fn issue_token(user_id: i64) -> laravel::Result<String> {
+    let Some(key) = laravel::config().app.key.clone() else {
+        return Err(laravel::Error::msg("No APP_KEY specified."));
+    };
+    let expires_at = laravel::now().timestamp().as_second() + jwt_expiration();
+    let data = format!(
+        "{}.{}",
+        php_base64_encode(br#"{"alg":"HS256","typ":"JWT"}"#),
+        php_base64_encode(
+            format!(r#"{{"sub":{user_id},"iat":{expires_at},"exp":{expires_at}}}"#).as_bytes()
+        ),
+    );
+
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("HMAC accepts any key");
+    mac.update(data.as_bytes());
+
+    Ok(format!(
+        "{data}.{}",
+        php_base64_encode(hex::encode(mac.finalize().into_bytes()).as_bytes())
+    ))
+}
+
+/// `config('jwt.expiration')`: `(int) env('JWT_EXPIRATION', 3600)`.
+fn jwt_expiration() -> i64 {
+    let Ok(value) = std::env::var("JWT_EXPIRATION") else {
+        return 3600;
+    };
+    let value = match value.to_ascii_lowercase().as_str() {
+        "true" | "(true)" => return 1,
+        "false" | "(false)" | "empty" | "(empty)" | "null" | "(null)" => return 0,
+        _ => value,
+    };
+    let value = value
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .unwrap_or(&value);
+
+    php_string_to_int(value)
+}
+
 fn token_for_request(request: &Request) -> Option<String> {
     let header = request
         .header("authorization")

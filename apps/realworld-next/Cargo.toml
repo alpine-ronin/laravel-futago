@@ -19,3 +19,11 @@ hex = "0.4"
 hmac = "0.13"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
+
+# `futago env` runs the debug build; unoptimised bcrypt takes about 600 ms a hash, long enough to
+# move a token's `iat` into the next second.
+[profile.dev.package.bcrypt]
+opt-level = 3
+
+[profile.dev.package.blowfish]
+opt-level = 3

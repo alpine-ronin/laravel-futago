@@ -8,6 +8,7 @@ use laravel::time::Timestamp;
 use serde_json::{Map, Value};
 
 use crate::http::guards::JwtGuard;
+use crate::http::requests::validation::{ValidationErrorResponse, ValidationErrors};
 use crate::models::{Article, User};
 
 /// `ArticleController::FILTER_LIMIT` and `FILTER_OFFSET`.
@@ -140,7 +141,7 @@ impl ArticleListRequest {
             InputValue::Null | InputValue::Array => None,
         };
         if integer.is_none() {
-            errors.add(name, format!("The {name} must be an integer."));
+            errors.add(name, &format!("The {name} must be an integer."));
         }
         // `getSize()` compares the number itself only when the value is numeric; a string's
         // length, an array's count and null's `0` are never below `0`.
@@ -149,7 +150,7 @@ impl ArticleListRequest {
             InputValue::Null | InputValue::Array => false,
         };
         if below_zero {
-            errors.add(name, format!("The {name} must be at least 0."));
+            errors.add(name, &format!("The {name} must be at least 0."));
         }
 
         // A negative integer has failed `min:0` above, so this value is only kept when valid.
@@ -160,7 +161,7 @@ impl ArticleListRequest {
         match input.get(name)? {
             InputValue::String(string) => Some(string.clone()),
             InputValue::Null | InputValue::Array => {
-                errors.add(name, format!("The {name} must be a string."));
+                errors.add(name, &format!("The {name} must be a string."));
                 None
             }
         }
@@ -206,67 +207,6 @@ impl QueryInput {
 
     fn get(&self, name: &str) -> Option<&InputValue> {
         self.0.get(name)
-    }
-}
-
-/// Laravel's 422 JSON for a failed `FormRequest`: the first message summarized, then every
-/// message by attribute in rule order.
-#[derive(Debug, Default)]
-struct ValidationErrors(Map<String, Value>);
-
-impl ValidationErrors {
-    fn add(&mut self, attribute: &str, message: String) {
-        let messages = self
-            .0
-            .entry(attribute.to_owned())
-            .or_insert_with(|| Value::Array(Vec::new()));
-        if let Value::Array(messages) = messages {
-            messages.push(Value::from(message));
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-/// The 422 body: `message`, then `errors`.
-struct ValidationErrorResponse {
-    message: String,
-    errors: Map<String, Value>,
-}
-
-impl From<ValidationErrors> for ValidationErrorResponse {
-    /// `message` is `ValidationException::summarize()`.
-    fn from(errors: ValidationErrors) -> Self {
-        let messages: Vec<&str> = errors
-            .0
-            .values()
-            .filter_map(Value::as_array)
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        let message = match messages.split_first() {
-            None => "The given data was invalid.".to_owned(),
-            Some((first, [])) => (*first).to_owned(),
-            Some((first, [_])) => format!("{first} (and 1 more error)"),
-            Some((first, rest)) => format!("{first} (and {} more errors)", rest.len()),
-        };
-
-        Self {
-            message,
-            errors: errors.0,
-        }
-    }
-}
-
-impl IntoResponse for ValidationErrorResponse {
-    fn into_response(self) -> Response {
-        let mut body = Map::new();
-        body.insert("message".to_owned(), Value::from(self.message));
-        body.insert("errors".to_owned(), Value::Object(self.errors));
-
-        (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
     }
 }
 
