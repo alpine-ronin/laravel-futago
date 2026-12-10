@@ -8,6 +8,9 @@ use crate::http::handlers::{article, auth, profile, tags, user};
 pub fn routes(route: &mut Router) {
     route.get("/articles", article::list);
     route
+        .post("/articles", article::create)
+        .middleware(Authenticate::via::<JwtGuard>());
+    route
         .get("/articles/feed", article::feed)
         .middleware(Authenticate::via::<JwtGuard>());
     route.get("/articles/{slug}", article::show);

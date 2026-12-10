@@ -16,6 +16,12 @@ const INVALID_EMAIL_CHARACTER: &str = r"[[\p{S}\p{C}]--[\x00\t\n\r\x20-\x7E\x{A1
 /// `Arr::wrap($request->input('user'))` after the global `TrimStrings` and
 /// `ConvertEmptyStringsToNull` middleware.
 pub fn new_user_data(request: &Request) -> Map<String, Value> {
+    wrapped_input(request, "user")
+}
+
+/// `Arr::wrap($request->input($key))` after the global `TrimStrings` and
+/// `ConvertEmptyStringsToNull` middleware.
+pub fn wrapped_input(request: &Request, key: &str) -> Map<String, Value> {
     let content_type = request.header("content-type").unwrap_or_default();
     let body = request
         .content()
@@ -36,13 +42,13 @@ pub fn new_user_data(request: &Request) -> Map<String, Value> {
         Map::new()
     };
 
-    // `input()` is the body's input `+` the query string's, so the body's `user` wins.
-    let user = source.remove("user").or_else(|| {
+    // `input()` is the body's input `+` the query string's, so the body's value wins.
+    let input = source.remove(key).or_else(|| {
         let query = request.uri().query().unwrap_or_default();
-        php_parse_str(query.as_bytes()).remove("user")
+        php_parse_str(query.as_bytes()).remove(key)
     });
 
-    match user.map(clean_input) {
+    match input.map(clean_input) {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(map)) => map,
         Some(Value::Array(items)) => items
@@ -254,7 +260,7 @@ pub(super) fn php_numeric_or_string(value: &Value) -> Option<String> {
 
 /// `getSize()` without a numeric rule: an array's count, otherwise `mb_strlen()` of the value
 /// as a string.
-pub(super) fn php_size(value: &Value) -> usize {
+pub fn php_size(value: &Value) -> usize {
     match value {
         Value::Null | Value::Bool(false) => 0,
         Value::Bool(true) => 1,

@@ -3,13 +3,15 @@ use std::collections::{HashMap, HashSet};
 use laravel::auth::RequestGuard;
 use laravel::db;
 use laravel::http::StatusCode;
+use laravel::model::create;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value};
 
 use crate::http::guards::JwtGuard;
+use crate::http::requests::new_user::{php_size, wrapped_input};
 use crate::http::requests::validation::{ValidationErrorResponse, ValidationErrors};
-use crate::models::{Article, User};
+use crate::models::{Article, Tag, User};
 
 /// `ArticleController::FILTER_LIMIT` and `FILTER_OFFSET`.
 const FILTER_LIMIT: u64 = 20;
@@ -113,6 +115,228 @@ pub async fn show(
     body.insert("article".to_owned(), Value::Object(articles.remove(0)));
 
     Ok(Json(body).into_response())
+}
+
+/// `ArticleController::create()`: validates `NewArticleRequest`, creates the article for the
+/// `auth:api` user, attaches its tags and answers `201` with `ArticleResource`.
+pub async fn create(
+    Authenticated(viewer): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let data = wrapped_input(&request, "article");
+    let input = match NewArticleRequest::validate(&data).await? {
+        Ok(input) => input,
+        Err(errors) => return Ok(ValidationErrorResponse::from(errors).into_response()),
+    };
+
+    // Eloquent formats fresh timestamps with the PostgreSQL grammar's `Y-m-d H:i:s`.
+    let now = Timestamp::from_second(laravel::now().timestamp().as_second())
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+    let article = create!(Article {
+        author_id: viewer.id,
+        slug: input.slug,
+        title: input.title,
+        description: input.description,
+        body: input.body,
+        created_at: now,
+        updated_at: now,
+    })
+    .await?;
+
+    if let Some(tags) = input.tags {
+        attach_tags(&article, tags, now).await?;
+    }
+
+    let mut articles = ArticleResource::collect(vec![article], Some(&viewer)).await?;
+    let mut body = Map::new();
+    body.insert("article".to_owned(), Value::Object(articles.remove(0)));
+
+    Ok((StatusCode::CREATED, Json(body)).into_response())
+}
+
+/// `Article::attachTags()`: `Tag::firstOrCreate()` then `syncWithoutDetaching()` for each name,
+/// so a repeated name is linked once, in the order the names came.
+async fn attach_tags(article: &Article, names: Vec<String>, now: Timestamp) -> laravel::Result<()> {
+    let mut unique_names: Vec<String> = Vec::new();
+    for name in names {
+        if !unique_names.contains(&name) {
+            unique_names.push(name);
+        }
+    }
+    if unique_names.is_empty() {
+        return Ok(());
+    }
+
+    let mut ids: HashMap<String, i64> = Tag::query()
+        .filter(Tag::name.is_in(unique_names.clone()))
+        .get()
+        .await?
+        .into_iter()
+        .map(|tag| (tag.name, tag.id))
+        .collect();
+
+    let mut tag_ids = Vec::with_capacity(unique_names.len());
+    for name in unique_names {
+        let id = match ids.get(&name) {
+            Some(id) => *id,
+            None => {
+                let tag = create!(Tag {
+                    name: name.clone(),
+                    created_at: now,
+                    updated_at: now,
+                })
+                .await?;
+                ids.insert(name, tag.id);
+                tag.id
+            }
+        };
+        tag_ids.push(id);
+    }
+
+    article.tags().attach(tag_ids).await?;
+
+    Ok(())
+}
+
+/// `NewArticleRequest`'s validated input. `tags` is `tagList` when it was sent.
+struct NewArticleRequest {
+    title: String,
+    slug: String,
+    description: String,
+    body: String,
+    tags: Option<Vec<String>>,
+}
+
+impl NewArticleRequest {
+    /// `BaseArticleRequest::prepareForValidation()` then the rules `array_merge_recursive()`
+    /// builds: the base `string|max` rules come before `required`, so a present non-string value
+    /// collects both messages, and `slug` is `Str::slug()` of a string `title`, never the input's.
+    async fn validate(
+        data: &Map<String, Value>,
+    ) -> laravel::Result<Result<Self, ValidationErrors>> {
+        let mut data = data.clone();
+        match data.get("title").and_then(Value::as_str).map(Str::slug) {
+            Some(slug) => data.insert("slug".to_owned(), Value::from(slug)),
+            None => data.remove("slug"),
+        };
+
+        let mut errors = ValidationErrors::default();
+
+        Self::string_field(&data, "title", Some(255), &mut errors);
+        errors.required(&data, "title");
+        if let Some(slug) = Self::string_field(&data, "slug", Some(255), &mut errors)
+            && let Some(slug) = slug.as_str()
+            && Article::query()
+                .filter(Article::slug.eq(slug.to_owned()))
+                .first()
+                .await?
+                .is_some()
+        {
+            errors.add("slug", "The slug has already been taken.");
+        }
+        errors.required(&data, "slug");
+        Self::string_field(&data, "description", Some(510), &mut errors);
+        errors.required(&data, "description");
+        Self::string_field(&data, "body", None, &mut errors);
+        errors.required(&data, "body");
+
+        // `tagList` is `sometimes|array`; Laravel shows it as `tag list`.
+        let tag_list = data.get("tagList");
+        if let Some(tag_list) = tag_list.filter(|value| !php_blank(value))
+            && !matches!(tag_list, Value::Array(_) | Value::Object(_))
+        {
+            errors.add("tagList", "The tag list must be an array.");
+        }
+        // `tagList.*` is `required|string|max:255`, under the raw `tagList.<key>` name.
+        let items: Vec<(String, &Value)> = match tag_list {
+            Some(Value::Array(items)) => items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| (format!("tagList.{index}"), item))
+                .collect(),
+            Some(Value::Object(map)) => map
+                .iter()
+                .map(|(key, item)| (format!("tagList.{key}"), item))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let item_data: Map<String, Value> = items
+            .iter()
+            .map(|(attribute, item)| (attribute.clone(), (*item).clone()))
+            .collect();
+        for (attribute, _) in &items {
+            let Some(item) = errors.required(&item_data, attribute) else {
+                continue;
+            };
+            if !item.is_string() {
+                errors.add(attribute, &format!("The {attribute} must be a string."));
+            }
+            if php_size(item) > 255 {
+                add_max_error(&mut errors, attribute, item, 255);
+            }
+        }
+
+        if !errors.is_empty() {
+            return Ok(Err(errors));
+        }
+
+        let text = |name: &str| data[name].as_str().unwrap_or_default().to_owned();
+        let tags = tag_list.map(|_| {
+            items
+                .iter()
+                .filter_map(|(_, item)| item.as_str().map(str::to_owned))
+                .collect()
+        });
+
+        Ok(Ok(Self {
+            title: text("title"),
+            slug: text("slug"),
+            description: text("description"),
+            body: text("body"),
+            tags,
+        }))
+    }
+
+    /// The `string` and `max` rules, which Laravel skips for a missing field or a string PHP's
+    /// `trim()` empties. Returns the value they ran on.
+    fn string_field<'a>(
+        data: &'a Map<String, Value>,
+        attribute: &str,
+        max: Option<usize>,
+        errors: &mut ValidationErrors,
+    ) -> Option<&'a Value> {
+        let value = data.get(attribute).filter(|value| !php_blank(value))?;
+        if !value.is_string() {
+            errors.add(attribute, &format!("The {attribute} must be a string."));
+        }
+        if let Some(max) = max
+            && php_size(value) > max
+        {
+            add_max_error(errors, attribute, value, max);
+        }
+
+        Some(value)
+    }
+}
+
+/// A string PHP's `trim()` empties, on which Laravel runs only implicit rules.
+fn php_blank(value: &Value) -> bool {
+    value.as_str().is_some_and(|string| {
+        string
+            .trim_matches([' ', '\t', '\n', '\r', '\0', '\u{b}'])
+            .is_empty()
+    })
+}
+
+/// Adds `validation.max`, by `getAttributeType()`: an array counts items, anything else characters.
+fn add_max_error(errors: &mut ValidationErrors, attribute: &str, value: &Value, max: usize) {
+    let message = match value {
+        Value::Array(_) | Value::Object(_) => {
+            format!("The {attribute} must not have more than {max} items.")
+        }
+        _ => format!("The {attribute} must not be greater than {max} characters."),
+    };
+    errors.add(attribute, &message);
 }
 
 /// `Handler::register()`'s answer to a `ModelNotFoundException`: `models.resource.404`.

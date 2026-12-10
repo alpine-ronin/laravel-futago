@@ -1,5 +1,7 @@
-use laravel::model::model;
+use laravel::model::{BelongsToMany, model};
 use laravel::time::Timestamp;
+
+use crate::models::Tag;
 
 #[model]
 pub struct Article {
@@ -11,4 +13,7 @@ pub struct Article {
     pub body: String,
     pub created_at: Option<Timestamp>,
     pub updated_at: Option<Timestamp>,
+
+    #[belongs_to_many]
+    pub tags: BelongsToMany<Tag>,
 }
