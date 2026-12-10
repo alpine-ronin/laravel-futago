@@ -60,6 +60,37 @@ pub async fn list(guard: Inject<JwtGuard>, request: Request) -> laravel::Result<
     Ok(ArticlesCollection(articles).into_response())
 }
 
+/// `ArticleController::feed()`: the latest articles of the authors the viewer follows. Behind
+/// `auth:api`, so the viewer fields are always there.
+pub async fn feed(
+    Authenticated(viewer): Authenticated<User>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let filter = match FeedRequest::validate(request.uri().query().unwrap_or_default()) {
+        Ok(filter) => filter,
+        Err(errors) => return Ok(ValidationErrorResponse::from(errors).into_response()),
+    };
+
+    // `followedAuthorsOf()`: `whereHas('author')` on the ids of `$user->authors`, which pivots on
+    // `author_id` for the viewer and `follower_id` for the followed author.
+    let viewer_id = viewer.id;
+    let articles = Article::query()
+        .latest(Article::created_at)
+        .limit(filter.limit)
+        .offset(filter.offset)
+        .filter(db::raw!(
+            "exists (select * from users where articles.author_id = users.id \
+             and users.id in (select follower_id from author_follower \
+             where author_id = {viewer_id}))"
+        ))
+        .get()
+        .await?;
+
+    let articles = ArticleResource::collect(articles, Some(&viewer)).await?;
+
+    Ok(ArticlesCollection(articles).into_response())
+}
+
 /// `ArticleController::show()`: one article by its slug, wrapped in `article`. Public: a valid
 /// token only adds `favorited` and `author.following`.
 pub async fn show(
@@ -165,6 +196,30 @@ impl ArticleListRequest {
                 None
             }
         }
+    }
+}
+
+/// `FeedRequest`: only `limit` and `offset`, both `sometimes|integer|min:0`.
+struct FeedRequest {
+    limit: u64,
+    offset: u64,
+}
+
+impl FeedRequest {
+    fn validate(query: &str) -> Result<Self, ValidationErrors> {
+        let input = QueryInput::parse(query);
+        let mut errors = ValidationErrors::default();
+
+        let limit =
+            ArticleListRequest::non_negative_integer(&input, "limit", FILTER_LIMIT, &mut errors);
+        let offset =
+            ArticleListRequest::non_negative_integer(&input, "offset", FILTER_OFFSET, &mut errors);
+
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+
+        Ok(Self { limit, offset })
     }
 }
 

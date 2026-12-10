@@ -448,6 +448,179 @@ async fn show_answers_404_json_for_an_unknown_slug(app: Application) {
         .assert_exact_json(json!({ "message": "Resource not found." }));
 }
 
+/// The latest articles by the authors `viewer_id` follows, as `followedAuthorsOf()` selects them.
+async fn feed_slugs(viewer_id: i64, limit: i64, offset: i64) -> Vec<String> {
+    db::query!(
+        "select articles.slug from articles where articles.author_id in ( \
+         select follower_id from author_follower where author_id = {viewer_id}) \
+         order by articles.created_at desc limit {limit} offset {offset}"
+    )
+    .select_as::<String>()
+    .await
+    .unwrap()
+}
+
+async fn a_viewer_with_followed_articles() -> i64 {
+    db::query!(
+        "select author_follower.author_id from author_follower \
+         inner join articles on articles.author_id = author_follower.follower_id \
+         group by author_follower.author_id order by count(*) desc, author_follower.author_id \
+         limit 1"
+    )
+    .scalar::<i64>()
+    .await
+    .unwrap()
+    .expect("the seeded database should hold followed authors with articles")
+}
+
+#[laravel::test(app = create)]
+async fn feed_lists_the_latest_articles_of_followed_authors(app: Application) {
+    let viewer_id = a_viewer_with_followed_articles().await;
+    let expected = feed_slugs(viewer_id, 20, 0).await;
+    assert!(!expected.is_empty());
+    let favorited: Vec<String> = db::query!(
+        "select articles.slug from articles \
+         inner join article_favorite on articles.id = article_favorite.article_id \
+         where article_favorite.user_id = {viewer_id}"
+    )
+    .select_as::<String>()
+    .await
+    .unwrap();
+
+    let response = app
+        .get("/api/articles/feed")
+        .header("Authorization", format!("Token {}", token(viewer_id)))
+        .await;
+    response.assert_ok();
+    let body = response.json();
+
+    assert_eq!(keys(&body), ["articles", "articlesCount"]);
+    assert_eq!(slugs(&body), expected);
+    assert_eq!(body["articlesCount"], json!(expected.len()));
+    for item in body["articles"].as_array().unwrap() {
+        assert_eq!(
+            keys(item),
+            [
+                "slug",
+                "title",
+                "description",
+                "body",
+                "tagList",
+                "createdAt",
+                "updatedAt",
+                "favorited",
+                "favoritesCount",
+                "author"
+            ]
+        );
+        assert_eq!(
+            keys(&item["author"]),
+            ["username", "bio", "image", "following"]
+        );
+        assert_eq!(item["author"]["following"], json!(true));
+        let slug = item["slug"].as_str().unwrap().to_owned();
+        assert_eq!(item["favorited"], json!(favorited.contains(&slug)));
+    }
+
+    // The same article reads the same in the feed as in the signed-in list.
+    let first = &body["articles"][0];
+    let shown = app
+        .get(format!("/api/articles/{}", first["slug"].as_str().unwrap()))
+        .header("Authorization", format!("Token {}", token(viewer_id)))
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(&shown["article"], first);
+}
+
+#[laravel::test(app = create)]
+async fn feed_pages_with_limit_and_offset_and_ignores_other_filters(app: Application) {
+    let viewer_id = a_viewer_with_followed_articles().await;
+    let authorization = format!("Token {}", token(viewer_id));
+    let expected = feed_slugs(viewer_id, 2, 1).await;
+
+    let body = app
+        .get("/api/articles/feed?limit=2&offset=1&tag=&author[]=a")
+        .header("Authorization", authorization.clone())
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(slugs(&body), expected);
+    assert_eq!(body["articlesCount"], json!(expected.len()));
+
+    app.get("/api/articles/feed?limit=0")
+        .header("Authorization", authorization)
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({ "articles": [], "articlesCount": 0 }));
+}
+
+#[laravel::test(app = create)]
+async fn feed_is_empty_for_a_viewer_who_follows_nobody(app: Application) {
+    let viewer_id: i64 = db::query!(
+        "select id from users where id not in (select author_id from author_follower) \
+         order by id limit 1"
+    )
+    .scalar::<i64>()
+    .await
+    .unwrap()
+    .expect("the seeded database should hold a user following nobody");
+
+    app.get("/api/articles/feed")
+        .header("Authorization", format!("Token {}", token(viewer_id)))
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({ "articles": [], "articlesCount": 0 }));
+}
+
+#[laravel::test(app = create)]
+async fn feed_requires_authentication_before_validation(app: Application) {
+    let unauthenticated = json!({ "message": "Unauthenticated." });
+
+    app.get("/api/articles/feed?limit=string")
+        .header("Accept", "application/json")
+        .await
+        .assert_status(401)
+        .assert_exact_json(unauthenticated.clone());
+
+    app.get("/api/articles/feed")
+        .header("Accept", "application/json")
+        .header("Authorization", "Token not-a-valid-jwt")
+        .await
+        .assert_status(401)
+        .assert_exact_json(unauthenticated);
+}
+
+#[laravel::test(app = create)]
+async fn feed_rejects_invalid_limit_and_offset(app: Application) {
+    let viewer_id = a_viewer_with_followed_articles().await;
+    let authorization = format!("Token {}", token(viewer_id));
+
+    app.get("/api/articles/feed?limit=string&offset=0.123")
+        .header("Authorization", authorization.clone())
+        .await
+        .assert_status(422)
+        .assert_exact_json(json!({
+            "message": "The limit must be an integer. (and 1 more error)",
+            "errors": {
+                "limit": ["The limit must be an integer."],
+                "offset": ["The offset must be an integer."],
+            },
+        }));
+
+    app.get("/api/articles/feed?limit=-123&offset=-321")
+        .header("Authorization", authorization)
+        .await
+        .assert_status(422)
+        .assert_exact_json(json!({
+            "message": "The limit must be at least 0. (and 1 more error)",
+            "errors": {
+                "limit": ["The limit must be at least 0."],
+                "offset": ["The offset must be at least 0."],
+            },
+        }));
+}
+
 #[laravel::test(app = create)]
 async fn invalid_filters_get_laravel_validation_errors(app: Application) {
     app.get("/api/articles?limit=string&offset=0.123")

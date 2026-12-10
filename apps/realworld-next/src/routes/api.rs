@@ -7,6 +7,9 @@ use crate::http::handlers::{article, auth, profile, tags, user};
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
 pub fn routes(route: &mut Router) {
     route.get("/articles", article::list);
+    route
+        .get("/articles/feed", article::feed)
+        .middleware(Authenticate::via::<JwtGuard>());
     route.get("/articles/{slug}", article::show);
     route.get("/profiles/{username}", profile::show);
     route
