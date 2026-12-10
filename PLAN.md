@@ -73,7 +73,13 @@ generator. `FINDINGS.md` "Plan 2, Step 7 — Second app end to end (result)" is 
 ## Step 4: Port profiles, follows and feed
 - Goal: `POST`/`DELETE /api/profiles/{username}/follow` and `GET /api/articles/feed` served by Rust at parity.
 - Done when: all held-out records of these 3 routes match; spend recorded (estimate about `$5`).
-- Handoff:
+- Handoff: done 2026-12-10. All 3 routes at held-out parity, each generated ready in 1 attempt: follow `3/3`
+  (`$0.69`), unfollow `3/3` (`$0.41`), feed `2/2` (`$0.68`). RealWorld held-out `27/57` (`47.4 %`). Spend: step
+  `$1.78`; plan total `$11.15` of `$35`. One hand fix: the generated follow insert used `on conflict do nothing`, but
+  `author_follower` has no unique index, so a repeated follow duplicated the row; now `insert … where not exists`.
+  Details in `FINDINGS.md` "Plan 3, Step 4". Files: `apps/realworld-next/src/http/handlers/{profile,article}.rs`,
+  `src/routes/api.rs`, `tests/{profile,article}.rs`. Commits `71982d4`, `f3dadb0`, `b2b3810`. Env is up on RealWorld.
+  Next: Step 5, `kekkai scope clear` (by the user), then ask for the port-run go for `POST /api/articles`.
 
 ## Step 5: Port article writes and favourites
 - Goal: `POST /api/articles`, `PUT`/`DELETE /api/articles/{slug}`, `POST`/`DELETE /api/articles/{slug}/favorite`

@@ -468,3 +468,12 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Gap found: `futago env up` fails with `service "postgres" is not running` after a host restart; it should start the compose `postgres` service (workaround: `docker compose up -d postgres`).
 - Pre-existing, not fixed: `cargo fmt --check` in `apps/realworld-next` fails on files outside this step (`app.rs`, `lib.rs`, `main.rs`, `routes/web.rs`), already at `44a86bd`.
 - Checks: workspace build, Clippy (`-D warnings`), fmt, workspace tests; app Clippy and tests (all pass); conventions check passes (27 files). `crates/` unchanged, so Ping CRM was not rerun (`81/81` from `bf29f85`).
+
+## Plan 3, Step 4 — Port profiles, follows and feed
+
+- 3 routes ported with `futago port`, each ready in 1 attempt, all at held-out parity: `POST /api/profiles/{username}/follow` `3/3`, `DELETE /api/profiles/{username}/follow` `3/3`, `GET /api/articles/feed` `2/2`. **RealWorld held-out `27/57` (`47.4 %`, was `19/57`)**, replay `--allow-writes`: 62 requests, 2 unsafe skips, 29 matched, 33 mismatched, 0 upstream failures.
+- Spend: follow `$0.69`, unfollow `$0.41`, feed `$0.68`. Step total `$1.78` (estimate `$5`); plan total `$11.15` of `$35`.
+- Hand fix (follow): the generator wrote `insert … on conflict do nothing`, but `author_follower` has no unique index, so Postgres never raises a conflict and a repeated follow stored a second row, where PHP's `syncWithoutDetaching` checks first. Replaced by `insert … select … where not exists`. The held-out corpus does not follow the same profile twice, so the replay alone would not have caught it; the generated test named "stores it once" only follows once.
+- The pivot is counter-intuitive and the generator got it right each time: PHP's `followers()` stores the viewer in `author_id` and the followed profile in `follower_id`; `authors()` reads it back the same way for the feed.
+- A background shell without `~/.cargo/env` sourced fails `cargo run … port` with `cargo: command not found` before any spend; source it (README "Observed prerequisites") in every background command.
+- Checks: workspace build, Clippy (`-D warnings`), fmt, workspace tests (171 pass); app Clippy and tests pass, touched app files pass `rustfmt --check` (the app-wide `cargo fmt --check` still fails on the pre-existing files listed in Step 3). `crates/` unchanged, so Ping CRM was not rerun (`81/81` from `bf29f85`).
