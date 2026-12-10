@@ -656,3 +656,270 @@ async fn invalid_filters_get_laravel_validation_errors(app: Application) {
             },
         }));
 }
+
+// The update tests write: each creates its own author and an article dated long before the seed,
+// so the read-only listing tests above never see it, then deletes the author, which cascades.
+fn unique_suffix() -> String {
+    let now = laravel::now().timestamp();
+    format!("{}{}", now.as_second(), now.subsec_nanosecond())
+}
+
+async fn create_author() -> User {
+    let username = format!("editor-{}", unique_suffix());
+    let email = format!("{username}@example.com");
+    let password = laravel::hash::make("secret-password").await.unwrap();
+    laravel::model::create!(User {
+        username,
+        email,
+        password,
+        bio: Some("A bio".to_owned()),
+    })
+    .await
+    .unwrap()
+}
+
+const OLD_DATE: &str = "2000-01-01T00:00:00.000000Z";
+
+async fn create_article(author: &User) -> Article {
+    let timestamp: laravel::time::Timestamp = OLD_DATE.parse().unwrap();
+    let slug = format!("draft-{}", unique_suffix());
+    laravel::model::create!(Article {
+        author_id: author.id,
+        slug,
+        title: "Draft".to_owned(),
+        description: "First description".to_owned(),
+        body: "First body".to_owned(),
+        created_at: timestamp,
+        updated_at: timestamp,
+    })
+    .await
+    .unwrap()
+}
+
+async fn delete_user(user_id: i64) {
+    db::query!("delete from users where id = {user_id}")
+        .delete()
+        .await
+        .unwrap();
+}
+
+async fn stored(article_id: i64) -> Article {
+    Article::query()
+        .filter(Article::id.eq(article_id))
+        .first()
+        .await
+        .unwrap()
+        .expect("the article is stored")
+}
+
+#[laravel::test(app = create)]
+async fn update_requires_authentication_before_validation(app: Application) {
+    let unauthenticated = json!({ "message": "Unauthenticated." });
+
+    app.put("/api/articles/no-such-article-anywhere")
+        .header("Accept", "application/json")
+        .json(json!({ "article": {} }))
+        .await
+        .assert_status(401)
+        .assert_exact_json(unauthenticated.clone());
+
+    app.put("/api/articles/no-such-article-anywhere")
+        .header("Accept", "application/json")
+        .header("Authorization", "Token not-a-valid-jwt")
+        .json(json!({ "article": {} }))
+        .await
+        .assert_status(401)
+        .assert_exact_json(unauthenticated);
+}
+
+#[laravel::test(app = create)]
+async fn update_saves_the_sent_fields_and_regenerates_the_slug(app: Application) {
+    let author = create_author().await;
+    let article = create_article(&author).await;
+    let suffix = unique_suffix();
+    let new_slug = format!("a-new-title-{suffix}");
+
+    let response = app
+        .put(format!("/api/articles/{}", article.slug))
+        .header("Authorization", format!("Token {}", token(author.id)))
+        .json(json!({ "article": {
+            "title": format!("  A New Title {suffix} "),
+            "slug": "ignored-slug",
+            "body": "Second body",
+        } }))
+        .await;
+    let saved = stored(article.id).await;
+    delete_user(author.id).await;
+
+    response.assert_status(200);
+    let body = response.json();
+    let updated_at = saved
+        .updated_at
+        .expect("timestamps are set")
+        .strftime("%Y-%m-%dT%H:%M:%S.%6fZ")
+        .to_string();
+    // Eloquent stores fresh timestamps in whole seconds.
+    assert!(updated_at.ends_with(".000000Z"), "{updated_at}");
+    assert_ne!(updated_at, OLD_DATE);
+    assert_eq!(saved.slug, new_slug);
+    assert_eq!(saved.title, format!("A New Title {suffix}"));
+    assert_eq!(saved.description, "First description");
+    assert_eq!(saved.body, "Second body");
+    assert_eq!(keys(&body), ["article"]);
+    assert_eq!(
+        keys(&body["article"]),
+        [
+            "slug",
+            "title",
+            "description",
+            "body",
+            "tagList",
+            "createdAt",
+            "updatedAt",
+            "favorited",
+            "favoritesCount",
+            "author"
+        ]
+    );
+    assert_eq!(
+        body,
+        json!({ "article": {
+            "slug": new_slug,
+            "title": format!("A New Title {suffix}"),
+            "description": "First description",
+            "body": "Second body",
+            "tagList": [],
+            "createdAt": OLD_DATE,
+            "updatedAt": updated_at,
+            "favorited": false,
+            "favoritesCount": 0,
+            "author": {
+                "username": author.username,
+                "bio": "A bio",
+                "image": null,
+                "following": false,
+            },
+        } })
+    );
+}
+
+#[laravel::test(app = create)]
+async fn update_with_unchanged_values_writes_nothing(app: Application) {
+    let author = create_author().await;
+    let article = create_article(&author).await;
+
+    let response = app
+        .put(format!("/api/articles/{}", article.slug))
+        .header("Authorization", format!("Token {}", token(author.id)))
+        .json(json!({ "article": { "description": "First description" } }))
+        .await;
+    let saved = stored(article.id).await;
+    delete_user(author.id).await;
+
+    response.assert_status(200);
+    assert_eq!(response.json()["article"]["updatedAt"], OLD_DATE);
+    assert_eq!(saved.updated_at, article.updated_at);
+}
+
+#[laravel::test(app = create)]
+async fn update_validates_before_looking_the_article_up(app: Application) {
+    let viewer = create_author().await;
+    let authorization = format!("Token {}", token(viewer.id));
+
+    let empty = app
+        .put("/api/articles/no-such-article-anywhere")
+        .header("Authorization", authorization.clone())
+        .json(json!({ "article": { "title": "   ", "unknown": "x" } }))
+        .await;
+    let not_found = app
+        .put("/api/articles/no-such-article-anywhere")
+        .header("Authorization", authorization)
+        .json(json!({ "article": { "body": "A body" } }))
+        .await;
+    delete_user(viewer.id).await;
+
+    empty.assert_status(422).assert_exact_json(json!({
+        "message": "The title must be a string. (and 3 more errors)",
+        "errors": {
+            "title": [
+                "The title must be a string.",
+                "The title field is required when none of description / body are present.",
+            ],
+            "description": [
+                "The description field is required when none of title / body are present.",
+            ],
+            "body": [
+                "The body field is required when none of title / description are present.",
+            ],
+        },
+    }));
+    not_found
+        .assert_status(404)
+        .assert_exact_json(json!({ "message": "Resource not found." }));
+}
+
+#[laravel::test(app = create)]
+async fn update_rejects_invalid_fields_and_a_taken_slug(app: Application) {
+    let author = create_author().await;
+    let article = create_article(&author).await;
+    let other = create_article(&author).await;
+    let authorization = format!("Token {}", token(author.id));
+
+    let invalid = app
+        .put(format!("/api/articles/{}", article.slug))
+        .header("Authorization", authorization.clone())
+        .json(json!({ "article": { "title": 123, "description": "x".repeat(511), "body": [] } }))
+        .await;
+    let taken = app
+        .put(format!("/api/articles/{}", article.slug))
+        .header("Authorization", authorization.clone())
+        .json(json!({ "article": { "title": other.slug } }))
+        .await;
+    // `unique` ignores the article's own slug.
+    let own = app
+        .put(format!("/api/articles/{}", article.slug))
+        .header("Authorization", authorization)
+        .json(json!({ "article": { "title": article.slug } }))
+        .await;
+    let saved = stored(article.id).await;
+    delete_user(author.id).await;
+
+    invalid.assert_status(422).assert_exact_json(json!({
+        "message": "The title must be a string. (and 3 more errors)",
+        "errors": {
+            "title": ["The title must be a string."],
+            "slug": ["The slug field is required when title is present."],
+            "description": ["The description must not be greater than 510 characters."],
+            "body": ["The body must be a string."],
+        },
+    }));
+    taken.assert_status(422).assert_exact_json(json!({
+        "message": "The slug has already been taken.",
+        "errors": { "slug": ["The slug has already been taken."] },
+    }));
+    own.assert_status(200);
+    assert_eq!(own.json()["article"]["title"], article.slug);
+    assert_eq!(saved.slug, article.slug);
+    assert_eq!(saved.title, article.slug);
+}
+
+#[laravel::test(app = create)]
+async fn update_is_forbidden_to_anyone_but_the_author(app: Application) {
+    let author = create_author().await;
+    let article = create_article(&author).await;
+    let intruder = create_author().await;
+
+    let response = app
+        .put(format!("/api/articles/{}", article.slug))
+        .header("Authorization", format!("Token {}", token(intruder.id)))
+        .json(json!({ "article": { "body": "Hijacked" } }))
+        .await;
+    let saved = stored(article.id).await;
+    delete_user(author.id).await;
+    delete_user(intruder.id).await;
+
+    response
+        .assert_status(403)
+        .assert_exact_json(json!({ "message": "This action is unauthorized." }));
+    assert_eq!(saved.body, "First body");
+}

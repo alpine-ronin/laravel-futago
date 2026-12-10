@@ -154,7 +154,74 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(body)).into_response())
 }
 
-/// `Article::attachTags()`: `Tag::firstOrCreate()` then `syncWithoutDetaching()` for each name,
+/// `ArticleController::update()`: validates `UpdateArticleRequest` before the controller runs,
+/// then answers `404` for an unknown slug, `403` when the `auth:api` user isn't the author, and
+/// `ArticleResource` once the validated fields are saved.
+pub async fn update(
+    Authenticated(viewer): Authenticated<User>,
+    Params(slug): Params<String>,
+    request: Request,
+) -> laravel::Result<Response> {
+    // `BaseArticleRequest::rules()` and the controller look the article up by the same slug.
+    let article = Article::query()
+        .filter(Article::slug.eq(slug))
+        .first()
+        .await?;
+
+    let data = wrapped_input(&request, "article");
+    let input = match UpdateArticleRequest::validate(&data, article.as_ref()).await? {
+        Ok(input) => input,
+        Err(errors) => return Ok(ValidationErrorResponse::from(errors).into_response()),
+    };
+
+    let Some(mut article) = article else {
+        return Ok(model_not_found());
+    };
+    // `ArticlePolicy::update()`.
+    if article.author_id != viewer.id {
+        let mut body = Map::new();
+        body.insert(
+            "message".to_owned(),
+            Value::from("This action is unauthorized."),
+        );
+        return Ok((StatusCode::FORBIDDEN, Json(body)).into_response());
+    }
+
+    // Eloquent's `save()` writes only the dirty attributes, and nothing at all when none is.
+    let slug = input.slug.filter(|value| *value != article.slug);
+    let title = input.title.filter(|value| *value != article.title);
+    let description = input
+        .description
+        .filter(|value| *value != article.description);
+    let body = input.body.filter(|value| *value != article.body);
+    if slug.is_some() || title.is_some() || description.is_some() || body.is_some() {
+        // Eloquent formats fresh timestamps with the PostgreSQL grammar's `Y-m-d H:i:s`.
+        let now = Timestamp::from_second(laravel::now().timestamp().as_second())
+            .map_err(|error| laravel::Error::msg(error.to_string()))?;
+        let mut update = article.update().updated_at(now);
+        if let Some(slug) = slug {
+            update = update.slug(slug);
+        }
+        if let Some(title) = title {
+            update = update.title(title);
+        }
+        if let Some(description) = description {
+            update = update.description(description);
+        }
+        if let Some(body) = body {
+            update = update.body(body);
+        }
+        update.await?;
+    }
+
+    let mut articles = ArticleResource::collect(vec![article], Some(&viewer)).await?;
+    let mut body = Map::new();
+    body.insert("article".to_owned(), Value::Object(articles.remove(0)));
+
+    Ok(Json(body).into_response())
+}
+
+/// `Article::attachTags()`:`Tag::firstOrCreate()` then `syncWithoutDetaching()` for each name,
 /// so a repeated name is linked once, in the order the names came.
 async fn attach_tags(article: &Article, names: Vec<String>, now: Timestamp) -> laravel::Result<()> {
     let mut unique_names: Vec<String> = Vec::new();
@@ -316,6 +383,90 @@ impl NewArticleRequest {
         }
 
         Some(value)
+    }
+}
+
+/// `UpdateArticleRequest`'s validated input: the fields that were sent.
+struct UpdateArticleRequest {
+    title: Option<String>,
+    slug: Option<String>,
+    description: Option<String>,
+    body: Option<String>,
+}
+
+impl UpdateArticleRequest {
+    /// `BaseArticleRequest::prepareForValidation()` then the rules `array_merge_recursive()`
+    /// builds: each field's `string|max` (and `slug`'s `unique`, ignoring `article`) come before
+    /// its `required_without_all` or `required_with` rule.
+    async fn validate(
+        data: &Map<String, Value>,
+        article: Option<&Article>,
+    ) -> laravel::Result<Result<Self, ValidationErrors>> {
+        let mut data = data.clone();
+        match data.get("title").and_then(Value::as_str).map(Str::slug) {
+            Some(slug) => data.insert("slug".to_owned(), Value::from(slug)),
+            None => data.remove("slug"),
+        };
+        let filled = |attribute: &str| {
+            ValidationErrors::default()
+                .required(&data, attribute)
+                .is_some()
+        };
+
+        let mut errors = ValidationErrors::default();
+
+        NewArticleRequest::string_field(&data, "title", Some(255), &mut errors);
+        if !filled("description") && !filled("body") && !filled("title") {
+            errors.add(
+                "title",
+                "The title field is required when none of description / body are present.",
+            );
+        }
+
+        if let Some(slug) = NewArticleRequest::string_field(&data, "slug", Some(255), &mut errors)
+            // `unique` doesn't run once an earlier rule of the attribute has failed.
+            && let Some(slug) = slug.as_str().filter(|slug| slug.chars().count() <= 255)
+        {
+            let mut taken = Article::query().filter(Article::slug.eq(slug.to_owned()));
+            if let Some(article) = article {
+                taken = taken.filter(Article::id.ne(article.id));
+            }
+            if taken.first().await?.is_some() {
+                errors.add("slug", "The slug has already been taken.");
+            }
+        }
+        if filled("title") && !filled("slug") {
+            errors.add("slug", "The slug field is required when title is present.");
+        }
+
+        NewArticleRequest::string_field(&data, "description", Some(510), &mut errors);
+        if !filled("title") && !filled("body") && !filled("description") {
+            errors.add(
+                "description",
+                "The description field is required when none of title / body are present.",
+            );
+        }
+
+        NewArticleRequest::string_field(&data, "body", None, &mut errors);
+        if !filled("title") && !filled("description") && !filled("body") {
+            errors.add(
+                "body",
+                "The body field is required when none of title / description are present.",
+            );
+        }
+
+        if !errors.is_empty() {
+            return Ok(Err(errors));
+        }
+
+        let text = |name: &str| data.get(name).and_then(Value::as_str).map(str::to_owned);
+
+        Ok(Ok(Self {
+            title: text("title"),
+            slug: text("slug"),
+            description: text("description"),
+            body: text("body"),
+        }))
     }
 }
 
