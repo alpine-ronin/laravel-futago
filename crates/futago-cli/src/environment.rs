@@ -311,13 +311,20 @@ fn write_legacy_env(root: &Path, app: &AppConfig, port: u16) -> anyhow::Result<P
             source.display()
         )
     })?;
-    let mut output = set_env_line(&input, "APP_ENV", "futago-legacy");
-    output = set_env_line(&output, "DB_DATABASE", &app.legacy_database());
-    output = set_env_line(&output, "APP_URL", &format!("http://127.0.0.1:{port}"));
+    let output = legacy_env(&input, &app.legacy_database(), port);
 
     let path = root.join(&app.legacy).join(".env.futago-legacy");
     fs::write(&path, output).with_context(|| format!("could not write {}", path.display()))?;
     Ok(path)
+}
+
+/// Compared like production: with `APP_DEBUG=true`, Laravel adds the exception class, file,
+/// line and trace to every error it renders, which no port reproduces.
+fn legacy_env(input: &str, database: &str, port: u16) -> String {
+    let mut output = set_env_line(input, "APP_ENV", "futago-legacy");
+    output = set_env_line(&output, "APP_DEBUG", "false");
+    output = set_env_line(&output, "DB_DATABASE", database);
+    set_env_line(&output, "APP_URL", &format!("http://127.0.0.1:{port}"))
 }
 
 fn set_env_line(input: &str, key: &str, value: &str) -> String {
@@ -841,7 +848,18 @@ fn flag_env(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::set_env_line;
+    use super::{legacy_env, set_env_line};
+
+    #[test]
+    fn legacy_env_turns_debug_off() {
+        let input = "APP_ENV=local\nAPP_DEBUG=true\nDB_DATABASE=realworld\n";
+        let updated = legacy_env(input, "realworld_legacy", 8001);
+        assert!(updated.contains("APP_DEBUG=false\n"));
+        assert!(!updated.contains("APP_DEBUG=true"));
+        assert!(updated.contains("APP_ENV=futago-legacy\n"));
+        assert!(updated.contains("DB_DATABASE=realworld_legacy\n"));
+        assert!(updated.contains("APP_URL=http://127.0.0.1:8001\n"));
+    }
 
     #[test]
     fn rewrites_existing_keys_and_appends_missing_ones() {
