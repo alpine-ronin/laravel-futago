@@ -85,7 +85,17 @@ generator. `FINDINGS.md` "Plan 2, Step 7 — Second app end to end (result)" is 
 - Goal: `POST /api/articles`, `PUT`/`DELETE /api/articles/{slug}`, `POST`/`DELETE /api/articles/{slug}/favorite`
   served by Rust at parity, row diff included.
 - Done when: all held-out records of these 5 routes match with `--allow-writes`; spend recorded (estimate about `$8`).
-- Handoff:
+- Handoff: done 2026-12-10. All 5 routes at held-out parity with `--allow-writes` (row diff): create `4/4`, update
+  `5/5` (`4/5` in the last run: `updatedAt` one second apart, a timing artefact), delete `4/4`, favourite `3/3`,
+  unfavourite `3/3`. RealWorld held-out `45/57` (`78.9 %`). Spend: create `$3.52` (2 attempts), update `$1.36`, delete
+  `$0.95`, favourite `$0.87`, unfavourite `$1.02` (2 attempts); step `$7.72`; plan total `$18.87` of `$35`. Decided
+  with the user: `env up` writes `APP_DEBUG=false` for PHP (commit `11b6821`), Ping CRM still `81/81`. Gaps for Step 7
+  in `FINDINGS.md` "Plan 3, Step 5": an orphaned Rust server survives `env down`, and response timestamps set to "now"
+  have no tolerance. Files: `apps/realworld-next/src/http/handlers/{article,favorites}.rs`,
+  `src/http/resources/article.rs`, `src/http/requests/new_user.rs`, `src/models/article.rs`, `src/routes/api.rs`,
+  `tests/{article,article_create,favorites}.rs`, `crates/futago-cli/src/environment.rs`. Env is up on RealWorld.
+  Next: Step 6, `kekkai scope clear` (by the user), then ask for the port-run go for
+  `GET /api/articles/{slug}/comments`.
 
 ## Step 6: Port comments
 - Goal: `GET`/`POST /api/articles/{slug}/comments` and `DELETE /api/articles/{slug}/comments/{id}` served by Rust at
