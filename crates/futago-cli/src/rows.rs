@@ -94,7 +94,10 @@ fn changes(before: &Value, after: &Value) -> BTreeMap<String, Value> {
     changed
 }
 
+/// Rows keyed by `id`; a row without one (a pivot) by its content and its occurrence, so a
+/// duplicate row is a row of its own.
 fn keyed_rows(rows: Option<&Value>) -> BTreeMap<String, &Map<String, Value>> {
+    let mut occurrences = BTreeMap::<String, usize>::new();
     rows.and_then(Value::as_array)
         .into_iter()
         .flatten()
@@ -103,7 +106,16 @@ fn keyed_rows(rows: Option<&Value>) -> BTreeMap<String, &Map<String, Value>> {
             let key = match row.get("id") {
                 Some(Value::Number(id)) => id.to_string(),
                 Some(Value::String(id)) => id.clone(),
-                _ => Value::Object(row.clone()).to_string(),
+                _ => {
+                    let content = Value::Object(row.clone()).to_string();
+                    let seen = occurrences.entry(content.clone()).or_default();
+                    *seen += 1;
+                    if *seen == 1 {
+                        content
+                    } else {
+                        format!("{content}#{seen}")
+                    }
+                }
             };
             (key, row)
         })
@@ -121,6 +133,24 @@ mod tests {
             {"id": 1, "first_name": "Ada", "updated_at": "2026-01-01 00:00:00", "deleted_at": null},
             {"id": 2, "first_name": "Bob", "updated_at": "2026-01-01 00:00:00", "deleted_at": null}
         ]})
+    }
+
+    #[test]
+    fn a_duplicate_pivot_row_differs() {
+        let template = json!({"author_follower": []});
+        let legacy = json!({"author_follower": [{"author_id": 1, "follower_id": 2}]});
+        let next = json!({"author_follower": [
+            {"author_id": 1, "follower_id": 2},
+            {"author_id": 1, "follower_id": 2}
+        ]});
+        let differences = compare(&template, &legacy, &next);
+        assert_eq!(differences.len(), 2, "{differences:?}");
+        assert!(
+            differences
+                .iter()
+                .all(|difference| difference.path.contains("#2") && difference.legacy.is_none())
+        );
+        assert!(compare(&template, &legacy, &legacy).is_empty());
     }
 
     #[test]

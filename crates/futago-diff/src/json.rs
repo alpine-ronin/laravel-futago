@@ -104,6 +104,8 @@ fn compare_value(
         }
         (Value::Number(left), Value::Number(right)) if numbers_match(left, right, differ) => {}
         (Value::String(left), Value::String(right)) if dates_match(left, right) => {}
+        (Value::String(left), Value::String(right))
+            if is_timestamp_key(path, differ) && timestamps_match(left, right, differ) => {}
         (Value::String(left), Value::String(right)) if tokens_match(left, right) => {}
         _ if legacy == next => {}
         _ => push_difference(path, Some(legacy.clone()), Some(next.clone()), differences),
@@ -135,6 +137,21 @@ fn numbers_match(left: &Number, right: &Number, differ: &Differ) -> bool {
 fn dates_match(left: &str, right: &str) -> bool {
     match (parse_datetime(left), parse_datetime(right)) {
         (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn is_timestamp_key(path: &[String], differ: &Differ) -> bool {
+    path.last()
+        .is_some_and(|key| differ.config.timestamp_keys.contains(key))
+}
+
+fn timestamps_match(left: &str, right: &str, differ: &Differ) -> bool {
+    match (parse_datetime(left), parse_datetime(right)) {
+        (Some(left), Some(right)) => {
+            (left - right).num_seconds().abs()
+                <= i64::from(differ.config.timestamp_tolerance_seconds)
+        }
         _ => false,
     }
 }
@@ -404,6 +421,39 @@ mod tests {
         let differences = compare_json(
             &json!({"props": {"contacts": {"links": [{"label": "1"}]}}}),
             &json!({"props": {"contacts": {"links": [{"label": "1", "url": "/"}]}}}),
+            &differ,
+            false,
+        );
+        assert_eq!(differences.len(), 1);
+    }
+
+    #[test]
+    fn timestamp_keys_match_within_the_tolerance() {
+        let differ = Differ::default();
+        let at = |time: &str| json!({"article": {"createdAt": time, "title": time}});
+        let differences = compare_json(
+            &at("2026-12-10T10:00:00.000000Z"),
+            &at("2026-12-10T10:00:04.000000Z"),
+            &differ,
+            false,
+        );
+        assert_eq!(
+            differences.len(),
+            1,
+            "only `title` differs: {differences:?}"
+        );
+        assert!(differences[0].path.ends_with("/title"));
+
+        let differences = compare_json(
+            &json!({"updatedAt": "2026-12-10T10:00:00.000000Z"}),
+            &json!({"updatedAt": "2026-12-10T10:00:06.000000Z"}),
+            &differ,
+            false,
+        );
+        assert_eq!(differences.len(), 1);
+        let differences = compare_json(
+            &json!({"updatedAt": "2026-12-10T10:00:00Z"}),
+            &json!({"updatedAt": "not a date"}),
             &differ,
             false,
         );

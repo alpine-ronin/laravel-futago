@@ -53,7 +53,16 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   `19/19`); `GET /sanctum/csrf-cookie` is kept on PHP and RealWorld held-out reaches `56/56`; reverting the Plan 3
   Step 4 follow fix in a scratch branch makes a held-out record mismatch (then discarded); Ping CRM `81/81` with
   coverage `122/139` or a recorded, explained change. Spend `$0`.
-- Handoff:
+- Handoff: done 2026-12-10, spend `$0` (plan total `$0` of `$40`). Details in `FINDINGS.md` "Plan 4, Step 2". RealWorld
+  coverage from the PHP code `77/79` (was probe-count `19/19`); `GET /sanctum/csrf-cookie` kept on PHP (proposed by
+  `score`); held-out `58/58` (56 + 2 repeated-write records). The follow-revert check could not be met as written:
+  `author_follower` has a unique index, so Plan 3 Step 4's fix was not needed and reverting it changes nothing; a
+  plain non-idempotent insert on a scratch branch made the repeated follow mismatch (`200` vs `500`), then was
+  discarded. Also fixed: pivot duplicates were invisible in the row diff; corpus key order depended on serde_json
+  features (`preserve_order` pinned in `futago-cli`). Ping CRM `81/81`, coverage `122/139`, corpus identical. 180
+  workspace tests. Files: `crates/futago-diff/src/{config,json}.rs`, `crates/futago-cli/src/{corpus,score,rows}.rs`,
+  `crates/futago-cli/Cargo.toml`, `futago.realworld.toml`, `README.md`. Env is up on Ping CRM. Next: Step 3, starting
+  with the `apps/realworld-next` helper copies (`json_date`, `model_not_found`) and the 5 non-`rustfmt` scaffold files.
 
 ## Step 3: Shared Laravel layer and template
 - Goal: a third app starts with what RealWorld copied by hand.

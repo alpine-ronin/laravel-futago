@@ -342,6 +342,17 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
             next_cookies = prime_cookies(&client, next_url, &public_host).await;
             writes_replayed += 1;
         }
+        if is_repeated_write(&record.target) {
+            for (url, cookies) in [
+                (legacy_url, &mut legacy_cookies),
+                (next_url, &mut next_cookies),
+            ] {
+                let first =
+                    capture_request(&client, url, &public_host, record, &authenticator, cookies)
+                        .await;
+                failed_requests += usize::from(first.failed);
+            }
+        }
         let legacy = capture_request(
             &client,
             legacy_url,
@@ -763,20 +774,116 @@ fn add_real_id_write_probes(
         } else {
             Vec::new()
         };
-        let authorized = handler_method_sources(legacy, graph, route)?
+        let handlers = handler_method_sources(legacy, graph, route)?;
+        let authorized = handlers
             .iter()
             .any(|source| source.contains("$this->authorize("));
         if fields.is_empty() && !authorized {
             if dynamic {
                 add_inline_write_probes(builder, route, method, &inline);
             }
-            continue;
+        } else {
+            add_form_request_write_probes(
+                builder, legacy, graph, route, method, &fields, authorized, seeds,
+            )?;
         }
-        add_form_request_write_probes(
-            builder, legacy, graph, route, method, &fields, authorized, seeds,
-        )?;
+        if handlers.iter().any(|source| is_idempotent_write(source)) {
+            add_repeated_writes(builder, route);
+        }
     }
     Ok(())
+}
+
+/// What a route's PHP code shows about its behaviours, read the way the corpus reads it to build
+/// probes; `futago score` counts a JSON API's behaviours from these facts.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct RouteFacts {
+    pub(crate) auth: bool,
+    pub(crate) guest: bool,
+    pub(crate) validated: bool,
+    pub(crate) authorized: bool,
+    pub(crate) finds_or_fails: bool,
+    pub(crate) idempotent: bool,
+}
+
+/// [`RouteFacts`] of every phpgraph route, keyed by its `METHOD|… /path` pattern.
+pub(crate) fn route_facts(
+    legacy: &Path,
+    graph: &PhpGraph,
+) -> anyhow::Result<BTreeMap<String, RouteFacts>> {
+    let routes = route_specs(graph);
+    let mut facts = BTreeMap::new();
+    for route in &routes {
+        let middleware = match graph_route_node(graph, route) {
+            Some(node) => route_middleware(legacy, node)?,
+            None => BTreeSet::new(),
+        };
+        let write = route.methods.iter().any(|method| !is_read(method));
+        let handlers = handler_method_sources(legacy, graph, route)?;
+        let calls = |call: &str| handlers.iter().any(|source| source.contains(call));
+        let validated = write
+            && (!inline_validation_fields(legacy, graph, route)?.is_empty()
+                || !form_request_fields(legacy, graph, route)?.is_empty());
+        facts.insert(
+            route.pattern.clone(),
+            RouteFacts {
+                auth: middleware.contains("auth"),
+                guest: middleware.contains("guest"),
+                validated,
+                authorized: calls("$this->authorize("),
+                finds_or_fails: dynamic_segment_count(&route.path) > 0
+                    && (calls("firstOrFail(") || calls("findOrFail(")),
+                idempotent: write && handlers.iter().any(|source| is_idempotent_write(source)),
+            },
+        );
+    }
+    Ok(facts)
+}
+
+/// A handler that only adds a row when it is missing: sent twice, it must still store one.
+fn is_idempotent_write(handler: &str) -> bool {
+    ["syncWithoutDetaching(", "firstOrCreate(", "updateOrCreate("]
+        .iter()
+        .any(|call| handler.contains(call))
+}
+
+/// Repeats each successful-shaped real-id write of `route` (`plain` or `valid`) on the same fresh
+/// copy, so the row diff shows a duplicate row the single write cannot.
+fn add_repeated_writes(builder: &mut CorpusBuilder, route: &RouteSpec) {
+    let repeats = builder
+        .requests
+        .values()
+        .filter(|draft| draft.route == route.pattern)
+        .filter_map(|draft| {
+            let split = draft.sources.iter().find_map(|source| {
+                let (split, kind) = source.strip_prefix(REAL_ID_SOURCE)?.split_once(':')?;
+                matches!(kind, "plain" | "valid").then(|| split.to_owned())
+            })?;
+            Some((draft.clone(), split))
+        })
+        .collect::<Vec<_>>();
+    for (draft, split) in repeats {
+        builder.add(
+            &draft.route,
+            &draft.method,
+            &append_query(&draft.target, REPEAT_QUERY),
+            RequestMetadata {
+                headers: draft.headers,
+                body: draft.body,
+                user_id: draft.user_id,
+                source: format!("{REAL_ID_SOURCE}{split}:repeat"),
+            },
+        );
+    }
+}
+
+/// Marks a write the replay sends twice in a row, comparing the second answer and the rows.
+const REPEAT_QUERY: &str = "futago_repeat=2";
+
+fn is_repeated_write(target: &str) -> bool {
+    target
+        .split_once('?')
+        .is_some_and(|(_, query)| query.split('&').any(|pair| pair == REPEAT_QUERY))
 }
 
 /// Real-id writes of a handler with inline `validate([...])` rules, or none, as user 1.
@@ -2996,19 +3103,64 @@ mod tests {
 
     use super::{
         BEHAVIOR_SOURCE, CorpusBuilder, PhpGraph, ProxyConfig, REAL_ID_SOURCE, RequestMetadata,
-        StoredSplit, VALIDATION_CASE_SOURCE, Value, add_configured_routes, add_route_probes,
-        add_row_differences, as_json_api, contains_required_rule, form_request_rules,
-        invalid_form_request_body, is_blocked_route, method_source, middleware_in_definition,
-        nested_path, parse_tokens, php_http_calls, public_host, query_shape, quoted_strings,
-        request_headers, required_form_fields, route_for, route_specs, sanitize_har_body,
-        seeded_path, split_requests, token_script, valid_form_request_body, valid_value,
-        validation_data_key, validation_fields,
+        RouteSpec, StoredSplit, VALIDATION_CASE_SOURCE, Value, add_configured_routes,
+        add_inline_write_probes, add_repeated_writes, add_route_probes, add_row_differences,
+        as_json_api, contains_required_rule, form_request_rules, invalid_form_request_body,
+        is_blocked_route, is_idempotent_write, is_repeated_write, method_source,
+        middleware_in_definition, nested_path, parse_tokens, php_http_calls, public_host,
+        query_shape, quoted_strings, request_headers, required_form_fields, route_for, route_specs,
+        sanitize_har_body, seeded_path, split_requests, token_script, valid_form_request_body,
+        valid_value, validation_data_key, validation_fields,
     };
     use crate::rows::RowDifference;
 
     const GRAPH: &str =
         include_str!("../../futago-graph/tests/fixtures/pingcrm-minimal-graph.json");
     const CONFIG: &str = include_str!("../../../futago.toml");
+
+    #[test]
+    fn idempotent_writes_get_a_repeated_probe() {
+        assert!(is_idempotent_write(
+            "$profile->followers()->syncWithoutDetaching($request->user());"
+        ));
+        assert!(!is_idempotent_write(
+            "$profile->followers()->detach($user);"
+        ));
+
+        let route = RouteSpec {
+            pattern: "POST /api/profiles/{username}/follow".to_owned(),
+            path: "/api/profiles/{username}/follow".to_owned(),
+            methods: vec!["POST".to_owned()],
+            handlers: BTreeSet::new(),
+            inventory_source: "phpgraph-route",
+        };
+        let mut builder = CorpusBuilder::default();
+        add_inline_write_probes(&mut builder, &route, "POST", &[]);
+        add_repeated_writes(&mut builder, &route);
+
+        let repeats = builder
+            .requests
+            .values()
+            .filter(|draft| is_repeated_write(&draft.target))
+            .map(|draft| (draft.target.as_str(), draft.sources.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            repeats,
+            [
+                (
+                    "/api/profiles/1/follow?futago_repeat=2",
+                    BTreeSet::from(["real-id-write:train:repeat".to_owned()])
+                ),
+                (
+                    "/api/profiles/2/follow?futago_repeat=2",
+                    BTreeSet::from(["real-id-write:held-out:repeat".to_owned()])
+                ),
+            ]
+        );
+        assert!(!is_repeated_write(
+            "/api/profiles/2/follow?futago_repeat=20"
+        ));
+    }
 
     #[test]
     fn replay_host_is_the_legacy_authority() {

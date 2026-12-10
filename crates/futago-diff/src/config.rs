@@ -10,6 +10,10 @@ pub struct DiffConfig {
     pub ignore_json_pointers: Vec<String>,
     pub float_tolerance: f64,
     pub array_order_sensitive: bool,
+    /// JSON keys holding a date the app sets to "now" on a write; the two apps answer a moment
+    /// apart, so their values may differ by up to `timestamp_tolerance_seconds`.
+    pub timestamp_keys: Vec<String>,
+    pub timestamp_tolerance_seconds: u32,
 }
 
 impl Default for DiffConfig {
@@ -28,6 +32,8 @@ impl Default for DiffConfig {
             ],
             float_tolerance: 0.0001,
             array_order_sensitive: true,
+            timestamp_keys: vec!["createdAt".to_owned(), "updatedAt".to_owned()],
+            timestamp_tolerance_seconds: 5,
         }
     }
 }

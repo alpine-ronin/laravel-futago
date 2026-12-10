@@ -161,3 +161,4 @@ keep_legacy = true
 [[routes]]
 pattern = "GET|HEAD /sanctum/csrf-cookie"
 mode = "legacy"
+keep_legacy = true

@@ -8,6 +8,8 @@ use anyhow::{Context, ensure};
 use futago_graph::PhpGraph;
 use serde::Deserialize;
 
+use crate::corpus::RouteFacts;
+
 const CORPUS_FILE: &str = "held-out.jsonl";
 const RESULTS_FILE: &str = "held-out-results.jsonl";
 
@@ -65,6 +67,9 @@ enum Probe {
     MutatingBinding,
     DemoUserGuard,
     MissingImage404,
+    PolicyAllowsOwner,
+    PolicyDenied403,
+    RepeatedWrite,
 }
 
 #[derive(Debug)]
@@ -100,6 +105,8 @@ struct ScoreSummary {
     kept_legacy_compared: usize,
     mismatch_categories: BTreeMap<String, usize>,
     policy_nodes: usize,
+    /// Routes whose handler calls `authorize`, when the behaviours come from the PHP code.
+    authorized_routes: Option<usize>,
 }
 
 pub(crate) fn run_score() -> anyhow::Result<()> {
@@ -127,7 +134,13 @@ pub(crate) fn run_score() -> anyhow::Result<()> {
         .filter(|route| route.keep_legacy)
         .map(|route| route.pattern)
         .collect();
-    let summary = calculate_score(&graph, &corpus, &results, &kept_legacy)?;
+    // A JSON API's behaviours come from its PHP code; Ping CRM's inventory was verified by hand.
+    let facts = if app.inertia {
+        None
+    } else {
+        Some(crate::corpus::route_facts(&root.join(&app.legacy), &graph)?)
+    };
+    let summary = calculate_score(&graph, &corpus, &results, &kept_legacy, facts.as_ref())?;
     print!("{}", format_score(&summary, &app.name));
     Ok(())
 }
@@ -151,6 +164,7 @@ fn calculate_score(
     corpus: &[CorpusRecord],
     results: &[ReplayResult],
     kept_legacy: &BTreeSet<String>,
+    facts: Option<&BTreeMap<String, RouteFacts>>,
 ) -> anyhow::Result<ScoreSummary> {
     ensure!(!corpus.is_empty(), "the held-out corpus is empty");
     let mut result_by_id = HashMap::with_capacity(results.len());
@@ -241,7 +255,14 @@ fn calculate_score(
             }
         }
         if let Some(route) = route {
-            for behavior in behaviors_for_route(route, graph) {
+            let behaviors = match facts {
+                Some(facts) => facts
+                    .get(&route.pattern)
+                    .map(|facts| derived_behaviors(route, facts))
+                    .unwrap_or_default(),
+                None => behaviors_for_route(route, graph),
+            };
+            for behavior in behaviors {
                 score.behavior_count += 1;
                 if route_records
                     .iter()
@@ -278,6 +299,8 @@ fn calculate_score(
                     && (node.label.ends_with("Policy") || node.id.ends_with("Policy"))
             })
             .count(),
+        authorized_routes: facts
+            .map(|facts| facts.values().filter(|facts| facts.authorized).count()),
         held_out_matched: 0,
         held_out_compared: 0,
         held_out_skipped: 0,
@@ -461,6 +484,78 @@ fn behaviors_for_route(route: &PhpRoute, graph: &PhpGraph) -> Vec<Behavior> {
     behaviors
 }
 
+/// Behaviours of a route from what its PHP code shows: middleware, validation, `authorize`,
+/// `firstOrFail` lookups and writes that only add a missing row.
+fn derived_behaviors(route: &PhpRoute, facts: &RouteFacts) -> Vec<Behavior> {
+    let behavior = |description: &str, probe| Behavior {
+        description: description.to_owned(),
+        probe,
+    };
+    let mut behaviors = vec![Behavior {
+        description: format!(
+            "route handler {}",
+            route
+                .handler
+                .as_deref()
+                .unwrap_or("not resolved by phpgraph")
+        ),
+        probe: Probe::RequestReplayed,
+    }];
+    if facts.auth {
+        behaviors.push(behavior(
+            "auth middleware permits a signed user",
+            Probe::AuthenticatedRequest,
+        ));
+        behaviors.push(behavior(
+            "auth middleware rejects an anonymous request",
+            Probe::AnonymousRequestDenied,
+        ));
+    }
+    if facts.guest {
+        behaviors.push(behavior(
+            "guest middleware permits an anonymous request",
+            Probe::GuestRequestAllowed,
+        ));
+        behaviors.push(behavior(
+            "guest middleware redirects an authenticated user",
+            Probe::AuthenticatedGuestRedirect,
+        ));
+    }
+    if facts.validated {
+        behaviors.push(behavior(
+            "validation rejects an invalid body",
+            Probe::ValidationRejected,
+        ));
+    }
+    if facts.authorized {
+        behaviors.push(behavior(
+            "authorize permits the record's owner",
+            Probe::PolicyAllowsOwner,
+        ));
+        behaviors.push(behavior(
+            "authorize answers 403 to another user",
+            Probe::PolicyDenied403,
+        ));
+    }
+    if facts.finds_or_fails {
+        behaviors.push(behavior(
+            "the lookup resolves an existing record",
+            Probe::ExistingBinding,
+        ));
+        behaviors.push(behavior(
+            "the lookup returns 404 for an unknown key",
+            Probe::MissingBinding404,
+        ));
+    }
+    if facts.idempotent {
+        behaviors.push(behavior(
+            "the same write sent twice still succeeds",
+            Probe::RepeatedWrite,
+        ));
+    }
+    behaviors
+}
+
 fn is_authenticated_route(alias: &str) -> bool {
     matches!(alias, "dashboard" | "reports")
         || ["contacts", "organizations", "users"]
@@ -584,7 +679,23 @@ fn behavior_is_covered(behavior: &Behavior, record: &CorpusRecord, result: &Repl
                 && (300..400).contains(&status)
         }
         Probe::MissingImage404 => record.target.starts_with("/img/") && status == 404,
+        Probe::PolicyAllowsOwner => {
+            has_real_id_kind(record, &["valid", "plain"]) && (200..300).contains(&status)
+        }
+        Probe::PolicyDenied403 => has_real_id_kind(record, &["forbidden"]) && status == 403,
+        Probe::RepeatedWrite => has_real_id_kind(record, &["repeat"]) && is_success,
     }
+}
+
+/// Whether a real-id write probe of one of these kinds (`real-id-write:<split>:<kind>`) generated
+/// the record.
+fn has_real_id_kind(record: &CorpusRecord, kinds: &[&str]) -> bool {
+    record.sources.iter().any(|source| {
+        source
+            .strip_prefix("real-id-write:")
+            .and_then(|rest| rest.split_once(':'))
+            .is_some_and(|(_, kind)| kinds.contains(&kind))
+    })
 }
 
 fn query_has_key(target: &str, expected: &str) -> bool {
@@ -676,10 +787,22 @@ fn format_score(summary: &ScoreSummary, app_name: &str) -> String {
         "Kept on PHP (keep_legacy; excluded from parity, not from coverage): {}/{} matched\n",
         summary.kept_legacy_matched, summary.kept_legacy_compared
     ));
-    output.push_str(&format!(
-        "phpgraph policy classes: {}; no explicit policy 403 path is inferred\n",
-        summary.policy_nodes
-    ));
+    match summary.authorized_routes {
+        Some(routes) => output.push_str(&format!(
+            "Behaviors derived from the PHP code; routes calling authorize: {routes} (owner and 403 counted)\n"
+        )),
+        None => output.push_str(&format!(
+            "phpgraph policy classes: {}; no explicit policy 403 path is inferred\n",
+            summary.policy_nodes
+        )),
+    }
+    let proposed = proposed_keep_legacy(summary);
+    if !proposed.is_empty() {
+        output.push_str(&format!(
+            "Proposed keep_legacy (framework routes outside the app's code, counted in parity): {}; set `keep_legacy = true` on their [[routes]] entries\n",
+            proposed.join(", ")
+        ));
+    }
     output.push_str("\nPer-route scores:\n");
     for route in &summary.routes {
         if route.phpgraph_route {
@@ -731,6 +854,19 @@ fn format_score(summary: &ScoreSummary, app_name: &str) -> String {
     output
 }
 
+/// Framework routes (no phpgraph route node: the package's, not the app's) that Rust does not
+/// match yet: keeping them on PHP is the alternative to porting framework code.
+fn proposed_keep_legacy(summary: &ScoreSummary) -> Vec<&str> {
+    summary
+        .routes
+        .iter()
+        .filter(|route| {
+            !route.phpgraph_route && !route.keep_legacy && route.matched < route.compared
+        })
+        .map(|route| route.pattern.as_str())
+        .collect()
+}
+
 fn format_categories(categories: &BTreeMap<String, usize>) -> String {
     categories
         .iter()
@@ -753,7 +889,7 @@ mod tests {
 
     use futago_graph::{GraphEdge, GraphMeta, GraphNode};
 
-    use super::{CorpusRecord, PhpGraph, ReplayResult, calculate_score, format_score};
+    use super::{CorpusRecord, PhpGraph, ReplayResult, RouteFacts, calculate_score, format_score};
 
     fn graph(route: &str, alias: &str, binding: bool) -> PhpGraph {
         let mut nodes = vec![GraphNode {
@@ -837,7 +973,8 @@ mod tests {
         ];
         let kept = BTreeSet::from(["GET|HEAD /contacts".to_owned()]);
 
-        let score = calculate_score(&graph, &corpus, &results, &kept).expect("score is valid");
+        let score =
+            calculate_score(&graph, &corpus, &results, &kept, None).expect("score is valid");
 
         assert_eq!((score.held_out_matched, score.held_out_compared), (1, 1));
         assert_eq!((score.app_matched, score.app_compared), (0, 0));
@@ -851,6 +988,83 @@ mod tests {
         assert!(output.contains("GET|HEAD /contacts [kept on PHP]: parity 0/1"));
         assert!(output.contains("RealWorld PHP/Rust parity: 0/0"));
         assert!(!output.contains("Ping CRM"));
+        assert!(
+            !output.contains("Proposed keep_legacy"),
+            "/up already matches"
+        );
+    }
+
+    #[test]
+    fn mismatched_framework_routes_are_proposed_for_keep_legacy() {
+        let graph = graph("GET /contacts", "contacts", false);
+        let corpus = vec![corpus_record(
+            "csrf",
+            "GET|HEAD /sanctum/csrf-cookie",
+            "/sanctum/csrf-cookie",
+            None,
+        )];
+        let results = vec![replay_result(
+            "csrf",
+            "GET|HEAD /sanctum/csrf-cookie",
+            Some(false),
+            Some(204),
+            None,
+        )];
+
+        let score = calculate_score(&graph, &corpus, &results, &BTreeSet::new(), None)
+            .expect("score is valid");
+
+        assert!(format_score(&score, "RealWorld").contains(
+            "Proposed keep_legacy (framework routes outside the app's code, counted in parity): GET|HEAD /sanctum/csrf-cookie;"
+        ));
+    }
+
+    #[test]
+    fn json_api_behaviors_come_from_route_facts() {
+        let route = "PUT /api/articles/{slug}";
+        let graph = graph(route, "articles.update", false);
+        let facts = BTreeMap::from([(
+            route.to_owned(),
+            RouteFacts {
+                auth: true,
+                validated: true,
+                authorized: true,
+                finds_or_fails: true,
+                idempotent: true,
+                ..RouteFacts::default()
+            },
+        )]);
+        let record = |id: &str, source: &str, user_id: Option<u64>| CorpusRecord {
+            sources: vec![source.to_owned()],
+            ..corpus_record(id, route, "/api/articles/second", user_id)
+        };
+        let corpus = vec![
+            record("valid", "real-id-write:held-out:valid", Some(2)),
+            record("forbidden", "real-id-write:held-out:forbidden", Some(1)),
+            record("invalid", "validation-case:held-out", Some(2)),
+            record("anonymous", "behavior-probe:held-out:anonymous", None),
+        ];
+        let results = vec![
+            replay_result("valid", route, Some(true), Some(200), None),
+            replay_result("forbidden", route, Some(true), Some(403), None),
+            replay_result("invalid", route, Some(true), Some(422), None),
+            replay_result("anonymous", route, Some(true), Some(401), None),
+        ];
+
+        let score = calculate_score(&graph, &corpus, &results, &BTreeSet::new(), Some(&facts))
+            .expect("score is valid");
+
+        let route = score.routes.first().expect("route score exists");
+        assert_eq!(route.behavior_count, 9);
+        assert_eq!(
+            route.uncovered_behaviors,
+            [
+                "the lookup returns 404 for an unknown key",
+                "the same write sent twice still succeeds"
+            ]
+        );
+        let output = format_score(&score, "RealWorld");
+        assert!(output.contains("routes calling authorize: 1 (owner and 403 counted)"));
     }
 
     #[test]
@@ -872,8 +1086,8 @@ mod tests {
             replay_result("three", "GET|HEAD /up", Some(true), Some(200), None),
         ];
 
-        let score =
-            calculate_score(&graph, &corpus, &results, &BTreeSet::new()).expect("score is valid");
+        let score = calculate_score(&graph, &corpus, &results, &BTreeSet::new(), None)
+            .expect("score is valid");
         let route = score
             .routes
             .iter()
@@ -913,7 +1127,7 @@ mod tests {
             Some(404),
             None,
         );
-        let score = calculate_score(&graph, &[record], &[result], &BTreeSet::new())
+        let score = calculate_score(&graph, &[record], &[result], &BTreeSet::new(), None)
             .expect("score is valid");
         let route = score.routes.first().expect("route score exists");
         assert!(
@@ -956,6 +1170,7 @@ mod tests {
             )],
             &[result],
             &BTreeSet::new(),
+            None,
         )
         .expect("score is valid");
         let route = score.routes.first().expect("route score exists");
@@ -976,6 +1191,8 @@ mod tests {
         let wrong_result =
             replay_result("other", "GET|HEAD /contacts", Some(true), Some(200), None);
 
-        assert!(calculate_score(&graph, &[record], &[wrong_result], &BTreeSet::new()).is_err());
+        assert!(
+            calculate_score(&graph, &[record], &[wrong_result], &BTreeSet::new(), None).is_err()
+        );
     }
 }
