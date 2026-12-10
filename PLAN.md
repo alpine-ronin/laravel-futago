@@ -101,7 +101,17 @@ generator. `FINDINGS.md` "Plan 2, Step 7 — Second app end to end (result)" is 
 - Goal: `GET`/`POST /api/articles/{slug}/comments` and `DELETE /api/articles/{slug}/comments/{id}` served by Rust at
   parity.
 - Done when: all held-out records of these 3 routes match; spend recorded (estimate about `$5`).
-- Handoff:
+- Handoff: done 2026-12-10. All 3 routes at held-out parity with `--allow-writes`: list `2/2`, create `4/4`, delete
+  `4/4`. RealWorld held-out `56/57` (`98.2 %`; the RealWorld routes themselves `56/56`, the one miss is
+  the framework route `GET /sanctum/csrf-cookie`, not marked `keep_legacy`; the L5-Swagger routes are kept on PHP and
+  outside parity); coverage `19/19`. Spend: list `$0.77`, create `$1.14`, delete
+  `$0.67`, each in 1 attempt; step `$2.58`; plan total `$21.45` of `$35`. Commits `7abd0a1`, `63a42ea`, `de3fb73`.
+  Port runs need `PATH="$HOME/.cargo/bin:$PATH"` and
+  `FUTAGO_TEST_DATABASE_URL=postgres://pingcrm:pingcrm@127.0.0.1:5432/realworld_test`. New env gap for Step 7 in
+  `FINDINGS.md` "Plan 3, Step 6". No `crates/` change, so Ping CRM was not rescored. Files:
+  `apps/realworld-next/src/http/handlers/{comments,mod}.rs`, `src/models/{comment,mod}.rs`, `src/routes/api.rs`,
+  `tests/comments.rs`. Env is up on RealWorld. Next: Step 7, `kekkai scope clear` (by the user), then a fresh
+  `env up`, held-out replay with `--allow-writes`, `futago score`, and Ping CRM's score.
 
 ## Step 7: RealWorld result
 - Goal: measure and record the finished second app.
