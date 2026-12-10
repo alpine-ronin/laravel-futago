@@ -2,10 +2,7 @@ use std::{
     env, fs,
     io::{Read, Seek, SeekFrom, Write},
     net::{SocketAddr, TcpStream},
-    os::unix::{
-        fs::MetadataExt,
-        process::{CommandExt, ExitStatusExt},
-    },
+    os::unix::{fs::MetadataExt, process::ExitStatusExt},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread::sleep,
@@ -66,6 +63,7 @@ fn up(root: &Path, app: &AppConfig) -> anyhow::Result<()> {
         stop_next(app, state.next_pid)?;
     }
 
+    start_postgres(root)?;
     ensure_template(root, app)?;
     let elapsed = recreate_copies(root, app)?;
     report_copy_time(app, elapsed);
@@ -119,6 +117,9 @@ fn restart_apps(
     next_port: u16,
 ) -> anyhow::Result<()> {
     write_legacy_env(root, app, legacy_port)?;
+    stop_legacy_container();
+    ensure_port_free("PHP (legacy)", legacy_port)?;
+    ensure_port_free("Laravel Rust (next)", next_port)?;
     start_legacy(root, app, legacy_port)?;
     let legacy_ready = wait_for_http(
         "PHP (legacy)",
@@ -219,6 +220,28 @@ fn check(root: &Path, app: &AppConfig) -> anyhow::Result<()> {
 
     println!(
         "Isolation OK: a write in `{legacy_db}` is absent from `{next_db}` and `{template_db}`."
+    );
+    Ok(())
+}
+
+/// Starts the compose `postgres` service and waits for its health check: after a host restart
+/// the volume is there but the service is stopped.
+fn start_postgres(root: &Path) -> anyhow::Result<()> {
+    let mut command = Command::new("docker");
+    command
+        .current_dir(root)
+        .args(["compose", "up", "-d", "--wait", "postgres"]);
+    run_output(&mut command, "starting the compose `postgres` service").map(|_| ())
+}
+
+/// Refuses a port that already answers: a stale server would pass the readiness probe in place
+/// of the app about to start.
+fn ensure_port_free(name: &str, port: u16) -> anyhow::Result<()> {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    ensure!(
+        TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_err(),
+        "port {port} already answers on 127.0.0.1 before {name} starts; stop the process holding it \
+         (`ss -ltnp 'sport = :{port}'` names it) or choose another port"
     );
     Ok(())
 }
@@ -423,15 +446,15 @@ fn start_next(root: &Path, app: &AppConfig, port: u16) -> anyhow::Result<(Child,
         .try_clone()
         .with_context(|| format!("could not duplicate {}", log_path.display()))?;
 
-    let user = env::var("POSTGRES_USER").unwrap_or_else(|_| "pingcrm".to_owned());
-    let password = env::var("POSTGRES_PASSWORD").unwrap_or_else(|_| "pingcrm".to_owned());
-    let pg_port = port_env("FUTAGO_PG_PORT", 5432);
-    let database_url = format!("postgres://{user}:{password}@127.0.0.1:{pg_port}/{database}");
+    let database_url = postgres_url(&database);
 
-    // Run from the app directory so it loads its own `.env` (APP_KEY, etc.).
-    let mut command = Command::new(cargo_program());
+    // Run from the app directory so it loads its own `.env` (APP_KEY, etc.). `setsid` puts the
+    // server in its own session and process group: it outlives the caller's terminal or pipe, and
+    // `stop_next` kills the group, the `serve` child of `cargo run` included.
+    let mut command = Command::new("setsid");
     command
         .current_dir(root.join(&app.next))
+        .arg(cargo_program())
         .args([
             "run",
             "--",
@@ -450,7 +473,6 @@ fn start_next(root: &Path, app: &AppConfig, port: u16) -> anyhow::Result<(Child,
     if let Some(secret) = &secret {
         command.env("FUTAGO_IDENTITY_SECRET", secret);
     }
-    command.process_group(0);
     let child = command
         .spawn()
         .with_context(|| format!("could not start `cargo run` for {}", app.next.display()))?;
@@ -460,6 +482,14 @@ fn start_next(root: &Path, app: &AppConfig, port: u16) -> anyhow::Result<(Child,
         log_path.display()
     );
     Ok((child, log_path))
+}
+
+/// The URL of `database` on the compose PostgreSQL, with its configured user and port.
+pub(crate) fn postgres_url(database: &str) -> String {
+    let user = env::var("POSTGRES_USER").unwrap_or_else(|_| "pingcrm".to_owned());
+    let password = env::var("POSTGRES_PASSWORD").unwrap_or_else(|_| "pingcrm".to_owned());
+    let pg_port = port_env("FUTAGO_PG_PORT", 5432);
+    format!("postgres://{user}:{password}@127.0.0.1:{pg_port}/{database}")
 }
 
 fn wait_for_http(
@@ -628,7 +658,7 @@ fn load_state(root: &Path) -> Option<EnvState> {
 
 /// The cargo to start the Rust app with: rustup's proxy, which reads the toolchain file, even when
 /// `~/.cargo/bin` is not on `PATH`; then the cargo running Futago; then `cargo` from `PATH`.
-fn cargo_program() -> PathBuf {
+pub(crate) fn cargo_program() -> PathBuf {
     let cargo_home = env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
@@ -691,51 +721,75 @@ fn stop_legacy_container() {
         .output();
 }
 
-fn stop_next(app: &AppConfig, pid: u32) -> anyhow::Result<()> {
-    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
-    if !proc_dir.exists() {
+/// Stops the server's process group (its session, started by `setsid`), `cargo run` and the
+/// `serve` child alike, even when `cargo` already exited and left the child behind.
+fn stop_next(app: &AppConfig, group: u32) -> anyhow::Result<()> {
+    // Only signal a group that still holds our `cargo run` or the Rust app's binary: the id
+    // may have been reused since the state file was written.
+    if !group_members(group)
+        .into_iter()
+        .any(|pid| is_next_process(app, pid))
+    {
         return Ok(());
     }
+    for signal in ["-TERM", "-KILL"] {
+        let _ = Command::new("kill")
+            .args([signal, "--", &format!("-{group}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        for _ in 0..50 {
+            if group_members(group).is_empty() {
+                return Ok(());
+            }
+            sleep(Duration::from_millis(100));
+        }
+    }
+    bail!("the Laravel Rust process group {group} survived SIGKILL")
+}
 
-    // Only signal a process that still looks like our `cargo run` group of the Rust app.
-    let command = fs::read_to_string(proc_dir.join("comm")).unwrap_or_default();
-    let args = fs::read(proc_dir.join("cmdline")).unwrap_or_default();
+/// Live processes (zombies left out) whose process group is `group`.
+fn group_members(group: u32) -> Vec<u32> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| process_group_of(&stat))
+                .is_some_and(|(state, pgrp)| pgrp == group && state != 'Z')
+        })
+        .collect()
+}
+
+/// The state and process group of a `/proc/<pid>/stat` line: the fields after the command name,
+/// which can itself hold spaces and parentheses.
+fn process_group_of(stat: &str) -> Option<(char, u32)> {
+    let mut fields = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    fields.next()?;
+    Some((state, fields.next()?.parse().ok()?))
+}
+
+fn is_next_process(app: &AppConfig, pid: u32) -> bool {
+    let command = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    let command = command.trim();
+    let args = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
     let args = String::from_utf8_lossy(&args);
     let binary = app
         .next
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let next = app.next.to_string_lossy();
-    let is_ours = command.trim() == "cargo"
-        || (!binary.is_empty() && binary.starts_with(command.trim()) && !command.trim().is_empty())
-        || args.contains(next.as_ref());
-    if !is_ours {
-        return Ok(());
-    }
-
-    let _ = Command::new("kill")
-        .args(["-TERM", "--", &format!("-{pid}")])
-        .status();
-    let _ = Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .status();
-    for _ in 0..20 {
-        if !proc_dir.exists() {
-            return Ok(());
-        }
-        sleep(Duration::from_millis(100));
-    }
-    let _ = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{pid}")])
-        .status();
-    let _ = Command::new("kill")
-        .args(["-KILL", &pid.to_string()])
-        .status();
-    Ok(())
+    command == "cargo"
+        || (!command.is_empty() && !binary.is_empty() && binary.starts_with(command))
+        || args.contains(app.next.to_string_lossy().as_ref())
 }
 
-fn database_exists(root: &Path, database: &str) -> anyhow::Result<bool> {
+pub(crate) fn database_exists(root: &Path, database: &str) -> anyhow::Result<bool> {
     Ok(psql(
         root,
         "postgres",
@@ -848,7 +902,14 @@ fn flag_env(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{legacy_env, set_env_line};
+    use super::{legacy_env, process_group_of, set_env_line};
+
+    #[test]
+    fn reads_the_state_and_group_of_a_proc_stat_line() {
+        let stat = "4242 (realworld (next)) S 1 4200 4200 0 -1 4194560 0 0";
+        assert_eq!(process_group_of(stat), Some(('S', 4200)));
+        assert_eq!(process_group_of("4242 (cargo) Z 1"), None);
+    }
 
     #[test]
     fn legacy_env_turns_debug_off() {

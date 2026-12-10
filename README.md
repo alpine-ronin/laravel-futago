@@ -153,10 +153,9 @@ In this installation, `kekkai check_changes` does not exist; `kekkai check` is t
 
 The command can trigger paid LLM calls: ask for permission before running it. Its cost and the last diff are kept per run under `.futago/ports/` in timestamped `.json` and `.diff` files; a failure at the cap leaves these artefacts available.
 
-The `apps/next` tests refresh their database. Provide a dedicated PostgreSQL database whose name contains `test`; never use the shared `pingcrm` database:
+The `apps/next` tests refresh their database. `futago port` uses the `[app]` `test_database` on the compose PostgreSQL (`futago_test` for Ping CRM, `realworld_test` for RealWorld), or `FUTAGO_TEST_DATABASE_URL` when it is set; the name must contain `test`, never the shared `pingcrm` database. Before any LLM call, the command stops and names what is missing: `cargo` not on `PATH` (the agent and the checks run it; add rustup's `~/.cargo/bin`), or a test database that does not exist. After a ready attempt it also runs `cargo fmt --check` on the Rust files the port added or changed (scaffold files it did not touch are left out):
 
 ```sh
-export FUTAGO_TEST_DATABASE_URL='postgres://pingcrm:pingcrm@127.0.0.1:5432/futago_test'
 cargo run -p futago-cli -- port 'GET /contacts'
 ```
 
@@ -204,8 +203,10 @@ FUTAGO_CONFIG=.futago/env/futago.toml cargo run -p futago-proxy
 ```sh
 cargo run -p futago-cli -- env check   # identical copies + write isolation
 cargo run -p futago-cli -- env reset   # recreate the copies and restart the apps
-cargo run -p futago-cli -- env down    # stop the PHP container and the Rust process
+cargo run -p futago-cli -- env down    # stop the PHP container and the Rust process group
 ```
+
+`env up` starts the compose `postgres` service and waits for its health check. Before starting either app it refuses a PHP or Rust port that already answers, naming the port, so a stale server cannot pass the readiness probe. The Rust app runs under `setsid`, in its own session and process group: it survives the caller's terminal or a piped output, and `env down` or `env reset` kill the whole group (`cargo run` and its `serve` child), only when a process of the group is still the Rust app's.
 
 ### Another app: the `[app]` section
 
@@ -217,6 +218,7 @@ name = "Ping CRM"                 # app name in `futago score` output
 legacy = "apps/legacy"            # PHP app; phpgraph output in <legacy>/phpgraph-out
 next = "apps/next"                # Laravel Rust app (its Cargo.lock gives the laravel-rust version)
 database = "pingcrm"              # seeded source; copies are <database>_template, _legacy, _next
+test_database = "futago_test"    # refreshed by the Laravel Rust tests during `futago port`
 ready_path = "/login"             # PHP readiness probe of `env up`
 check_tables = ["users", "contacts", "organizations", "accounts"]   # compared by `env check`
 identity = true                   # FUTAGO_IDENTITY_SECRET required in <legacy>/.env

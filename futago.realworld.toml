@@ -6,6 +6,8 @@ name = "RealWorld"
 legacy = "apps/realworld-legacy"
 next = "apps/realworld-next"
 database = "realworld"
+# Refreshed by the Laravel Rust tests during `futago port` (FUTAGO_TEST_DATABASE_URL overrides it).
+test_database = "realworld_test"
 ready_path = "/api/tags"
 check_tables = ["users", "articles", "comments", "tags", "article_tag", "article_favorite", "author_follower"]
 # JWT in a header, no Laravel session: the proxy identity secret does not apply.

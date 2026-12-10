@@ -24,7 +24,9 @@ const RUNNER_PATHS: [&str; 3] = [
 pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
     let root = env::current_dir().context("could not determine the current directory")?;
     let app = AppConfig::load()?;
-    let test_database_url = test_database_url()?;
+    // Both stop a port before any LLM spend: the agent and the checks run `cargo` and the tests.
+    ensure_cargo_on_path(env::var_os("PATH").as_deref())?;
+    let test_database_url = test_database_url(&root, &app)?;
     let analysis = load_route(&root, &app, route)?;
     crate::assess::ensure_route_decided(&root, route)?;
     let targets = route_scope(&root, &app, &analysis)?;
@@ -591,6 +593,18 @@ fn mcp_config_for_app(
 
 fn verify_candidate(root: &Path, app: &AppConfig, test_database_url: &str) -> anyhow::Result<()> {
     let app_directory = root.join(&app.next);
+    let changed = changed_rust_files(root, &app.next)?;
+    let unformatted = unformatted_files(&app_directory, &changed)?;
+    ensure!(
+        unformatted.is_empty(),
+        "cargo fmt --check failed on the port's files (run `cargo fmt` in {}): {}",
+        app.next.display(),
+        unformatted
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     let test_output = Command::new("cargo")
         .current_dir(&app_directory)
         .arg("test")
@@ -626,15 +640,86 @@ fn verify_candidate(root: &Path, app: &AppConfig, test_database_url: &str) -> an
     Ok(())
 }
 
-fn test_database_url() -> anyhow::Result<String> {
-    let url = env::var("FUTAGO_TEST_DATABASE_URL").context(
-        "set FUTAGO_TEST_DATABASE_URL to an isolated PostgreSQL test database; the Laravel Rust app refreshes its database during tests",
-    )?;
+/// The `[app]` test database on the compose PostgreSQL, unless `FUTAGO_TEST_DATABASE_URL` names one.
+fn test_database_url(root: &Path, app: &AppConfig) -> anyhow::Result<String> {
+    let url = match env::var("FUTAGO_TEST_DATABASE_URL") {
+        Ok(url) => url,
+        Err(_) => {
+            ensure!(
+                crate::environment::database_exists(root, &app.test_database)?,
+                "test database `{}` (`test_database` in [app]) does not exist on the compose PostgreSQL; create it or set FUTAGO_TEST_DATABASE_URL",
+                app.test_database
+            );
+            crate::environment::postgres_url(&app.test_database)
+        }
+    };
     ensure!(
         is_test_database_url(&url),
-        "FUTAGO_TEST_DATABASE_URL must be a PostgreSQL URL whose database name contains `test`; do not use the shared `pingcrm` database"
+        "the test database (`test_database` in [app], or FUTAGO_TEST_DATABASE_URL) must be a PostgreSQL database whose name contains `test`; the Laravel Rust tests refresh it"
     );
     Ok(url)
+}
+
+fn ensure_cargo_on_path(path: Option<&std::ffi::OsStr>) -> anyhow::Result<()> {
+    let found = path.is_some_and(|path| {
+        env::split_paths(path).any(|directory| directory.join("cargo").is_file())
+    });
+    ensure!(
+        found,
+        "`cargo` is not on PATH: the port agent and its checks run it; add rustup's `~/.cargo/bin` to PATH"
+    );
+    Ok(())
+}
+
+/// The Rust files under `next` the port added or changed: the tree was clean when it started.
+fn changed_rust_files(root: &Path, next: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(["status", "--porcelain", "--untracked-files=all", "--"])
+        .arg(next)
+        .output()
+        .context("could not list the port's changed files")?;
+    ensure!(
+        output.status.success(),
+        "git status failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.starts_with(" D") && !line.starts_with("D "))
+        .filter_map(|line| line.get(3..))
+        .map(|path| path.rsplit(" -> ").next().unwrap_or(path))
+        .filter(|path| path.ends_with(".rs"))
+        .map(|path| root.join(path))
+        .collect())
+}
+
+/// The files of `changed` that `cargo fmt --check` would rewrite. Files the port did not touch
+/// are left out: a scaffold file that is not `rustfmt`-clean must not fail every port.
+fn unformatted_files(app_directory: &Path, changed: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
+    let output = Command::new(crate::environment::cargo_program())
+        .current_dir(app_directory)
+        .args(["fmt", "--check", "--", "--files-with-diff"])
+        .output()
+        .with_context(|| {
+            format!(
+                "could not run `cargo fmt --check` in {}",
+                app_directory.display()
+            )
+        })?;
+    let listed = String::from_utf8_lossy(&output.stdout);
+    let listed = listed.lines().map(Path::new).collect::<Vec<_>>();
+    ensure!(
+        output.status.success() || !listed.is_empty(),
+        "cargo fmt --check failed in {}: {}",
+        app_directory.display(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(changed
+        .iter()
+        .filter(|path| listed.contains(&path.as_path()))
+        .cloned()
+        .collect())
 }
 
 fn is_test_database_url(url: &str) -> bool {
@@ -872,15 +957,18 @@ struct PortAttemptReport {
 mod tests {
     use std::{
         collections::BTreeMap,
+        env, fs,
         path::{Path, PathBuf},
+        time::{SystemTime, UNIX_EPOCH},
     };
 
     use futago_graph::{GraphNode, RouteAnalysis};
 
     use super::{
-        AppConfig, agent_prompt, blocking_changes, inertia_component_for_action, inertia_page_path,
-        is_blocked, is_ready, is_test_database_url, mcp_config_for_app, parse_agent_response,
-        route_scope, route_slug,
+        AppConfig, agent_prompt, blocking_changes, ensure_cargo_on_path,
+        inertia_component_for_action, inertia_page_path, is_blocked, is_ready,
+        is_test_database_url, mcp_config_for_app, parse_agent_response, route_scope, route_slug,
+        unformatted_files,
     };
 
     fn route_analysis(route: &str, controller: &str, handler: &str) -> RouteAnalysis {
@@ -968,6 +1056,61 @@ mod tests {
             "You've hit your 5-hour limit · resets 7:30pm (Europe/Paris)"
         ));
         assert!(!is_blocked("The relevant test failed and needs a code fix"));
+    }
+
+    #[test]
+    fn refuses_a_path_without_cargo() {
+        let directory = scratch_directory("no-cargo");
+        let error = ensure_cargo_on_path(Some(directory.as_os_str())).unwrap_err();
+        assert!(error.to_string().contains("`cargo` is not on PATH"));
+        assert!(ensure_cargo_on_path(None).is_err());
+        fs::write(directory.join("cargo"), "").unwrap();
+        ensure_cargo_on_path(Some(directory.as_os_str())).unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn fails_a_changed_file_that_is_not_rustfmt_clean() {
+        let directory = scratch_directory("fmt");
+        fs::create_dir_all(directory.join("src")).unwrap();
+        fs::write(
+            directory.join("Cargo.toml"),
+            "[package]\nname = \"fmt-probe\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        fs::write(
+            directory.join("src/lib.rs"),
+            "mod generated;\nmod scaffold;\n",
+        )
+        .unwrap();
+        let generated = directory.join("src/generated.rs");
+        let scaffold = directory.join("src/scaffold.rs");
+        fs::write(&generated, "pub fn  answer( )->u8{42}\n").unwrap();
+        fs::write(&scaffold, "pub fn  scaffold( ){}\n").unwrap();
+
+        let unformatted = unformatted_files(&directory, std::slice::from_ref(&generated)).unwrap();
+        assert_eq!(unformatted, vec![generated.clone()]);
+
+        fs::write(&generated, "pub fn answer() -> u8 {\n    42\n}\n").unwrap();
+        assert!(
+            unformatted_files(&directory, &[generated])
+                .unwrap()
+                .is_empty()
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn scratch_directory(name: &str) -> PathBuf {
+        let directory = env::temp_dir().join(format!(
+            "futago-port-{name}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        directory
     }
 
     #[test]

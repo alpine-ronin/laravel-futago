@@ -34,7 +34,13 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   process on the port and no orphan; `futago port` without `cargo` on `PATH`, or without the test database URL,
   stops with the missing name before any LLM call; a non-`rustfmt`-clean generated file fails the port checks (unit
   test); Ping CRM `81/81`, RealWorld routes `56/56`. Spend `$0`.
-- Handoff:
+- Handoff: done 2026-12-10, spend `$0` (plan total `$0` of `$40`). All "Done when" checks met live; details in
+  `FINDINGS.md` "Plan 4, Step 1". Files: `crates/futago-cli/src/{environment,port,app}.rs`, `futago.realworld.toml`
+  (`test_database = "realworld_test"`), `README.md`. Decisions: the port's fmt check covers only the files the port
+  changed, because 5 `apps/realworld-next` scaffold files are not `rustfmt`-clean (to fix in Step 3); `[app]
+  test_database` (a name on the compose PostgreSQL) replaces the required `FUTAGO_TEST_DATABASE_URL`, which still
+  overrides it. Ping CRM `81/81`, RealWorld routes `56/56`, 175 workspace tests. Env is up on RealWorld. Next: Step 2,
+  starting with the `createdAt`/`updatedAt` tolerance in the comparison.
 
 ## Step 2: Comparison, score and corpus for JSON APIs
 - Goal: the numbers mean the same on a JSON API as on an Inertia app.

@@ -25,6 +25,9 @@ pub(crate) struct AppConfig {
     /// Seeded source database; the environment copies it to `<database>_template`,
     /// `<database>_legacy` and `<database>_next`.
     pub(crate) database: String,
+    /// Database the Laravel Rust tests refresh during `futago port`, on the compose PostgreSQL;
+    /// `FUTAGO_TEST_DATABASE_URL` overrides it.
+    pub(crate) test_database: String,
     /// Path probed on the PHP application to know it is ready.
     pub(crate) ready_path: String,
     /// Tables whose row counts `futago env check` compares between the copies.
@@ -81,6 +84,7 @@ impl Default for AppConfig {
             legacy: PathBuf::from("apps/legacy"),
             next: PathBuf::from("apps/next"),
             database: "pingcrm".to_owned(),
+            test_database: "futago_test".to_owned(),
             ready_path: "/login".to_owned(),
             check_tables: ["users", "contacts", "organizations", "accounts"]
                 .map(str::to_owned)
@@ -139,6 +143,11 @@ impl AppConfig {
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'),
             "database `{}` must use lowercase ASCII letters, digits or `_`",
             app.database
+        );
+        ensure!(
+            is_identifier(&app.test_database),
+            "test_database `{}` must use ASCII letters, digits or `_`",
+            app.test_database
         );
         for table in &app.check_tables {
             ensure!(
