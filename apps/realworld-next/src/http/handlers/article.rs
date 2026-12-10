@@ -703,10 +703,10 @@ struct FavoritesCount {
 
 /// `ArticleResource` with its `ProfileResource` author. The relations PHP lazy-loads per article
 /// are loaded here for the whole page at once.
-struct ArticleResource;
+pub(crate) struct ArticleResource;
 
 impl ArticleResource {
-    async fn collect(
+    pub(crate) async fn collect(
         articles: Vec<Article>,
         viewer: Option<&User>,
     ) -> laravel::Result<Vec<Map<String, Value>>> {
