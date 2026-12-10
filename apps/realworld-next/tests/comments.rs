@@ -245,6 +245,130 @@ async fn listing_an_article_without_comments_returns_an_empty_list(app: Applicat
 }
 
 #[laravel::test(app = create)]
+async fn creating_a_comment_stores_it_and_answers_the_comment_resource(app: Application) {
+    let author = create_user("futago.cmt-new-author").await;
+    let commenter = create_user("futago.cmt-new-commenter").await;
+    let article = create_article(&author).await;
+
+    let response = app
+        .post(format!("/api/articles/{}/comments", article.slug))
+        .header("Accept", "application/json")
+        .header("Authorization", format!("Token {}", token(commenter.id)))
+        .json(json!({ "comment": { "body": "  A new comment  " } }))
+        .await;
+    response.assert_status(201);
+
+    let body = response.json();
+    assert_eq!(
+        body.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["comment"]
+    );
+    let comment = &body["comment"];
+    assert_eq!(
+        comment.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["id", "createdAt", "updatedAt", "body", "author"]
+    );
+    assert_eq!(
+        comment["author"],
+        json!({
+            "username": commenter.username,
+            "bio": "A bio",
+            "image": null,
+            "following": false,
+        })
+    );
+    assert_eq!(comment["body"], json!("A new comment"));
+    // Eloquent stores whole seconds, so the microseconds are zero.
+    let created_at = comment["createdAt"].as_str().expect("a createdAt date");
+    assert!(created_at.ends_with(".000000Z"), "{created_at}");
+    assert_eq!(comment["updatedAt"], comment["createdAt"]);
+
+    let id = comment["id"].as_i64().expect("a comment id");
+    let (article_id, author_id) = (article.id, commenter.id);
+    let stored = db::query!(
+        "select count(*) from comments where id = {id} and article_id = {article_id} \
+         and author_id = {author_id} and body = 'A new comment'"
+    )
+    .scalar::<i64>()
+    .await
+    .unwrap();
+    assert_eq!(stored, Some(1));
+
+    delete_user(commenter.id).await;
+    delete_user(author.id).await;
+}
+
+#[laravel::test(app = create)]
+async fn creating_a_comment_requires_authentication_before_validation(app: Application) {
+    let unauthenticated = json!({ "message": "Unauthenticated." });
+
+    app.post("/api/articles/futago-missing-article/comments")
+        .header("Accept", "application/json")
+        .json(json!({ "comment": {} }))
+        .await
+        .assert_status(401)
+        .assert_exact_json(unauthenticated.clone());
+
+    app.post("/api/articles/futago-missing-article/comments")
+        .header("Accept", "application/json")
+        .header("Authorization", "Token not-a-valid-jwt")
+        .json(json!({ "comment": {} }))
+        .await
+        .assert_status(401)
+        .assert_exact_json(unauthenticated);
+}
+
+#[laravel::test(app = create)]
+async fn creating_a_comment_validates_the_body_before_finding_the_article(app: Application) {
+    let viewer = create_user("futago.cmt-invalid").await;
+    let required = json!({
+        "message": "The body field is required.",
+        "errors": { "body": ["The body field is required."] },
+    });
+
+    for payload in [
+        json!({}),
+        json!({ "comment": "A string" }),
+        json!({ "comment": { "body": "   " } }),
+        json!({ "comment": { "body": null } }),
+    ] {
+        app.post("/api/articles/futago-missing-article/comments")
+            .header("Accept", "application/json")
+            .header("Authorization", format!("Token {}", token(viewer.id)))
+            .json(payload)
+            .await
+            .assert_status(422)
+            .assert_exact_json(required.clone());
+    }
+
+    for payload in [
+        json!({ "comment": { "body": 12 } }),
+        json!({ "comment": { "body": ["A list"] } }),
+    ] {
+        app.post("/api/articles/futago-missing-article/comments")
+            .header("Accept", "application/json")
+            .header("Authorization", format!("Token {}", token(viewer.id)))
+            .json(payload)
+            .await
+            .assert_status(422)
+            .assert_exact_json(json!({
+                "message": "The body must be a string.",
+                "errors": { "body": ["The body must be a string."] },
+            }));
+    }
+
+    app.post("/api/articles/futago-missing-article/comments")
+        .header("Accept", "application/json")
+        .header("Authorization", format!("Token {}", token(viewer.id)))
+        .json(json!({ "comment": { "body": "Valid" } }))
+        .await
+        .assert_status(404)
+        .assert_exact_json(json!({ "message": "Resource not found." }));
+
+    delete_user(viewer.id).await;
+}
+
+#[laravel::test(app = create)]
 async fn listing_comments_of_a_missing_article_returns_not_found(app: Application) {
     app.get("/api/articles/futago-missing-article/comments")
         .header("Accept", "application/json")

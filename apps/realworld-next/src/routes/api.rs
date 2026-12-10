@@ -22,6 +22,9 @@ pub fn routes(route: &mut Router) {
         .middleware(Authenticate::via::<JwtGuard>());
     route.get("/articles/{slug}/comments", comments::list);
     route
+        .post("/articles/{slug}/comments", comments::create)
+        .middleware(Authenticate::via::<JwtGuard>());
+    route
         .post("/articles/{slug}/favorite", favorites::add)
         .middleware(Authenticate::via::<JwtGuard>());
     route

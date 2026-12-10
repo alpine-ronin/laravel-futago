@@ -3,15 +3,18 @@ use std::collections::{HashMap, HashSet};
 use laravel::auth::RequestGuard;
 use laravel::db;
 use laravel::http::StatusCode;
+use laravel::model::create;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value};
 
 use crate::http::guards::JwtGuard;
-use crate::models::{Article, User};
+use crate::http::requests::new_user::wrapped_input;
+use crate::http::requests::validation::{ValidationErrorResponse, ValidationErrors};
+use crate::models::{Article, Comment, User};
 
 #[derive(db::FromRow)]
-struct Comment {
+struct CommentRow {
     id: i64,
     author_id: i64,
     body: String,
@@ -41,7 +44,7 @@ pub async fn list(
         "select id, author_id, body, created_at, updated_at from comments \
          where article_id = {article_id}"
     )
-    .select_as::<Comment>()
+    .select_as::<CommentRow>()
     .await?;
 
     let author_ids: Vec<i64> = comments
@@ -116,6 +119,75 @@ pub async fn list(
     body.insert("comments".to_owned(), Value::Array(resources));
 
     Ok(Json(body).into_response())
+}
+
+/// `CommentsController::create()`: validates `NewCommentRequest` before the controller runs, then
+/// answers `404` for an unknown slug, else stores the `auth:api` user's comment and answers `201`
+/// with `CommentResource`.
+pub async fn create(
+    Authenticated(viewer): Authenticated<User>,
+    Params(slug): Params<String>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let data = wrapped_input(&request, "comment");
+    // `body` is `required|string`; a failed `required` skips `string`.
+    let mut errors = ValidationErrors::default();
+    let comment_body = match errors.required(&data, "body") {
+        Some(Value::String(body)) => body.clone(),
+        Some(_) => {
+            errors.add("body", "The body must be a string.");
+            return Ok(ValidationErrorResponse::from(errors).into_response());
+        }
+        None => return Ok(ValidationErrorResponse::from(errors).into_response()),
+    };
+
+    let Some(article) = Article::query()
+        .filter(Article::slug.eq(slug))
+        .first()
+        .await?
+    else {
+        return Ok(model_not_found());
+    };
+
+    // Eloquent formats fresh timestamps with the PostgreSQL grammar's `Y-m-d H:i:s`.
+    let now = Timestamp::from_second(laravel::now().timestamp().as_second())
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+    let comment = create!(Comment {
+        article_id: article.id,
+        author_id: viewer.id,
+        body: comment_body,
+        created_at: now,
+        updated_at: now,
+    })
+    .await?;
+
+    // `$comment->author` is the viewer, so `ProfileResource` always has `following`.
+    let viewer_id = viewer.id;
+    let following = db::query!(
+        "select exists(select 1 from author_follower \
+         where author_id = {viewer_id} and follower_id = {viewer_id})"
+    )
+    .scalar::<bool>()
+    .await?
+    .unwrap_or(false);
+
+    let mut profile = Map::new();
+    profile.insert("username".to_owned(), Value::from(viewer.username));
+    profile.insert("bio".to_owned(), Value::from(viewer.bio));
+    profile.insert("image".to_owned(), Value::from(viewer.image));
+    profile.insert("following".to_owned(), Value::from(following));
+
+    let mut resource = Map::new();
+    resource.insert("id".to_owned(), Value::from(comment.id));
+    resource.insert("createdAt".to_owned(), json_date(comment.created_at));
+    resource.insert("updatedAt".to_owned(), json_date(comment.updated_at));
+    resource.insert("body".to_owned(), Value::from(comment.body));
+    resource.insert("author".to_owned(), Value::Object(profile));
+
+    let mut body = Map::new();
+    body.insert("comment".to_owned(), Value::Object(resource));
+
+    Ok((StatusCode::CREATED, Json(body)).into_response())
 }
 
 /// `Model::serializeDate()`: Carbon's `toJSON()`, in UTC with microseconds.
