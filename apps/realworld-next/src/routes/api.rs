@@ -2,7 +2,7 @@ use laravel::auth::Authenticate;
 use laravel::prelude::*;
 
 use crate::http::guards::JwtGuard;
-use crate::http::handlers::{article, auth, favorites, profile, tags, user};
+use crate::http::handlers::{article, auth, comments, favorites, profile, tags, user};
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
 pub fn routes(route: &mut Router) {
@@ -20,6 +20,7 @@ pub fn routes(route: &mut Router) {
     route
         .delete("/articles/{slug}", article::delete)
         .middleware(Authenticate::via::<JwtGuard>());
+    route.get("/articles/{slug}/comments", comments::list);
     route
         .post("/articles/{slug}/favorite", favorites::add)
         .middleware(Authenticate::via::<JwtGuard>());
