@@ -190,6 +190,92 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(body)).into_response())
 }
 
+/// `CommentsController::delete()`: `404` for an unknown slug or a comment of another article,
+/// `403` unless `CommentPolicy::delete()` finds the `auth:api` user is the comment's author.
+pub async fn delete(
+    Authenticated(viewer): Authenticated<User>,
+    Params((slug, id)): Params<(String, String)>,
+) -> laravel::Result<Response> {
+    let Some(article) = Article::query()
+        .filter(Article::slug.eq(slug))
+        .first()
+        .await?
+    else {
+        return Ok(model_not_found());
+    };
+
+    // `$article->comments()->findOrFail((int) $id)`.
+    let Some(comment) = Comment::query()
+        .filter(Comment::article_id.eq(article.id))
+        .filter(Comment::id.eq(php_int(&id)))
+        .first()
+        .await?
+    else {
+        return Ok(model_not_found());
+    };
+
+    if comment.author_id != viewer.id {
+        let mut body = Map::new();
+        body.insert(
+            "message".to_owned(),
+            Value::from("This action is unauthorized."),
+        );
+        return Ok((StatusCode::FORBIDDEN, Json(body)).into_response());
+    }
+
+    comment.delete().await?;
+
+    let mut body = Map::new();
+    body.insert("message".to_owned(), Value::from("Comment deleted."));
+
+    Ok(Json(body).into_response())
+}
+
+/// PHP's `(int)` cast of a string: the leading numeric part, else `0`. A float or an integer too
+/// large for `int` goes through `zend_dval_to_lval_cap()`, which saturates.
+fn php_int(value: &str) -> i64 {
+    let value = value.trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C']);
+    let bytes = value.as_bytes();
+    let digits_from = |start: usize| {
+        bytes[start..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count()
+            + start
+    };
+
+    let sign = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    let integer_end = digits_from(sign);
+    let mut end = integer_end;
+    let mut is_float = false;
+    if bytes.get(end) == Some(&b'.') {
+        let fraction_end = digits_from(end + 1);
+        if fraction_end > end + 1 || integer_end > sign {
+            end = fraction_end;
+            is_float = true;
+        }
+    }
+    if end == sign {
+        return 0;
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let exponent_sign = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+        let exponent_end = digits_from(end + 1 + exponent_sign);
+        if exponent_end > end + 1 + exponent_sign {
+            end = exponent_end;
+            is_float = true;
+        }
+    }
+
+    let number = &value[..end];
+    match is_float {
+        false => number
+            .parse::<i64>()
+            .unwrap_or_else(|_| number.parse::<f64>().map_or(0, |float| float as i64)),
+        true => number.parse::<f64>().map_or(0, |float| float as i64),
+    }
+}
+
 /// `Model::serializeDate()`: Carbon's `toJSON()`, in UTC with microseconds.
 fn json_date(timestamp: Option<Timestamp>) -> Value {
     timestamp.map_or(Value::Null, |timestamp| {

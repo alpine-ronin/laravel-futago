@@ -25,6 +25,9 @@ pub fn routes(route: &mut Router) {
         .post("/articles/{slug}/comments", comments::create)
         .middleware(Authenticate::via::<JwtGuard>());
     route
+        .delete("/articles/{slug}/comments/{id}", comments::delete)
+        .middleware(Authenticate::via::<JwtGuard>());
+    route
         .post("/articles/{slug}/favorite", favorites::add)
         .middleware(Authenticate::via::<JwtGuard>());
     route

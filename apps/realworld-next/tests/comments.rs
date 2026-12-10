@@ -183,7 +183,11 @@ async fn listing_comments_without_auth_omits_following(app: Application) {
         .header("Authorization", "Token not-a-valid-jwt")
         .await;
     guest.assert_ok();
-    assert!(guest.json()["comments"][0]["author"].get("following").is_none());
+    assert!(
+        guest.json()["comments"][0]["author"]
+            .get("following")
+            .is_none()
+    );
 
     delete_user(commenter.id).await;
     delete_user(author.id).await;
@@ -366,6 +370,111 @@ async fn creating_a_comment_validates_the_body_before_finding_the_article(app: A
         .assert_exact_json(json!({ "message": "Resource not found." }));
 
     delete_user(viewer.id).await;
+}
+
+async fn comment_exists(id: i64) -> bool {
+    db::query!("select exists(select 1 from comments where id = {id})")
+        .scalar::<bool>()
+        .await
+        .unwrap()
+        .unwrap_or(false)
+}
+
+#[laravel::test(app = create)]
+async fn deleting_a_comment_removes_it_for_its_author(app: Application) {
+    let author = create_user("futago.cmt-del-author").await;
+    let commenter = create_user("futago.cmt-del-commenter").await;
+    let article = create_article(&author).await;
+    let first = create_comment(&article, &commenter, "First").await;
+    let second = create_comment(&article, &commenter, "Second").await;
+
+    app.delete(format!("/api/articles/{}/comments/{first}", article.slug))
+        .header("Accept", "application/json")
+        .header("Authorization", format!("Token {}", token(commenter.id)))
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({ "message": "Comment deleted." }));
+    assert!(!comment_exists(first).await);
+    assert!(comment_exists(second).await);
+
+    // `(int) $id` keeps the leading number of the parameter.
+    app.delete(format!(
+        "/api/articles/{}/comments/{second}abc",
+        article.slug
+    ))
+    .header("Accept", "application/json")
+    .header("Authorization", format!("Token {}", token(commenter.id)))
+    .await
+    .assert_ok()
+    .assert_exact_json(json!({ "message": "Comment deleted." }));
+    assert!(!comment_exists(second).await);
+
+    delete_user(commenter.id).await;
+    delete_user(author.id).await;
+}
+
+#[laravel::test(app = create)]
+async fn deleting_another_users_comment_is_forbidden(app: Application) {
+    let author = create_user("futago.cmt-del-owner").await;
+    let commenter = create_user("futago.cmt-del-other").await;
+    let article = create_article(&author).await;
+    let comment = create_comment(&article, &commenter, "Not yours").await;
+
+    // Even the article's author may not delete someone else's comment.
+    app.delete(format!("/api/articles/{}/comments/{comment}", article.slug))
+        .header("Accept", "application/json")
+        .header("Authorization", format!("Token {}", token(author.id)))
+        .await
+        .assert_status(403)
+        .assert_exact_json(json!({ "message": "This action is unauthorized." }));
+    assert!(comment_exists(comment).await);
+
+    delete_user(commenter.id).await;
+    delete_user(author.id).await;
+}
+
+#[laravel::test(app = create)]
+async fn deleting_a_comment_finds_it_only_on_its_article(app: Application) {
+    let author = create_user("futago.cmt-del-missing").await;
+    let article = create_article(&author).await;
+    let other_article = create_article(&author).await;
+    let comment = create_comment(&other_article, &author, "Elsewhere").await;
+    let not_found = json!({ "message": "Resource not found." });
+
+    for path in [
+        format!("/api/articles/futago-missing-article/comments/{comment}"),
+        format!("/api/articles/{}/comments/{comment}", article.slug),
+        format!("/api/articles/{}/comments/not-a-number", other_article.slug),
+        format!("/api/articles/{}/comments/0", other_article.slug),
+    ] {
+        app.delete(path)
+            .header("Accept", "application/json")
+            .header("Authorization", format!("Token {}", token(author.id)))
+            .await
+            .assert_status(404)
+            .assert_exact_json(not_found.clone());
+    }
+    assert!(comment_exists(comment).await);
+
+    delete_user(author.id).await;
+}
+
+#[laravel::test(app = create)]
+async fn deleting_a_comment_requires_authentication_first(app: Application) {
+    let unauthenticated = json!({ "message": "Unauthenticated." });
+
+    app.delete("/api/articles/futago-missing-article/comments/1")
+        .header("Accept", "application/json")
+        .await
+        .assert_status(401)
+        .assert_exact_json(unauthenticated.clone());
+
+    app.delete("/api/articles/futago-missing-article/comments/1")
+        .header("Accept", "application/json")
+        .header("Authorization", "Token not-a-valid-jwt")
+        .await
+        .assert_status(401)
+        .assert_exact_json(unauthenticated);
 }
 
 #[laravel::test(app = create)]
