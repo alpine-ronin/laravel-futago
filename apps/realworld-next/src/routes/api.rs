@@ -23,6 +23,9 @@ pub fn routes(route: &mut Router) {
     route
         .post("/articles/{slug}/favorite", favorites::add)
         .middleware(Authenticate::via::<JwtGuard>());
+    route
+        .delete("/articles/{slug}/favorite", favorites::remove)
+        .middleware(Authenticate::via::<JwtGuard>());
     route.get("/profiles/{username}", profile::show);
     route
         .post("/profiles/{username}/follow", profile::follow)

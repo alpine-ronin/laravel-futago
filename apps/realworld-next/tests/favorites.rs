@@ -226,3 +226,107 @@ async fn favoriting_a_missing_article_returns_not_found(app: Application) {
 
     delete_user(viewer.id).await;
 }
+
+#[laravel::test(app = create)]
+async fn unfavoriting_removes_only_the_viewers_favorite_and_answers_the_article(app: Application) {
+    let author = create_user("futago.unfav-author").await;
+    let viewer = create_user("futago.unfav-viewer").await;
+    let fan = create_user("futago.unfav-fan").await;
+    let article = create_article(&author).await;
+    let (article_id, fan_id, viewer_id) = (article.id, fan.id, viewer.id);
+    db::query!(
+        "insert into article_favorite (article_id, user_id) \
+         values ({article_id}, {fan_id}), ({article_id}, {viewer_id})"
+    )
+    .insert()
+    .await
+    .unwrap();
+
+    // Unfavoriting twice answers the same: `detach()` of a missing row is a no-op.
+    for _ in 0..2 {
+        let response = app
+            .delete(format!("/api/articles/{}/favorite", article.slug))
+            .header("Accept", "application/json")
+            .header("Authorization", format!("Token {}", token(viewer.id)))
+            .await;
+        response.assert_ok();
+
+        let body = response.json();
+        assert_eq!(body.as_object().unwrap().len(), 1);
+        let resource = body["article"].as_object().expect("an article resource");
+        assert_eq!(
+            resource.keys().collect::<Vec<_>>(),
+            [
+                "slug",
+                "title",
+                "description",
+                "body",
+                "tagList",
+                "createdAt",
+                "updatedAt",
+                "favorited",
+                "favoritesCount",
+                "author",
+            ]
+        );
+        assert_eq!(
+            body["article"],
+            json!({
+                "slug": article.slug,
+                "title": "Favorite me",
+                "description": "A description",
+                "body": "A body",
+                "tagList": [],
+                "createdAt": OLD_DATE,
+                "updatedAt": OLD_DATE,
+                "favorited": false,
+                "favoritesCount": 1,
+                "author": {
+                    "username": author.username,
+                    "bio": "A bio",
+                    "image": null,
+                    "following": false,
+                },
+            })
+        );
+        assert_eq!(favorites(article.id, viewer.id).await, 0);
+    }
+    assert_eq!(favorites(article.id, fan.id).await, 1);
+
+    delete_user(viewer.id).await;
+    delete_user(fan.id).await;
+    delete_user(author.id).await;
+}
+
+#[laravel::test(app = create)]
+async fn unfavoriting_requires_authentication(app: Application) {
+    let unauthenticated = json!({ "message": "Unauthenticated." });
+
+    // `auth:api` runs before the slug lookup, so an unknown slug is still a 401.
+    app.delete("/api/articles/futago-missing-article/favorite")
+        .header("Accept", "application/json")
+        .await
+        .assert_status(401)
+        .assert_exact_json(unauthenticated.clone());
+
+    app.delete("/api/articles/futago-missing-article/favorite")
+        .header("Accept", "application/json")
+        .header("Authorization", "Token not-a-valid-jwt")
+        .await
+        .assert_status(401)
+        .assert_exact_json(unauthenticated);
+}
+
+#[laravel::test(app = create)]
+async fn unfavoriting_a_missing_article_returns_not_found(app: Application) {
+    let viewer = create_user("futago.unfav-missing").await;
+
+    app.delete("/api/articles/futago-missing-article/favorite")
+        .header("Accept", "application/json")
+        .header("Authorization", format!("Token {}", token(viewer.id)))
+        .await
+        .assert_status(404)
+        .assert_exact_json(json!({ "message": "Resource not found." }));
+
+    delete_user(viewer.id).await;
+}
