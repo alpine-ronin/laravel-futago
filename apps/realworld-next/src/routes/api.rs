@@ -12,6 +12,9 @@ pub fn routes(route: &mut Router) {
     route
         .post("/profiles/{username}/follow", profile::follow)
         .middleware(Authenticate::via::<JwtGuard>());
+    route
+        .delete("/profiles/{username}/follow", profile::unfollow)
+        .middleware(Authenticate::via::<JwtGuard>());
     route.get("/tags", tags::list);
     route
         .get("/user", user::show)

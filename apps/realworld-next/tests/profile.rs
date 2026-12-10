@@ -257,6 +257,95 @@ async fn following_requires_authentication(app: Application) {
 }
 
 #[laravel::test(app = create)]
+async fn unfollowing_a_profile_removes_the_follow_and_answers_the_profile(app: Application) {
+    let viewer = create_user("futago.unfollower").await;
+    let profile = create_user("futago.unfollowed").await;
+
+    app.post(format!("/api/profiles/{}/follow", profile.username))
+        .header("Accept", "application/json")
+        .header("Authorization", format!("Token {}", token(viewer.id)))
+        .await
+        .assert_ok();
+    // The reverse follow must survive: detach only removes the viewer's row.
+    app.post(format!("/api/profiles/{}/follow", viewer.username))
+        .header("Accept", "application/json")
+        .header("Authorization", format!("Token {}", token(profile.id)))
+        .await
+        .assert_ok();
+    assert_eq!(follows(viewer.id, profile.id).await, 1);
+
+    // Unfollowing twice answers the same: detaching a missing row is not an error.
+    for _ in 0..2 {
+        let response = app
+            .delete(format!("/api/profiles/{}/follow", profile.username))
+            .header("Accept", "application/json")
+            .header("Authorization", format!("Token {}", token(viewer.id)))
+            .await;
+        response.assert_ok();
+
+        let body = response.json();
+        assert_eq!(body.as_object().unwrap().len(), 1);
+        let resource = body["profile"].as_object().expect("a profile resource");
+        assert_eq!(
+            resource.keys().collect::<Vec<_>>(),
+            ["username", "bio", "image", "following"]
+        );
+        assert_eq!(
+            body["profile"],
+            json!({
+                "username": profile.username,
+                "bio": "A bio",
+                "image": null,
+                "following": false,
+            })
+        );
+        assert_eq!(follows(viewer.id, profile.id).await, 0);
+    }
+    assert_eq!(follows(profile.id, viewer.id).await, 1);
+
+    let shown = app
+        .get(format!("/api/profiles/{}", profile.username))
+        .header("Authorization", format!("Token {}", token(viewer.id)))
+        .await;
+    shown.assert_ok();
+    assert_eq!(shown.json()["profile"]["following"], json!(false));
+
+    delete_user(viewer.id).await;
+    delete_user(profile.id).await;
+}
+
+#[laravel::test(app = create)]
+async fn unfollowing_requires_authentication(app: Application) {
+    let profile = first_user().await;
+    let unauthenticated = json!({ "message": "Unauthenticated." });
+
+    app.delete(format!("/api/profiles/{}/follow", profile.username))
+        .header("Accept", "application/json")
+        .await
+        .assert_status(401)
+        .assert_exact_json(unauthenticated.clone());
+
+    app.delete(format!("/api/profiles/{}/follow", profile.username))
+        .header("Accept", "application/json")
+        .header("Authorization", "Token not-a-valid-jwt")
+        .await
+        .assert_status(401)
+        .assert_exact_json(unauthenticated);
+}
+
+#[laravel::test(app = create)]
+async fn unfollowing_a_missing_profile_returns_not_found(app: Application) {
+    let viewer = first_user().await;
+
+    app.delete("/api/profiles/futago-missing-profile/follow")
+        .header("Accept", "application/json")
+        .header("Authorization", format!("Token {}", token(viewer.id)))
+        .await
+        .assert_status(404)
+        .assert_exact_json(json!({ "message": "Resource not found." }));
+}
+
+#[laravel::test(app = create)]
 async fn following_a_missing_profile_returns_not_found(app: Application) {
     let viewer = first_user().await;
 
