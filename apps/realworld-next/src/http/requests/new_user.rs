@@ -7,7 +7,7 @@ use super::validation::ValidationErrors;
 use crate::models::User;
 
 /// `User::REGEX_USERNAME`, `/^[\pL\pM\pN._-]+$/u`.
-const USERNAME_PATTERN: &str = r"\A[\pL\pM\pN._-]+\z";
+pub(super) const USERNAME_PATTERN: &str = r"\A[\pL\pM\pN._-]+\z";
 
 /// A character egulias' `EmailLexer` types as `INVALID`: a symbol or "other" character that its
 /// token table doesn't name. `\0` and the ASCII whitespace it names are valid tokens.
@@ -244,7 +244,7 @@ impl NewUserRequest {
 }
 
 /// `validateRegex()` accepts a string or a number, which PHP converts to a string.
-fn php_numeric_or_string(value: &Value) -> Option<String> {
+pub(super) fn php_numeric_or_string(value: &Value) -> Option<String> {
     match value {
         Value::String(string) => Some(string.clone()),
         Value::Number(number) => Some(php_number_string(number)),
@@ -254,7 +254,7 @@ fn php_numeric_or_string(value: &Value) -> Option<String> {
 
 /// `getSize()` without a numeric rule: an array's count, otherwise `mb_strlen()` of the value
 /// as a string.
-fn php_size(value: &Value) -> usize {
+pub(super) fn php_size(value: &Value) -> usize {
     match value {
         Value::Null | Value::Bool(false) => 0,
         Value::Bool(true) => 1,
@@ -310,7 +310,7 @@ fn php_float_string(value: f64) -> String {
 
 /// The value `unique:users,…` compares the column with: the query builder binds the first
 /// value of a flattened array, a boolean as an integer, and checks nothing for `null`.
-fn unique_binding(value: &Value) -> Option<String> {
+pub(super) fn unique_binding(value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
         Value::Bool(flag) => Some(u8::from(*flag).to_string()),
@@ -358,7 +358,7 @@ async fn email_taken(value: &Value) -> laravel::Result<bool> {
 }
 
 /// Whether the Unicode-aware pattern matches, through the framework's `regex` rule.
-async fn regex_matches(pattern: &str, subject: &str) -> laravel::Result<bool> {
+pub(super) async fn regex_matches(pattern: &str, subject: &str) -> laravel::Result<bool> {
     let rule = Rule::regex(pattern).map_err(|error| laravel::Error::msg(error.to_string()))?;
     let input = Map::from_iter([("subject".to_owned(), Value::from(subject))]);
 

@@ -13,6 +13,9 @@ pub fn routes(route: &mut Router) {
     route
         .get("/user", user::show)
         .middleware(Authenticate::via::<JwtGuard>());
+    route
+        .put("/user", user::update)
+        .middleware(Authenticate::via::<JwtGuard>());
     route.post("/users/login", auth::login);
     route.post("/users", auth::register);
 }
