@@ -119,4 +119,11 @@ generator. `FINDINGS.md` "Plan 2, Step 7 — Second app end to end (result)" is 
   parity at least `95 %`; Ping CRM still scores `81/81`; `FINDINGS.md` records parity, coverage, active time, total
   port spend against the `$35` budget, what the generator could not do alone, and what should move into
   `futago-laravel` or the template for a third app.
-- Handoff:
+- Handoff: done 2026-12-10. Fresh RealWorld `env up`, held-out `replay --allow-writes` (62 requests, 59 matched, 0
+  upstream failures) and `futago score`: held-out `56/57` (`98.2 %`), RealWorld routes `56/56`, coverage `19/19`; the
+  miss is `GET /sanctum/csrf-cookie` (framework route, no `keep_legacy`). Ping CRM after RealWorld `env down`: `81/81`,
+  `79/79`, coverage `122/139`. Spend: `$0` this step; plan total `$21.45` of `$35`; whole app `$27.88`. Active time
+  not timed beyond Step 1; at most about 10 h by commit times. Generator limits, `futago-laravel` and template
+  candidates, and tool gaps for a third app in `FINDINGS.md` "Plan 3, Step 7"; none fixed here. Files: `FINDINGS.md`,
+  `README.md`, `PLAN.md`. Env is up on Ping CRM. Plan 3 is complete; next: write Plan 4 with the user (archive
+  this plan in `docs/plans/03-realworld-parity.md`).
