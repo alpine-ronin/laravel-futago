@@ -295,8 +295,9 @@ async fn a_signed_in_viewer_also_gets_favorited_and_following(app: Application) 
         .map(|user| user.username)
         .collect();
 
+    // The 20 latest stay clear of the articles the writing tests date in 2000 and delete meanwhile.
     let response = app
-        .get("/api/articles?limit=100")
+        .get("/api/articles")
         .header("Authorization", format!("Token {}", token(viewer_id)))
         .await;
     response.assert_ok();
@@ -922,4 +923,127 @@ async fn update_is_forbidden_to_anyone_but_the_author(app: Application) {
         .assert_status(403)
         .assert_exact_json(json!({ "message": "This action is unauthorized." }));
     assert_eq!(saved.body, "First body");
+}
+
+async fn article_exists(article_id: i64) -> bool {
+    Article::query()
+        .filter(Article::id.eq(article_id))
+        .first()
+        .await
+        .unwrap()
+        .is_some()
+}
+
+#[laravel::test(app = create)]
+async fn delete_requires_authentication(app: Application) {
+    let author = create_author().await;
+    let article = create_article(&author).await;
+    let unauthenticated = json!({ "message": "Unauthenticated." });
+
+    let guest = app
+        .delete(format!("/api/articles/{}", article.slug))
+        .header("Accept", "application/json")
+        .await;
+    let invalid = app
+        .delete(format!("/api/articles/{}", article.slug))
+        .header("Accept", "application/json")
+        .header("Authorization", "Token not-a-valid-jwt")
+        .await;
+    let kept = article_exists(article.id).await;
+    delete_user(author.id).await;
+
+    guest
+        .assert_status(401)
+        .assert_exact_json(unauthenticated.clone());
+    invalid
+        .assert_status(401)
+        .assert_exact_json(unauthenticated);
+    assert!(kept);
+}
+
+#[laravel::test(app = create)]
+async fn delete_answers_404_json_for_an_unknown_slug(app: Application) {
+    let viewer = create_author().await;
+
+    let response = app
+        .delete("/api/articles/no-such-article-anywhere")
+        .header("Authorization", format!("Token {}", token(viewer.id)))
+        .await;
+    delete_user(viewer.id).await;
+
+    response
+        .assert_status(404)
+        .assert_exact_json(json!({ "message": "Resource not found." }));
+}
+
+#[laravel::test(app = create)]
+async fn delete_is_forbidden_to_anyone_but_the_author(app: Application) {
+    let author = create_author().await;
+    let article = create_article(&author).await;
+    let intruder = create_author().await;
+
+    let response = app
+        .delete(format!("/api/articles/{}", article.slug))
+        .header("Authorization", format!("Token {}", token(intruder.id)))
+        .await;
+    let kept = article_exists(article.id).await;
+    delete_user(author.id).await;
+    delete_user(intruder.id).await;
+
+    response
+        .assert_status(403)
+        .assert_exact_json(json!({ "message": "This action is unauthorized." }));
+    assert!(kept);
+}
+
+#[laravel::test(app = create)]
+async fn delete_removes_the_article_and_its_links(app: Application) {
+    let author = create_author().await;
+    let article = create_article(&author).await;
+    let fan = create_author().await;
+    let article_id = article.id;
+    let fan_id = fan.id;
+    let tag_id: i64 = db::query!("select id from tags order by id limit 1")
+        .scalar::<i64>()
+        .await
+        .unwrap()
+        .expect("the seeded database should hold tags");
+    db::query!("insert into article_tag (article_id, tag_id) values ({article_id}, {tag_id})")
+        .insert()
+        .await
+        .unwrap();
+    db::query!(
+        "insert into article_favorite (article_id, user_id) values ({article_id}, {fan_id})"
+    )
+    .insert()
+    .await
+    .unwrap();
+
+    let response = app
+        .delete(format!("/api/articles/{}", article.slug))
+        .header("Authorization", format!("Token {}", token(author.id)))
+        .await;
+    let kept = article_exists(article_id).await;
+    let links: i64 = db::query!(
+        "select (select count(*) from article_tag where article_id = {article_id}) \
+         + (select count(*) from article_favorite where article_id = {article_id})"
+    )
+    .scalar::<i64>()
+    .await
+    .unwrap()
+    .unwrap_or(0);
+    let tag_kept: i64 = db::query!("select count(*) from tags where id = {tag_id}")
+        .scalar::<i64>()
+        .await
+        .unwrap()
+        .unwrap_or(0);
+    delete_user(author.id).await;
+    delete_user(fan.id).await;
+
+    response
+        .assert_status(200)
+        .assert_exact_json(json!({ "message": "Article deleted." }));
+    assert!(!kept);
+    assert_eq!(links, 0);
+    assert_eq!(tag_kept, 1);
 }

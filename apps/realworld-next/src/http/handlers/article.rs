@@ -221,6 +221,38 @@ pub async fn update(
     Ok(Json(body).into_response())
 }
 
+/// `ArticleController::delete()`: `404` for an unknown slug, `403` when the `auth:api` user isn't
+/// the author, else deletes the article (its comments, tags and favorites cascade in the schema)
+/// and answers `models.article.deleted`.
+pub async fn delete(
+    Authenticated(viewer): Authenticated<User>,
+    Params(slug): Params<String>,
+) -> laravel::Result<Response> {
+    let Some(article) = Article::query()
+        .filter(Article::slug.eq(slug))
+        .first()
+        .await?
+    else {
+        return Ok(model_not_found());
+    };
+    // `ArticlePolicy::delete()` defers to `update()`.
+    if article.author_id != viewer.id {
+        let mut body = Map::new();
+        body.insert(
+            "message".to_owned(),
+            Value::from("This action is unauthorized."),
+        );
+        return Ok((StatusCode::FORBIDDEN, Json(body)).into_response());
+    }
+
+    article.delete().await?;
+
+    let mut body = Map::new();
+    body.insert("message".to_owned(), Value::from("Article deleted."));
+
+    Ok(Json(body).into_response())
+}
+
 /// `Article::attachTags()`:`Tag::firstOrCreate()` then `syncWithoutDetaching()` for each name,
 /// so a repeated name is linked once, in the order the names came.
 async fn attach_tags(article: &Article, names: Vec<String>, now: Timestamp) -> laravel::Result<()> {

@@ -17,6 +17,9 @@ pub fn routes(route: &mut Router) {
     route
         .put("/articles/{slug}", article::update)
         .middleware(Authenticate::via::<JwtGuard>());
+    route
+        .delete("/articles/{slug}", article::delete)
+        .middleware(Authenticate::via::<JwtGuard>());
     route.get("/profiles/{username}", profile::show);
     route
         .post("/profiles/{username}/follow", profile::follow)
