@@ -5,7 +5,7 @@ use laravel::testing::prelude::*;
 use serde_json::json;
 use sha2::Sha256;
 
-// No migrations: DATABASE_URL already holds the PHP app's schema and seed, so these tests only read.
+// No migrations: DATABASE_URL already holds the PHP app's schema and seed.
 fn create() -> Application {
     app::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -152,4 +152,118 @@ async fn missing_profiles_return_not_found(app: Application) {
     app.get("/api/profiles/futago-missing-profile")
         .await
         .assert_status(404);
+}
+
+fn unique_suffix() -> String {
+    let now = laravel::now().timestamp();
+    format!("{}{}", now.as_second(), now.subsec_nanosecond())
+}
+
+// Follow tests write: they create their own users and delete them, which cascades to the follows.
+async fn create_user(prefix: &str) -> User {
+    let username = format!("{prefix}-{}", unique_suffix());
+    let email = format!("{username}@example.com");
+    let password = laravel::hash::make("secret-password").await.unwrap();
+    laravel::model::create!(User {
+        username,
+        email,
+        password,
+        bio: Some("A bio".to_owned()),
+    })
+    .await
+    .unwrap()
+}
+
+async fn delete_user(id: i64) {
+    db::query!("delete from users where id = {id}")
+        .delete()
+        .await
+        .unwrap();
+}
+
+async fn follows(author_id: i64, follower_id: i64) -> i64 {
+    db::query!(
+        "select count(*) from author_follower \
+         where author_id = {author_id} and follower_id = {follower_id}"
+    )
+    .scalar::<i64>()
+    .await
+    .unwrap()
+    .unwrap_or(0)
+}
+
+#[laravel::test(app = create)]
+async fn following_a_profile_stores_it_once_and_answers_the_profile(app: Application) {
+    let viewer = create_user("futago.follower").await;
+    let profile = create_user("futago.author").await;
+
+    for _ in 0..2 {
+        let response = app
+            .post(format!("/api/profiles/{}/follow", profile.username))
+            .header("Accept", "application/json")
+            .header("Authorization", format!("Token {}", token(viewer.id)))
+            .await;
+        response.assert_ok();
+
+        let body = response.json();
+        assert_eq!(body.as_object().unwrap().len(), 1);
+        let resource = body["profile"].as_object().expect("a profile resource");
+        assert_eq!(
+            resource.keys().collect::<Vec<_>>(),
+            ["username", "bio", "image", "following"]
+        );
+        assert_eq!(
+            body["profile"],
+            json!({
+                "username": profile.username,
+                "bio": "A bio",
+                "image": null,
+                "following": true,
+            })
+        );
+        assert_eq!(follows(viewer.id, profile.id).await, 1);
+    }
+    assert_eq!(follows(profile.id, viewer.id).await, 0);
+
+    // The stored follow is the one `GET /api/profiles/{username}` reads.
+    let shown = app
+        .get(format!("/api/profiles/{}", profile.username))
+        .header("Authorization", format!("Token {}", token(viewer.id)))
+        .await;
+    shown.assert_ok();
+    assert_eq!(shown.json()["profile"]["following"], json!(true));
+
+    delete_user(viewer.id).await;
+    delete_user(profile.id).await;
+}
+
+#[laravel::test(app = create)]
+async fn following_requires_authentication(app: Application) {
+    let profile = first_user().await;
+    let unauthenticated = json!({ "message": "Unauthenticated." });
+
+    app.post(format!("/api/profiles/{}/follow", profile.username))
+        .header("Accept", "application/json")
+        .await
+        .assert_status(401)
+        .assert_exact_json(unauthenticated.clone());
+
+    app.post(format!("/api/profiles/{}/follow", profile.username))
+        .header("Accept", "application/json")
+        .header("Authorization", "Token not-a-valid-jwt")
+        .await
+        .assert_status(401)
+        .assert_exact_json(unauthenticated);
+}
+
+#[laravel::test(app = create)]
+async fn following_a_missing_profile_returns_not_found(app: Application) {
+    let viewer = first_user().await;
+
+    app.post("/api/profiles/futago-missing-profile/follow")
+        .header("Accept", "application/json")
+        .header("Authorization", format!("Token {}", token(viewer.id)))
+        .await
+        .assert_status(404)
+        .assert_exact_json(json!({ "message": "Resource not found." }));
 }

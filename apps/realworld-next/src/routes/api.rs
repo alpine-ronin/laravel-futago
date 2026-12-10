@@ -9,6 +9,9 @@ pub fn routes(route: &mut Router) {
     route.get("/articles", article::list);
     route.get("/articles/{slug}", article::show);
     route.get("/profiles/{username}", profile::show);
+    route
+        .post("/profiles/{username}/follow", profile::follow)
+        .middleware(Authenticate::via::<JwtGuard>());
     route.get("/tags", tags::list);
     route
         .get("/user", user::show)
