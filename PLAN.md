@@ -117,7 +117,9 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   /login`, `POST /logout`, `GET|POST /register`, `GET|POST /forgot-password`, `GET /reset-password/{token}`, `POST
   /reset-password`, `GET|POST /confirm-password`), after the user's yes on its estimate (about `$16` at RealWorld's
   `$1.47` per route, up to about `$25` with the Blade views; the first route, `GET /login`, sets the layout and is the
-  one to measure first).
+  one to measure first). **The user said yes to this estimate on 2026-12-11 (`$16`–`$25` for the auth group)**: report
+  the spend after `GET /login` before the rest, and stop and ask if the group goes past `$25`. phpgraph stays local
+  until the user pushes it later.
 
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
