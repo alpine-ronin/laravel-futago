@@ -1,0 +1,132 @@
+# Third app of Plan 4 Step 4: Chirper (Laravel 12, Blade, Breeze auth), set up by scripts/setup-chirper.sh.
+# Use with FUTAGO_CONFIG=futago.chirper.toml: every futago command then reads the [app] below.
+
+[app]
+name = "Chirper"
+legacy = "apps/chirper-legacy"
+next = "apps/chirper-next"
+database = "chirper"
+test_database = "chirper_test"
+ready_path = "/login"
+check_tables = ["users", "chirps"]
+# PHP session (file driver) behind the proxy, as Ping CRM: patches/chirper-futago-identity.patch.
+identity = true
+php_command = ["docker", "exec", "-e", "HOME=/tmp", "futago-chirper-legacy", "php"]
+corpus = ".futago/chirper/corpus"
+# Blade forms, not a JSON API: `inertia = false` would rewrite the corpus to JSON bodies.
+inertia = true
+routes_file = "src/routes/web.rs"
+auth = "identity"
+
+[upstreams]
+legacy = "http://127.0.0.1:8012"
+next = "http://127.0.0.1:8013"
+
+[[routes]]
+pattern = "GET|HEAD /"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /chirps"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /chirps"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT|PATCH /chirps/{chirp}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /chirps/{chirp}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /chirps/{chirp}/edit"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /confirm-password"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /confirm-password"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /dashboard"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /email/verification-notification"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /forgot-password"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /forgot-password"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /login"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /login"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /logout"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /password"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /profile"
+mode = "legacy"
+
+[[routes]]
+pattern = "PATCH /profile"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /profile"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /register"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /register"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /reset-password"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /reset-password/{token}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /storage/{path}"
+mode = "legacy"
+keep_legacy = true
+
+[[routes]]
+pattern = "GET|HEAD /up"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /verify-email"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /verify-email/{id}/{hash}"
+mode = "legacy"

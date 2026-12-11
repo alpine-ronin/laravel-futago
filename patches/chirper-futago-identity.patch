@@ -1,0 +1,91 @@
+diff --git a/app/Http/Middleware/FutagoIdentity.php b/app/Http/Middleware/FutagoIdentity.php
+new file mode 100644
+index 0000000..e82b6c6
+--- /dev/null
++++ b/app/Http/Middleware/FutagoIdentity.php
+@@ -0,0 +1,54 @@
++<?php
++
++namespace App\Http\Middleware;
++
++use Closure;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\Auth;
++use Symfony\Component\HttpFoundation\Response;
++
++/**
++ * Verifies the identity the Futago proxy resolved from this app's session:
++ * `v1.<user id>.<unix seconds>.<hex HMAC-SHA256 of the first three parts>`.
++ */
++class FutagoIdentity
++{
++    private const CLOCK_SKEW = 5;
++
++    public function handle(Request $request, Closure $next): Response
++    {
++        $header = $request->header('X-Futago-Identity');
++
++        if ($header === null) {
++            return $next($request);
++        }
++
++        $userId = $this->verify(
++            (string) $header,
++            (string) config('services.futago.identity_secret'),
++            (int) config('services.futago.identity_max_age'),
++        );
++
++        abort_if($userId === null, 401);
++        Auth::onceUsingId($userId);
++
++        return $next($request);
++    }
++
++    private function verify(string $header, string $secret, int $maxAge): ?int
++    {
++        if ($secret === '' || ! preg_match('/^(v1\.([1-9][0-9]*)\.([0-9]+))\.([0-9a-f]{64})$/', $header, $parts)) {
++            return null;
++        }
++
++        [, $payload, $userId, $issuedAt, $signature] = $parts;
++
++        if (! hash_equals(hash_hmac('sha256', $payload, $secret), $signature)) {
++            return null;
++        }
++
++        $age = time() - (int) $issuedAt;
++
++        return $age >= -self::CLOCK_SKEW && $age <= $maxAge ? (int) $userId : null;
++    }
++}
+diff --git a/bootstrap/app.php b/bootstrap/app.php
+index 7b162da..bdb4cb8 100644
+--- a/bootstrap/app.php
++++ b/bootstrap/app.php
+@@ -11,7 +11,11 @@
+         health: '/up',
+     )
+     ->withMiddleware(function (Middleware $middleware) {
+-        //
++        $middleware->web(\App\Http\Middleware\FutagoIdentity::class);
++        $middleware->prependToPriorityList(
++            \Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests::class,
++            \App\Http\Middleware\FutagoIdentity::class,
++        );
+     })
+     ->withExceptions(function (Exceptions $exceptions) {
+         //
+diff --git a/config/services.php b/config/services.php
+index 27a3617..9c56199 100644
+--- a/config/services.php
++++ b/config/services.php
+@@ -35,4 +35,9 @@
+         ],
+     ],
+ 
++    'futago' => [
++        'identity_secret' => env('FUTAGO_IDENTITY_SECRET'),
++        'identity_max_age' => env('FUTAGO_IDENTITY_MAX_AGE', 60),
++    ],
++
+ ];

@@ -8,3 +8,4 @@ graph.json
 /apps/legacy/
 /apps/realworld-legacy/
 /apps/*/target/
+/apps/chirper-legacy/

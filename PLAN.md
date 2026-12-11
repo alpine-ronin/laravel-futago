@@ -93,7 +93,14 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   `futago corpus`, baseline `futago score`.
 - Done when: the user's choice is recorded in `FINDINGS.md`; the app's PHP side answers its corpus under `env up`;
   baseline held-out and coverage recorded with the estimate of port spend against the remaining budget. Spend `$0`.
-- Handoff:
+- Handoff: done 2026-12-11, spend `$0` (plan total `$0` of `$40`). Details in `FINDINGS.md` "Plan 4, Step 4". User chose
+  Chirper (`nikfedorov/chirper-tdd`, Laravel 12, Blade + Breeze, no licence: local use only). `scripts/setup-chirper.sh`,
+  `patches/chirper-futago-identity.patch`, `futago.chirper.toml` (`FUTAGO_CONFIG=futago.chirper.toml`), scaffolded
+  `apps/chirper-next`. Baseline: held-out `4/73`, Chirper routes `3/72`, coverage `30/31` (probe-based), PHP answers all
+  74 held-out requests. Estimate about `$37` for 25 routes at RealWorld's rate, possibly more for Blade views. Tool gaps
+  to fix first (`$0`): phpgraph's `->only()` phantoms, closure routes blocked, `[app] inertia` has no Blade mode,
+  `env up` leaves a failed Rust start running. Env is up on Chirper. Next: Step 5, start with those gaps, then
+  `futago port` on the 11 Breeze auth routes as one group, after the user's yes on its estimate.
 
 ## Step 5: Port the third app
 - Goal: every portable route of the third app served by Rust at held-out parity, with as little hand work as
