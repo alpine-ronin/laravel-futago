@@ -25,8 +25,10 @@ pub mod legacy_session;
 pub mod php;
 pub mod redirects;
 pub mod sanctum;
+pub mod vite;
 
 use laravel::config::{Config, Env};
+use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
 use laravel::prelude::*;
 
@@ -37,12 +39,19 @@ pub fn routes(route: &mut Router) {
     route.get("/sanctum/csrf-cookie", sanctum::csrf_cookie);
 }
 
-/// Sets this crate's config sections, which an app does not discover outside its own crate:
+/// Sets this crate's config sections, which an app does not discover outside its own crate, and
+/// replaces the `vite` template function with Laravel PHP's format ([`vite`]):
 /// `.with_providers(|providers| { providers.add(futago_laravel::FutagoServiceProvider); })`.
 pub struct FutagoServiceProvider;
 
 impl ServiceProvider for FutagoServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.set(identity::FutagoIdentity::from_env(env));
+    }
+
+    fn register(&self, app: &mut Registrar) {
+        let public_dir = app.config().app.public_path("");
+        app.views()
+            .minijinja(move |environment| vite::register(environment, public_dir.clone()));
     }
 }

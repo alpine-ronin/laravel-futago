@@ -136,6 +136,15 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   re-check Chirper guest `GET /login`, then Ping CRM `81/81` and RealWorld `58/58`; then, with the user's go, port the
   rest of the auth group (`POST /login` next) within the `$25` cap.
 
+- Handoff (session 4, 2026-12-11, spend `$0`, plan total `$2.89` of `$40`, auth group `$2.89` of `$25`): `vite` in
+  Laravel PHP's format added to `futago_laravel` (`src/vite.rs`, registered by `FutagoServiceProvider`); Chirper guest
+  `GET /login` Vite tags now identical to PHP. Ping CRM `81/81`, RealWorld `58/58` unchanged. Guest `GET /login` still
+  differs on boolean attributes (`required="required"` in PHP, `required` in laravel-rust's `attributes()`), a
+  framework difference on every Blade component. Details in `FINDINGS.md` "Plan 4, Step 5 (session 4)". Env is down.
+  Next: ask the user how to close the boolean-attribute gap (an `attributes()` override in `futago_laravel`, or a port
+  convention), fix it at `$0`, re-check guest `GET /login` on held-out; then, with the user's go, `futago port 'POST
+  /login'` within the `$25` cap.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least
