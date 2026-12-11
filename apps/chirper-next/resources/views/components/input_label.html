@@ -1,0 +1,5 @@
+{% macro input_label(value, attrs={}) -%}
+<label {{ attributes(attrs).merge(class="block font-medium text-sm text-gray-700") }}>
+    {{ value }}
+</label>
+{%- endmacro %}

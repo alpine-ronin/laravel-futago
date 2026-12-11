@@ -1,0 +1,7 @@
+{% macro auth_session_status(status, attrs={}) -%}
+{% if status %}
+    <div {{ attributes(attrs).merge(class="font-medium text-sm text-green-600") }}>
+        {{ status }}
+    </div>
+{% endif %}
+{%- endmacro %}

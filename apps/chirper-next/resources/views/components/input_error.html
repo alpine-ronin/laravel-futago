@@ -1,0 +1,9 @@
+{% macro input_error(messages, attrs={}) -%}
+{% if messages %}
+    <ul {{ attributes(attrs).merge(class="text-sm text-red-600 space-y-1") }}>
+        {% for message in messages %}
+            <li>{{ message }}</li>
+        {% endfor %}
+    </ul>
+{% endif %}
+{%- endmacro %}

@@ -1,0 +1,49 @@
+{% extends "layouts.guest" %}
+{% from "components.auth_session_status" import auth_session_status %}
+{% from "components.input_label" import input_label %}
+{% from "components.text_input" import text_input %}
+{% from "components.input_error" import input_error %}
+{% from "components.primary_button" import primary_button %}
+
+{% block content %}
+    <!-- Session Status -->
+    {{ auth_session_status(session("status"), attrs={"class": "mb-4"}) }}
+
+    <form method="POST" action="{{ url("/login") }}">
+        {{ csrf_field() }}
+
+        <!-- Email Address -->
+        <div>
+            {{ input_label("Email", attrs={"for": "email"}) }}
+            {{ text_input(attrs={"id": "email", "class": "block mt-1 w-full", "type": "email", "name": "email", "value": old("email"), "required": true, "autofocus": true, "autocomplete": "username"}) }}
+            {{ input_error(errors.email, attrs={"class": "mt-2"}) }}
+        </div>
+
+        <!-- Password -->
+        <div class="mt-4">
+            {{ input_label("Password", attrs={"for": "password"}) }}
+
+            {{ text_input(attrs={"id": "password", "class": "block mt-1 w-full", "type": "password", "name": "password", "required": true, "autocomplete": "current-password"}) }}
+
+            {{ input_error(errors.password, attrs={"class": "mt-2"}) }}
+        </div>
+
+        <!-- Remember Me -->
+        <div class="block mt-4">
+            <label for="remember_me" class="inline-flex items-center">
+                <input id="remember_me" type="checkbox" class="rounded border-gray-300 text-indigo-600 shadow-sm focus:ring-indigo-500" name="remember">
+                <span class="ms-2 text-sm text-gray-600">Remember me</span>
+            </label>
+        </div>
+
+        <div class="flex items-center justify-end mt-4">
+            <a class="underline text-sm text-gray-600 hover:text-gray-900 rounded-md focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500" href="{{ url("/forgot-password") }}">
+                Forgot your password?
+            </a>
+
+            {% call primary_button(attrs={"class": "ms-3"}) %}
+                Log in
+            {% endcall %}
+        </div>
+    </form>
+{% endblock %}
