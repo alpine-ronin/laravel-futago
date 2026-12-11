@@ -141,8 +141,8 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   `GET /login` Vite tags now identical to PHP. Ping CRM `81/81`, RealWorld `58/58` unchanged. Guest `GET /login` still
   differs on boolean attributes (`required="required"` in PHP, `required` in laravel-rust's `attributes()`), a
   framework difference on every Blade component. Details in `FINDINGS.md` "Plan 4, Step 5 (session 4)". Env is down.
-  Next: ask the user how to close the boolean-attribute gap (an `attributes()` override in `futago_laravel`, or a port
-  convention), fix it at `$0`, re-check guest `GET /login` on held-out; then, with the user's go, `futago port 'POST
+  **The user chose (2026-12-11) an `attributes()` override in `futago_laravel`** (Blade's `ComponentAttributeBag`
+  output, registered by `FutagoServiceProvider` like `vite`), not a port convention. Next: build it at `$0`, re-check guest `GET /login` on held-out; then, with the user's go, `futago port 'POST
   /login'` within the `$25` cap.
 
 ## Step 6: Result
