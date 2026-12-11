@@ -1,3 +1,4 @@
+use futago_laravel::identity;
 use laravel::http::{Redirect, Request};
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
@@ -5,10 +6,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::validation::{Sometimes, Validate, ValidatesRequest};
 
-use crate::{
-    http::identity,
-    models::{Contact, Organization, PingCrmUser},
-};
+use crate::models::{Contact, Organization, PingCrmUser};
 
 #[laravel::query]
 #[derive(serde::Serialize)]

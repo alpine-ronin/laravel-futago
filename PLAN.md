@@ -120,6 +120,13 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   one to measure first). **The user said yes to this estimate on 2026-12-11 (`$16`–`$25` for the auth group)**: report
   the spend after `GET /login` before the rest, and stop and ask if the group goes past `$25`. phpgraph stays local
   until the user pushes it later.
+- Handoff (session 2, 2026-12-11, spend `$1.96`, plan total `$1.96` of `$40`): `GET /login` attempt 1 blocked
+  (`$1.96`): views, layout and components translated, no `guest` redirect and no PHP session. Cause was a tool gap,
+  fixed at `$0`: `futago_laravel::identity` + `FutagoServiceProvider`, scaffold wires them and `legacy_cookies`,
+  `env up` passes the app's own PHP session paths, `setup-chirper.sh` creates `chirper_test`. Ping CRM `81/81`,
+  RealWorld `58/58` unchanged. Details in `FINDINGS.md` "Plan 4, Step 5 (session 2)". Env is down. Next: `env up` on
+  Chirper, then retry `futago port 'GET /login'` (about `$1`–`2`, starts from the committed attempt-1 output), report
+  its spend, then the rest of the auth group within the user's `$25` cap for the group (`$1.96` already spent on it).
 
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.

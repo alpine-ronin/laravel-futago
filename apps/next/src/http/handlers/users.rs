@@ -1,3 +1,4 @@
+use futago_laravel::identity;
 use laravel::config::app::Environment;
 use laravel::hash::{self, PasswordHash};
 use laravel::http::{Redirect, Request, UploadedFile};
@@ -8,7 +9,7 @@ use laravel::time::Timestamp;
 use laravel::url;
 use laravel::validation::{Field, InputValue, Rule, RuleError, Rules, Validate, ValidatesRequest, ValidationRule};
 
-use crate::{http::identity, models::PingCrmUser};
+use crate::models::PingCrmUser;
 
 /// The index reads `photo_path` and `deleted_at`, which `PingCrmUser` leaves out so that it still
 /// loads from schemas that lack them.

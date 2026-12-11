@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use futago_laravel::identity;
 use laravel::db::col;
 use laravel::http::{Redirect, Request};
 use laravel::inertia::{self, Page, props};
@@ -8,10 +9,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::validation::{Field, RuleError, Sometimes, Validate, ValidatesRequest, ValidationRule};
 
-use crate::{
-    http::identity,
-    models::{Contact, Organization, PingCrmUser},
-};
+use crate::models::{Contact, Organization, PingCrmUser};
 
 #[laravel::query]
 #[derive(serde::Serialize)]

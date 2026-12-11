@@ -174,6 +174,8 @@ mod tests {
         assert!(middleware.contains("futago_laravel::inertia::configure(config)"));
         assert!(routes.contains("futago_laravel::routes(route);"));
         assert!(bootstrap.contains("futago_laravel::laravel_redirects"));
+        assert!(bootstrap.contains("futago_laravel::legacy_session::legacy_cookies"));
+        assert!(bootstrap.contains("futago_laravel::FutagoServiceProvider"));
         assert!(http.contains("pub mod requests;") && http.contains("pub mod resources;"));
         assert!(requests.contains("futago_laravel::form_request::wrapped_input"));
         assert!(error_view.contains("Forbidden"));

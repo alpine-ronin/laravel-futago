@@ -1,6 +1,7 @@
 //! Login and logout on the PHP app's session, so users signed in here keep browsing the pages PHP
 //! still serves (`AuthenticatedSessionController`, `LoginRequest` and the `web` guard).
 
+use futago_laravel::identity;
 use futago_laravel::legacy_auth::{self, Recaller};
 use futago_laravel::legacy_rate_limiter::RateLimiter;
 use futago_laravel::legacy_session::{self, LegacyConfig, LegacySession};
@@ -11,8 +12,6 @@ use laravel::model::{model, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::validation::{InvalidInput, ValidationError};
-
-use crate::http::identity;
 
 /// `LoginRequest::ensureIsNotRateLimited`: five attempts, then a lockout.
 const MAX_ATTEMPTS: i64 = 5;

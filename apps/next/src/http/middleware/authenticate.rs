@@ -1,10 +1,9 @@
+use futago_laravel::identity;
 use futago_laravel::inertia_url::page_url;
 use futago_laravel::legacy_session::{self, LegacySession};
 use futago_laravel::php::{Key, Value};
 use laravel::http::{Next, Redirect, Request, Response, StatusCode, middleware};
 use laravel::prelude::*;
-
-use crate::http::identity;
 
 /// Laravel's `auth` middleware on the PHP session: a guest gets `401` JSON when the request
 /// expects JSON, otherwise `redirect()->guest(route('login'))`, which stores `url.intended` in

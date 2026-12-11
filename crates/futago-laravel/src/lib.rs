@@ -5,7 +5,8 @@
 //!
 //! For JSON APIs: Eloquent's date format and the `404` body ([`json_api`]), PHP's casts and sizes
 //! ([`cast`]), a FormRequest's wrapped input and the `regex`/`url` rules ([`form_request`]), and a
-//! token guard an app implements for its own token format ([`bearer`]). Ports use these instead
+//! token guard an app implements for its own token format ([`bearer`]). For apps behind the proxy
+//! with `[app] identity = true`, the signed identity header ([`identity`]). Ports use these instead
 //! of copying them.
 //!
 //! The proxy and `futago replay` must forward the client's `Host` to both apps: redirects and
@@ -14,6 +15,7 @@
 pub mod bearer;
 pub mod cast;
 pub mod form_request;
+pub mod identity;
 pub mod inertia;
 pub mod inertia_url;
 pub mod json_api;
@@ -24,6 +26,8 @@ pub mod php;
 pub mod redirects;
 pub mod sanctum;
 
+use laravel::config::{Config, Env};
+use laravel::foundation::ServiceProvider;
 use laravel::prelude::*;
 
 pub use redirects::laravel_redirects;
@@ -31,4 +35,14 @@ pub use redirects::laravel_redirects;
 /// Registers the routes Laravel packages add to every app: `GET /sanctum/csrf-cookie`.
 pub fn routes(route: &mut Router) {
     route.get("/sanctum/csrf-cookie", sanctum::csrf_cookie);
+}
+
+/// Sets this crate's config sections, which an app does not discover outside its own crate:
+/// `.with_providers(|providers| { providers.add(futago_laravel::FutagoServiceProvider); })`.
+pub struct FutagoServiceProvider;
+
+impl ServiceProvider for FutagoServiceProvider {
+    fn config(&self, config: &mut Config, env: &Env) {
+        config.set(identity::FutagoIdentity::from_env(env));
+    }
 }

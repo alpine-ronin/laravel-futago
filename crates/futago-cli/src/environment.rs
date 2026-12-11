@@ -458,7 +458,8 @@ fn start_next(root: &Path, app: &AppConfig, port: u16) -> anyhow::Result<(Child,
 
     let database_url = postgres_url(&database);
 
-    // Run from the app directory so it loads its own `.env` (APP_KEY, etc.). `setsid` puts the
+    // Run from the app directory so it loads its own `.env` (APP_KEY, etc.); the PHP app's
+    // session settings come from `[app] legacy`, not the `../legacy` default. `setsid` puts the
     // server in its own session and process group: it outlives the caller's terminal or pipe, and
     // `stop_next` kills the group, the `serve` child of `cargo run` included.
     let mut command = Command::new("setsid");
@@ -477,6 +478,11 @@ fn start_next(root: &Path, app: &AppConfig, port: u16) -> anyhow::Result<(Child,
         .env("APP_ENV", "local")
         .env("DATABASE_URL", &database_url)
         .env("SESSION_DRIVER", "memory")
+        .env("FUTAGO_LEGACY_ENV", root.join(&app.legacy).join(".env"))
+        .env(
+            "FUTAGO_LEGACY_STORAGE",
+            root.join(&app.legacy).join("storage"),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log_err));

@@ -206,7 +206,7 @@ cargo run -p futago-cli -- env reset   # recreate the copies and restart the app
 cargo run -p futago-cli -- env down    # stop the PHP container and the Rust process group
 ```
 
-`env up` starts the compose `postgres` service and waits for its health check. Before starting either app it refuses a PHP or Rust port that already answers, naming the port, so a stale server cannot pass the readiness probe. The Rust app runs under `setsid`, in its own session and process group: it survives the caller's terminal or a piped output, and `env down` or `env reset` kill the whole group (`cargo run` and its `serve` child), only when a process of the group is still the Rust app's. When the Rust app fails its readiness wait, `env up` stops that group before it reports the error, so the port is free for the next try.
+`env up` starts the compose `postgres` service and waits for its health check. Before starting either app it refuses a PHP or Rust port that already answers, naming the port, so a stale server cannot pass the readiness probe. The Rust app runs under `setsid`, in its own session and process group: it survives the caller's terminal or a piped output, and `env down` or `env reset` kill the whole group (`cargo run` and its `serve` child), only when a process of the group is still the Rust app's. When the Rust app fails its readiness wait, `env up` stops that group before it reports the error, so the port is free for the next try. The Rust app gets `FUTAGO_LEGACY_ENV` and `FUTAGO_LEGACY_STORAGE` from `[app] legacy`, so it reads that app's PHP session, not Ping CRM's `../legacy` default; a scaffolded app registers `futago_laravel::FutagoServiceProvider` (the signed identity's config) and prepends `legacy_cookies`.
 
 ### Another app: the `[app]` section
 

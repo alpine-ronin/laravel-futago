@@ -1,11 +1,9 @@
+use futago_laravel::identity;
 use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
-use crate::{
-    http::identity,
-    models::{Account, PingCrmUser},
-};
+use crate::models::{Account, PingCrmUser};
 
 pub struct HandleInertiaRequests;
 

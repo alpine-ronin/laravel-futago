@@ -1,12 +1,22 @@
-//! Verifies the identity the Futago proxy resolved from the Laravel PHP session.
+//! Verifies the identity the Futago proxy resolved from the Laravel PHP session: the signed
+//! `X-Futago-Identity` header an app with `[app] identity = true` reads to know who is signed in.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit, Mac};
+use laravel::config::Section;
 use laravel::http::Request;
 use sha2::Sha256;
 
-use crate::config::services::FutagoIdentity;
+/// Secret shared with the Futago proxy to verify the signed `X-Futago-Identity` header.
+#[derive(Debug, Clone, Section)]
+pub struct FutagoIdentity {
+    #[env("FUTAGO_IDENTITY_SECRET")]
+    pub secret: Option<String>,
+    /// Oldest accepted signature, in seconds.
+    #[env("FUTAGO_IDENTITY_MAX_AGE", default = 60)]
+    pub max_age: u64,
+}
 
 const HEADER: &str = "X-Futago-Identity";
 /// Clock skew tolerated between the proxy and this app, in seconds.

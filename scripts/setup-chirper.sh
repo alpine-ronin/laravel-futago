@@ -86,10 +86,13 @@ if ! grep -q '^FUTAGO_IDENTITY_SECRET=.' "$APP_DIR/.env"; then
     set_env FUTAGO_IDENTITY_SECRET "$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
 fi
 
-if ! docker compose exec -T postgres psql -U "$pg_user" -d postgres -tAc \
-    "SELECT 1 FROM pg_database WHERE datname = '$DATABASE'" | grep -q 1; then
-    docker compose exec -T postgres createdb -U "$pg_user" "$DATABASE"
-fi
+# `chirper` for the apps, `chirper_test` for the Rust tests `futago port` runs ([app] test_database).
+for database in "$DATABASE" "${DATABASE}_test"; do
+    if ! docker compose exec -T postgres psql -U "$pg_user" -d postgres -tAc \
+        "SELECT 1 FROM pg_database WHERE datname = '$database'" | grep -q 1; then
+        docker compose exec -T postgres createdb -U "$pg_user" "$database"
+    fi
+done
 
 php() {
     docker run --rm --network "$NETWORK" --user "$(id -u):$(id -g)" \
