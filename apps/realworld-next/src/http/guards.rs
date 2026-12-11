@@ -1,6 +1,8 @@
 //! `App\Auth\JwtGuard`, the PHP app's default `api` guard: it accepts the tokens that
 //! `App\Jwt\Generator` signs, so a token PHP issued authenticates on both apps.
 
+use futago_laravel::bearer::BearerGuard;
+use futago_laravel::cast::{php_int, php_string_to_int};
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::auth::RequestGuard;
 use laravel::container::singleton;
@@ -16,13 +18,22 @@ pub struct JwtGuard;
 impl RequestGuard for JwtGuard {
     type User = User;
 
-    /// `JwtGuard::user()`: the token's subject, or `None` when the request carries no token or a
-    /// token that doesn't parse, isn't signed with `APP_KEY`, has the wrong headers or expired.
     async fn user(&self, request: &Request) -> laravel::Result<Option<User>> {
-        let Some(token) = token_for_request(request) else {
-            return Ok(None);
-        };
-        let Some(jwt) = Jwt::parse(&token) else {
+        self.user_for_request(request).await
+    }
+}
+
+/// `getTokenForRequest()`: the `Authorization: Token` header, then the `token` query parameter.
+impl BearerGuard for JwtGuard {
+    type User = User;
+
+    const SCHEME: &'static str = "Token";
+    const QUERY_KEY: Option<&'static str> = Some("token");
+
+    /// `JwtGuard::user()`: the token's subject, or `None` when the token doesn't parse, isn't
+    /// signed with `APP_KEY`, has the wrong headers or expired.
+    async fn user_for_token(&self, token: &str) -> laravel::Result<Option<User>> {
+        let Some(jwt) = Jwt::parse(token) else {
             return Ok(None);
         };
 
@@ -43,8 +54,6 @@ impl RequestGuard for JwtGuard {
     }
 }
 
-/// `getTokenForRequest()`: the `Authorization: Token` header, then the `token` query parameter.
-/// PHP falls back to a `token` body field last; a request guard can't read the body.
 /// `App\Jwt\Generator::token()`. Carbon's `addSeconds()` moves `$now` too, so `iat` equals `exp`.
 pub fn issue_token(user_id: i64) -> laravel::Result<String> {
     let Some(key) = laravel::config().app.key.clone() else {
@@ -84,34 +93,6 @@ fn jwt_expiration() -> i64 {
         .unwrap_or(&value);
 
     php_string_to_int(value)
-}
-
-fn token_for_request(request: &Request) -> Option<String> {
-    let header = request
-        .header("authorization")
-        .and_then(|value| value.strip_prefix("Token "))
-        .filter(|token| !php_empty(token));
-    if let Some(token) = header {
-        return Some(token.to_owned());
-    }
-
-    request.uri().query().and_then(query_token)
-}
-
-/// The last `token` query value after PHP's `TrimStrings` and `ConvertEmptyStringsToNull`.
-fn query_token(query: &str) -> Option<String> {
-    let value = form_urlencoded::parse(query.as_bytes())
-        .filter(|(key, _)| key == "token")
-        .last()?
-        .1;
-    let trimmed = value.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
-
-    (!php_empty(trimmed)).then(|| trimmed.to_owned())
-}
-
-/// PHP's `empty()` on a string.
-fn php_empty(value: &str) -> bool {
-    value.is_empty() || value == "0"
 }
 
 /// `App\Jwt\Token` as `App\Jwt\Parser` builds it.
@@ -386,69 +367,6 @@ fn php_json_encode_string(string: &str, encoded: &mut String) {
     encoded.push('"');
 }
 
-/// PHP's `(int)` cast.
-fn php_int(value: &Value) -> i64 {
-    match value {
-        Value::Null => 0,
-        Value::Bool(flag) => i64::from(*flag),
-        Value::Number(number) => number
-            .as_i64()
-            .unwrap_or_else(|| number.as_f64().map_or(0, |float| float as i64)),
-        Value::String(string) => php_string_to_int(string),
-        Value::Array(items) => i64::from(!items.is_empty()),
-        Value::Object(map) => i64::from(!map.is_empty()),
-    }
-}
-
-/// `(int)` on a string: its leading numeric part after whitespace, read as a float when it has a
-/// fraction or an exponent.
-fn php_string_to_int(string: &str) -> i64 {
-    let trimmed = string.trim_start_matches([' ', '\t', '\n', '\r', '\u{b}', '\u{c}']);
-    let bytes = trimmed.as_bytes();
-    let digits_from = |start: usize| {
-        bytes[start..]
-            .iter()
-            .take_while(|byte| byte.is_ascii_digit())
-            .count()
-            + start
-    };
-
-    let mut end = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
-    let integer_end = digits_from(end);
-    let mut has_digits = integer_end > end;
-    end = integer_end;
-    let mut is_float = false;
-
-    if bytes.get(end) == Some(&b'.') {
-        let fraction_end = digits_from(end + 1);
-        if has_digits || fraction_end > end + 1 {
-            has_digits = true;
-            is_float = true;
-            end = fraction_end;
-        }
-    }
-    if has_digits && matches!(bytes.get(end), Some(b'e' | b'E')) {
-        let sign = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
-        let exponent_end = digits_from(end + 1 + sign);
-        if exponent_end > end + 1 + sign {
-            is_float = true;
-            end = exponent_end;
-        }
-    }
-    if !has_digits {
-        return 0;
-    }
-
-    let number = &trimmed[..end];
-    if is_float {
-        number.parse::<f64>().map_or(0, |float| float as i64)
-    } else {
-        number
-            .parse::<i64>()
-            .unwrap_or_else(|_| number.parse::<f64>().map_or(0, |float| float as i64))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -516,31 +434,6 @@ mod tests {
                 r#"","b":1,"c":[],"d":[],"e":0.1,"f":1.0e+25}"#
             )
         );
-    }
-
-    #[test]
-    fn int_cast_reads_the_leading_number() {
-        for (value, expected) in [
-            (json!("12abc"), 12),
-            (json!(" 12"), 12),
-            (json!("1e3"), 1000),
-            (json!(1.9e3), 1900),
-            (json!("0x1A"), 0),
-            (json!(true), 1),
-            (json!([1]), 1),
-            (json!(null), 0),
-        ] {
-            assert_eq!(php_int(&value), expected, "{value}");
-        }
-    }
-
-    #[test]
-    fn query_token_is_trimmed_and_empty_is_absent() {
-        assert_eq!(query_token("token=+abc+&x=1").as_deref(), Some("abc"));
-        assert_eq!(query_token("token=a&token=b").as_deref(), Some("b"));
-        assert_eq!(query_token("token=0"), None);
-        assert_eq!(query_token("token=%20"), None);
-        assert_eq!(query_token("other=a"), None);
     }
 
     #[test]

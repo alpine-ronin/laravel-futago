@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use futago_laravel::json_api::json_date;
 use laravel::db;
-use laravel::time::Timestamp;
 use serde_json::{Map, Value};
 
 use crate::models::{Article, User};
@@ -143,28 +143,5 @@ impl ArticleResource {
                 Ok(resource)
             })
             .collect()
-    }
-}
-
-/// `Model::serializeDate()`: Carbon's `toJSON()`, in UTC with microseconds.
-fn json_date(timestamp: Option<Timestamp>) -> Value {
-    timestamp.map_or(Value::Null, |timestamp| {
-        Value::from(timestamp.strftime("%Y-%m-%dT%H:%M:%S.%6fZ").to_string())
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dates_serialize_like_carbon_to_json() {
-        let timestamp: Timestamp = "2021-05-23T15:08:28.5Z".parse().unwrap();
-
-        assert_eq!(
-            json_date(Some(timestamp)),
-            Value::from("2021-05-23T15:08:28.500000Z")
-        );
-        assert_eq!(json_date(None), Value::Null);
     }
 }

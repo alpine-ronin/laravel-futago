@@ -1,8 +1,9 @@
+use futago_laravel::json_api::model_not_found;
 use laravel::db;
-use laravel::http::StatusCode;
 use laravel::prelude::*;
 use serde_json::{Map, Value};
 
+use super::RESOURCE_NOT_FOUND;
 use crate::http::resources::article::ArticleResource;
 use crate::models::{Article, User};
 
@@ -17,7 +18,7 @@ pub async fn add(
         .first()
         .await?
     else {
-        return Ok(model_not_found());
+        return Ok(model_not_found(RESOURCE_NOT_FOUND));
     };
 
     let viewer_id = viewer.id;
@@ -49,7 +50,7 @@ pub async fn remove(
         .first()
         .await?
     else {
-        return Ok(model_not_found());
+        return Ok(model_not_found(RESOURCE_NOT_FOUND));
     };
 
     let viewer_id = viewer.id;
@@ -66,12 +67,4 @@ pub async fn remove(
     body.insert("article".to_owned(), Value::Object(articles.remove(0)));
 
     Ok(Json(body).into_response())
-}
-
-/// `Handler::register()`'s answer to a `ModelNotFoundException`: `models.resource.404`.
-fn model_not_found() -> Response {
-    let mut body = Map::new();
-    body.insert("message".to_owned(), Value::from("Resource not found."));
-
-    (StatusCode::NOT_FOUND, Json(body)).into_response()
 }

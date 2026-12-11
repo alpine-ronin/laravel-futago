@@ -1378,6 +1378,7 @@ dependencies = [
  "aes",
  "base64 0.22.1",
  "cbc",
+ "form_urlencoded",
  "hex",
  "hmac",
  "httpdate",

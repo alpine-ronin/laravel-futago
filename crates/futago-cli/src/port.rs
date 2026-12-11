@@ -754,7 +754,7 @@ fn agent_prompt(
             .replace("{next}", &app.next.display().to_string())
     } else {
         format!(
-            "This is a JSON API with no frontend: match the PHP response's status, JSON body (keys, order, null fields, error shape) and authentication behaviour exactly. Register the route in `{}/{}`.",
+            "This is a JSON API with no frontend: match the PHP response's status, JSON body (keys, order, null fields, error shape) and authentication behaviour exactly. Register the route in `{}/{}`. Use the shared code of the `futago_laravel` crate (source in `crates/futago-laravel/src/`, read only) instead of writing your own: `json_api::{{json_date, model_not_found}}` for dates and the `404` body, `cast::{{php_int, php_string_to_int, php_size}}` for PHP casts and sizes, `form_request::{{wrapped_input, regex_matches, valid_url}}` for FormRequest input and rules, and `bearer::BearerGuard` for a token guard.",
             app.next.display(),
             app.routes_file.display()
         )
@@ -1268,6 +1268,10 @@ class ExampleController
         assert!(
             agent_prompt(&app, "GET /api/articles/feed", &analysis, 1, None)
                 .contains("JSON API with no frontend")
+        );
+        assert!(
+            agent_prompt(&app, "GET /api/articles/feed", &analysis, 1, None)
+                .contains("`json_api::{json_date, model_not_found}`")
         );
     }
 

@@ -1,5 +1,8 @@
 use std::collections::HashMap;
 
+use futago_laravel::cast::php_size;
+use futago_laravel::form_request::wrapped_input;
+use futago_laravel::json_api::model_not_found;
 use laravel::auth::RequestGuard;
 use laravel::db;
 use laravel::http::StatusCode;
@@ -8,8 +11,9 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value};
 
+use super::RESOURCE_NOT_FOUND;
 use crate::http::guards::JwtGuard;
-use crate::http::requests::new_user::{php_size, wrapped_input};
+
 use crate::http::requests::validation::{ValidationErrorResponse, ValidationErrors};
 use crate::http::resources::article::ArticleResource;
 use crate::models::{Article, Tag, User};
@@ -106,7 +110,7 @@ pub async fn show(
         .first()
         .await?
     else {
-        return Ok(model_not_found());
+        return Ok(model_not_found(RESOURCE_NOT_FOUND));
     };
 
     let viewer = guard.user(&request).await?;
@@ -176,7 +180,7 @@ pub async fn update(
     };
 
     let Some(mut article) = article else {
-        return Ok(model_not_found());
+        return Ok(model_not_found(RESOURCE_NOT_FOUND));
     };
     // `ArticlePolicy::update()`.
     if article.author_id != viewer.id {
@@ -234,7 +238,7 @@ pub async fn delete(
         .first()
         .await?
     else {
-        return Ok(model_not_found());
+        return Ok(model_not_found(RESOURCE_NOT_FOUND));
     };
     // `ArticlePolicy::delete()` defers to `update()`.
     if article.author_id != viewer.id {
@@ -521,14 +525,6 @@ fn add_max_error(errors: &mut ValidationErrors, attribute: &str, value: &Value, 
         _ => format!("The {attribute} must not be greater than {max} characters."),
     };
     errors.add(attribute, &message);
-}
-
-/// `Handler::register()`'s answer to a `ModelNotFoundException`: `models.resource.404`.
-fn model_not_found() -> Response {
-    let mut body = Map::new();
-    body.insert("message".to_owned(), Value::from("Resource not found."));
-
-    (StatusCode::NOT_FOUND, Json(body)).into_response()
 }
 
 /// `ArticleListRequest` after `TrimStrings` and `ConvertEmptyStringsToNull`: `limit` and `offset`

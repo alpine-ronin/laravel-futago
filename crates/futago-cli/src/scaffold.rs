@@ -48,6 +48,14 @@ const TEMPLATE_FILES: &[(&str, &str)] = &[
         include_str!("../../../templates/laravel-rust-app/src/http/mod.rs"),
     ),
     (
+        "src/http/requests/mod.rs",
+        include_str!("../../../templates/laravel-rust-app/src/http/requests/mod.rs"),
+    ),
+    (
+        "src/http/resources/mod.rs",
+        include_str!("../../../templates/laravel-rust-app/src/http/resources/mod.rs"),
+    ),
+    (
         "src/http/middleware/mod.rs",
         include_str!("../../../templates/laravel-rust-app/src/http/middleware/mod.rs"),
     ),
@@ -153,6 +161,9 @@ mod tests {
                 .expect("read Inertia middleware");
         let routes = fs::read_to_string(app.join("src/routes/web.rs")).expect("read routes");
         let bootstrap = fs::read_to_string(app.join("src/app.rs")).expect("read bootstrap");
+        let http = fs::read_to_string(app.join("src/http/mod.rs")).expect("read http module");
+        let requests =
+            fs::read_to_string(app.join("src/http/requests/mod.rs")).expect("read requests");
         let error_view = fs::read_to_string(app.join("resources/views/errors/403.html"))
             .expect("read error view");
 
@@ -163,6 +174,8 @@ mod tests {
         assert!(middleware.contains("futago_laravel::inertia::configure(config)"));
         assert!(routes.contains("futago_laravel::routes(route);"));
         assert!(bootstrap.contains("futago_laravel::laravel_redirects"));
+        assert!(http.contains("pub mod requests;") && http.contains("pub mod resources;"));
+        assert!(requests.contains("futago_laravel::form_request::wrapped_input"));
         assert!(error_view.contains("Forbidden"));
 
         fs::remove_dir_all(root).expect("remove test scaffold");

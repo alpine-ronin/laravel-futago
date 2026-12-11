@@ -75,7 +75,15 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
 - Done when: no copy of these helpers is left in `apps/realworld-next` (`grep` count recorded); `futago scaffold
   tmpapp` then `cargo fmt --check` passes in it (app removed afterwards); RealWorld routes `56/56` and Ping CRM
   `81/81` on fresh `env up`s. Spend `$0`.
-- Handoff:
+- Handoff: done 2026-12-11, spend `$0` (plan total `$0` of `$40`). Details in `FINDINGS.md` "Plan 4, Step 3". New
+  `futago-laravel` modules `json_api`, `cast`, `form_request`, `bearer` (`BearerGuard` trait); helper copies left in
+  `apps/realworld-next`: `0` (grep in FINDINGS); `JwtGuard` now implements `BearerGuard`. Template adds
+  `src/http/{requests,resources}/mod.rs`; `futago scaffold tmpapp` passes `cargo fmt --check` and builds (removed).
+  Port prompt (JSON API) points at the shared code. RealWorld `58/58` (routes `58/58`), coverage `77/79`; Ping CRM
+  `81/81`, `122/139`, both on fresh `env up`s. 187 workspace tests, 94 app tests. Files: `crates/futago-laravel/`,
+  `apps/realworld-next/src/`, `templates/laravel-rust-app/src/http/`, `crates/futago-cli/src/{scaffold,port}.rs`,
+  `Cargo.lock`, `apps/{next,realworld-next}/Cargo.lock`. Env is down. Next: Step 4, ask the user to choose the third
+  app.
 
 ## Step 4: Choose the third app
 - Goal: a third app that tests what the first two did not.

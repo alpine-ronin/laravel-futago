@@ -1,5 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
+use futago_laravel::cast::php_string_to_int;
+use futago_laravel::form_request::wrapped_input;
+use futago_laravel::json_api::{json_date, model_not_found};
 use laravel::auth::RequestGuard;
 use laravel::db;
 use laravel::http::StatusCode;
@@ -8,8 +11,8 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value};
 
+use super::RESOURCE_NOT_FOUND;
 use crate::http::guards::JwtGuard;
-use crate::http::requests::new_user::wrapped_input;
 use crate::http::requests::validation::{ValidationErrorResponse, ValidationErrors};
 use crate::models::{Article, Comment, User};
 
@@ -35,7 +38,7 @@ pub async fn list(
         .first()
         .await?
     else {
-        return Ok(model_not_found());
+        return Ok(model_not_found(RESOURCE_NOT_FOUND));
     };
 
     // `$article->comments`: the `hasMany` query, without an `ORDER BY` as in PHP.
@@ -146,7 +149,7 @@ pub async fn create(
         .first()
         .await?
     else {
-        return Ok(model_not_found());
+        return Ok(model_not_found(RESOURCE_NOT_FOUND));
     };
 
     // Eloquent formats fresh timestamps with the PostgreSQL grammar's `Y-m-d H:i:s`.
@@ -201,17 +204,17 @@ pub async fn delete(
         .first()
         .await?
     else {
-        return Ok(model_not_found());
+        return Ok(model_not_found(RESOURCE_NOT_FOUND));
     };
 
     // `$article->comments()->findOrFail((int) $id)`.
     let Some(comment) = Comment::query()
         .filter(Comment::article_id.eq(article.id))
-        .filter(Comment::id.eq(php_int(&id)))
+        .filter(Comment::id.eq(php_string_to_int(&id)))
         .first()
         .await?
     else {
-        return Ok(model_not_found());
+        return Ok(model_not_found(RESOURCE_NOT_FOUND));
     };
 
     if comment.author_id != viewer.id {
@@ -229,64 +232,4 @@ pub async fn delete(
     body.insert("message".to_owned(), Value::from("Comment deleted."));
 
     Ok(Json(body).into_response())
-}
-
-/// PHP's `(int)` cast of a string: the leading numeric part, else `0`. A float or an integer too
-/// large for `int` goes through `zend_dval_to_lval_cap()`, which saturates.
-fn php_int(value: &str) -> i64 {
-    let value = value.trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C']);
-    let bytes = value.as_bytes();
-    let digits_from = |start: usize| {
-        bytes[start..]
-            .iter()
-            .take_while(|byte| byte.is_ascii_digit())
-            .count()
-            + start
-    };
-
-    let sign = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
-    let integer_end = digits_from(sign);
-    let mut end = integer_end;
-    let mut is_float = false;
-    if bytes.get(end) == Some(&b'.') {
-        let fraction_end = digits_from(end + 1);
-        if fraction_end > end + 1 || integer_end > sign {
-            end = fraction_end;
-            is_float = true;
-        }
-    }
-    if end == sign {
-        return 0;
-    }
-    if matches!(bytes.get(end), Some(b'e' | b'E')) {
-        let exponent_sign = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
-        let exponent_end = digits_from(end + 1 + exponent_sign);
-        if exponent_end > end + 1 + exponent_sign {
-            end = exponent_end;
-            is_float = true;
-        }
-    }
-
-    let number = &value[..end];
-    match is_float {
-        false => number
-            .parse::<i64>()
-            .unwrap_or_else(|_| number.parse::<f64>().map_or(0, |float| float as i64)),
-        true => number.parse::<f64>().map_or(0, |float| float as i64),
-    }
-}
-
-/// `Model::serializeDate()`: Carbon's `toJSON()`, in UTC with microseconds.
-fn json_date(timestamp: Option<Timestamp>) -> Value {
-    timestamp.map_or(Value::Null, |timestamp| {
-        Value::from(timestamp.strftime("%Y-%m-%dT%H:%M:%S.%6fZ").to_string())
-    })
-}
-
-/// `Handler::register()`'s answer to a `ModelNotFoundException`: `models.resource.404`.
-fn model_not_found() -> Response {
-    let mut body = Map::new();
-    body.insert("message".to_owned(), Value::from("Resource not found."));
-
-    (StatusCode::NOT_FOUND, Json(body)).into_response()
 }

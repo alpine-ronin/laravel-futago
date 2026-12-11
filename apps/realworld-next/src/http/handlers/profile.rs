@@ -1,9 +1,10 @@
+use futago_laravel::json_api::model_not_found;
 use laravel::auth::RequestGuard;
 use laravel::db;
-use laravel::http::StatusCode;
 use laravel::prelude::*;
 use serde_json::{Map, Value};
 
+use super::RESOURCE_NOT_FOUND;
 use crate::http::guards::JwtGuard;
 use crate::models::User;
 
@@ -18,7 +19,7 @@ pub async fn show(
         .first()
         .await?
     else {
-        return Ok(model_not_found());
+        return Ok(model_not_found(RESOURCE_NOT_FOUND));
     };
 
     let viewer = guard.user(&request).await?;
@@ -57,7 +58,7 @@ pub async fn follow(
         .first()
         .await?
     else {
-        return Ok(model_not_found());
+        return Ok(model_not_found(RESOURCE_NOT_FOUND));
     };
 
     let viewer_id = viewer.id;
@@ -94,7 +95,7 @@ pub async fn unfollow(
         .first()
         .await?
     else {
-        return Ok(model_not_found());
+        return Ok(model_not_found(RESOURCE_NOT_FOUND));
     };
 
     let viewer_id = viewer.id;
@@ -116,11 +117,4 @@ pub async fn unfollow(
     body.insert("profile".to_owned(), Value::Object(resource));
 
     Ok(Json(body).into_response())
-}
-
-fn model_not_found() -> Response {
-    let mut body = Map::new();
-    body.insert("message".to_owned(), Value::from("Resource not found."));
-
-    (StatusCode::NOT_FOUND, Json(body)).into_response()
 }

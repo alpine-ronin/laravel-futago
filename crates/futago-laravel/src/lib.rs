@@ -3,11 +3,20 @@
 //! csrf-cookie route, and the PHP app's own session for routes that sign users in or out while
 //! both apps serve the same browser. `futago scaffold` wires it into a new app.
 //!
+//! For JSON APIs: Eloquent's date format and the `404` body ([`json_api`]), PHP's casts and sizes
+//! ([`cast`]), a FormRequest's wrapped input and the `regex`/`url` rules ([`form_request`]), and a
+//! token guard an app implements for its own token format ([`bearer`]). Ports use these instead
+//! of copying them.
+//!
 //! The proxy and `futago replay` must forward the client's `Host` to both apps: redirects and
 //! `Redirect::back()` are built from it.
 
+pub mod bearer;
+pub mod cast;
+pub mod form_request;
 pub mod inertia;
 pub mod inertia_url;
+pub mod json_api;
 pub mod legacy_auth;
 pub mod legacy_rate_limiter;
 pub mod legacy_session;
