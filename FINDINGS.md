@@ -593,3 +593,12 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Checks: workspace build, Clippy (`-D warnings`), fmt, workspace tests (194 pass); `apps/next` tests 114 pass; `chirper-next` fmt, Clippy, tests (2 pass); `realworld-next` fmt, Clippy. Env is down.
 - Still open for the auth group: the scaffold still adds the Inertia middleware to a Blade app (harmless, not changed).
 
+
+## Plan 4, Step 5 — Port the third app (session 3, `GET /login` ready)
+
+- Measured 2026-12-11. Spend `$0.93` (auth group `$2.89` of the user's `$25` cap; plan total `$2.89` of `$40`).
+- `futago port 'GET /login'` retry: 1 attempt, `$0.93`, `ready_for_human_review` (report `.futago/ports/get-login-1796996387256552.json`). On top of attempt 1's views it added the `guest` redirect with `futago_laravel::identity::user_id` (to `/dashboard`) and two tests. No hand edit to the port.
+- Live replay (reads, both splits): `GET /login` signed in (`302`) matches on train and held-out; guest (`200`) differed on two things, both setup, not the port:
+  - `<title>`: chirper-next's `.env` had `APP_NAME=chirper-next`. Fixed (`$0`): `setup-chirper.sh` copies PHP's `APP_NAME` into it (cause: tool, the setup script).
+  - Vite tags: chirper-next had no build (`<!-- Vite manifest not found -->`). `setup-chirper.sh` now links `apps/chirper-next/public/build` to PHP's build (ignored by git). The manifest is read, but **still open**: laravel-rust's `vite()` prints `<link rel="stylesheet" href="/build/...">` + `<script>`, Laravel PHP prints `preload` + `modulepreload` + stylesheet + script with absolute URLs (`http://<host>/build/...`, `asset()` from the request root), on one line with ` />`. Cause: framework difference; it hits every Blade page. Fix planned (`$0`, tool): a `vite` MiniJinja function in Laravel PHP's format registered by `futago_laravel::FutagoServiceProvider` (`views.minijinja(|env| env.add_function(...))`), with the request root reachable from the template.
+- Checks: `chirper-next` fmt, Clippy (`-D warnings`), tests (4 pass). No change under `crates/` or `templates/`, so Ping CRM and RealWorld were not re-run. Env is down.

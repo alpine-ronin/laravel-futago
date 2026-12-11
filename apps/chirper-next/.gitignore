@@ -1,0 +1,2 @@
+# Vite build linked from the PHP app by scripts/setup-chirper.sh
+/public/build

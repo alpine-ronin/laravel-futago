@@ -110,13 +110,23 @@ php php artisan migrate:fresh --seed --force
 NEXT_DIR="$REPO_ROOT/apps/chirper-next"
 if [[ -d "$NEXT_DIR" && ! -f "$NEXT_DIR/.env" ]]; then
     {
-        printf 'APP_NAME=chirper-next\nAPP_ENV=local\n'
+        printf 'APP_ENV=local\n'
         grep '^APP_KEY=' "$APP_DIR/.env"
         printf 'DB_CONNECTION=pgsql\n'
     } >"$NEXT_DIR/.env"
 fi
 
 (cd "$APP_DIR" && npm ci && npm run build)
+
+# Blade pages print APP_NAME in <title> and the Vite tags read the build manifest: the Rust app
+# takes both from PHP so its HTML is the same.
+if [[ -d "$NEXT_DIR" ]]; then
+    sed -i '/^APP_NAME=/d' "$NEXT_DIR/.env"
+    { grep '^APP_NAME=' "$APP_DIR/.env"; cat "$NEXT_DIR/.env"; } >"$NEXT_DIR/.env.tmp"
+    mv "$NEXT_DIR/.env.tmp" "$NEXT_DIR/.env"
+    mkdir -p "$NEXT_DIR/public"
+    ln -sfn "$APP_DIR/public/build" "$NEXT_DIR/public/build"
+fi
 
 docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 docker run -d --name "$CONTAINER" --network "$NETWORK" --user "$(id -u):$(id -g)" \

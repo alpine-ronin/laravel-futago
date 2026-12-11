@@ -128,6 +128,14 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   Chirper, then retry `futago port 'GET /login'` (about `$1`–`2`, starts from the committed attempt-1 output), report
   its spend, then the rest of the auth group within the user's `$25` cap for the group (`$1.96` already spent on it).
 
+- Handoff (session 3, 2026-12-11, spend `$0.93`, plan total `$2.89` of `$40`, auth group `$2.89` of `$25`): `GET /login`
+  retry ready in 1 attempt (`$0.93`), committed without hand edits; signed-in probe matches, guest probe differs only by
+  the Vite tags. `setup-chirper.sh` now copies PHP's `APP_NAME` and links PHP's Vite build into chirper-next. Details in
+  `FINDINGS.md` "Plan 4, Step 5 (session 3)". Env is down. Next (`$0`, tool): a Laravel-PHP-format `vite` template
+  function in `futago_laravel::FutagoServiceProvider` (preload/modulepreload, absolute URLs from the request root),
+  re-check Chirper guest `GET /login`, then Ping CRM `81/81` and RealWorld `58/58`; then, with the user's go, port the
+  rest of the auth group (`POST /login` next) within the `$25` cap.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least
