@@ -13,8 +13,8 @@ check_tables = ["users", "chirps"]
 identity = true
 php_command = ["docker", "exec", "-e", "HOME=/tmp", "futago-chirper-legacy", "php"]
 corpus = ".futago/chirper/corpus"
-# Blade forms, not a JSON API: `inertia = false` would rewrite the corpus to JSON bodies.
-inertia = true
+# Blade views and form posts: the corpus keeps form bodies, `score` reads behaviours from the PHP code.
+frontend = "blade"
 routes_file = "src/routes/web.rs"
 auth = "identity"
 

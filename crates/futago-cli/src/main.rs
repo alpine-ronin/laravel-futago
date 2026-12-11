@@ -8,6 +8,7 @@ mod assess;
 mod commands;
 mod corpus;
 mod environment;
+mod inline_route;
 mod port;
 mod routes;
 mod rows;

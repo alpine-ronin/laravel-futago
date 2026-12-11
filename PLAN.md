@@ -109,7 +109,15 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   every hand fix is recorded in `FINDINGS.md` with its cause (generator, tool, corpus or app quirk).
 - Done when: all portable routes ported; held-out parity at least `95 %` with `--allow-writes`; spend recorded
   within the `$40` budget (stop and ask the user before going past it).
-- Handoff:
+- Handoff (session 1, 2026-12-11, spend `$0`, plan total `$0` of `$40`): the four tool gaps are closed, details in
+  `FINDINGS.md` "Plan 4, Step 5 (session 1)". phpgraph fix on `../phpgraph` branch `fix/laravel-resource-only-except`
+  (local build installed, not released: pushing it or opening its PR is the user's call). `[app] frontend` replaces
+  `inertia`. Chirper baseline now held-out `4/68`, coverage `70/79`, 25 portable routes. Env is down. Not started:
+  any `futago port`. Next: `env up` on Chirper, then `futago port` route by route on the Breeze auth group (`GET|POST
+  /login`, `POST /logout`, `GET|POST /register`, `GET|POST /forgot-password`, `GET /reset-password/{token}`, `POST
+  /reset-password`, `GET|POST /confirm-password`), after the user's yes on its estimate (about `$16` at RealWorld's
+  `$1.47` per route, up to about `$25` with the Blade views; the first route, `GET /login`, sets the layout and is the
+  one to measure first).
 
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.

@@ -38,8 +38,8 @@ pub(crate) struct AppConfig {
     pub(crate) php_command: Vec<String>,
     /// Default corpus directory of `futago corpus`, `replay` and `score`.
     pub(crate) corpus: PathBuf,
-    /// Whether GET routes render Inertia pages; `false` for JSON APIs, whose port has no frontend page.
-    pub(crate) inertia: bool,
+    /// What the PHP app answers with: Inertia pages, server-rendered Blade views or JSON.
+    pub(crate) frontend: Frontend,
     /// Route file a port edits, relative to `next`.
     pub(crate) routes_file: PathBuf,
     /// Handler names allowed besides the resource actions, such as the PHP controller's own `feed` or `login`.
@@ -64,6 +64,20 @@ pub(crate) struct AppConfig {
     /// literal value (the factory password): a route whose required fields are exactly these keys
     /// gets a valid login probe.
     pub(crate) seeded_login: BTreeMap<String, String>,
+}
+
+/// What the PHP application's routes answer with; it decides the corpus bodies, where `futago score`
+/// takes behaviours from and what `futago port` asks the generator to build.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Frontend {
+    /// Inertia pages and form posts (Ping CRM): GET ports render an Inertia page.
+    #[default]
+    Inertia,
+    /// Blade views and form posts (Chirper): GET ports render a MiniJinja view.
+    Blade,
+    /// A JSON API (RealWorld): the corpus sends JSON bodies, no page in the port.
+    Json,
 }
 
 /// How replay proves who sends an authenticated request.
@@ -94,7 +108,7 @@ impl Default for AppConfig {
                 .map(str::to_owned)
                 .to_vec(),
             corpus: PathBuf::from(".futago/corpus"),
-            inertia: true,
+            frontend: Frontend::Inertia,
             routes_file: PathBuf::from("src/routes/web.rs"),
             handler_actions: Vec::new(),
             auth: AuthMode::Identity,

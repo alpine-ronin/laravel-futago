@@ -133,14 +133,24 @@ fn restart_apps(
 
     let (mut child, log_path) = start_next(root, app, next_port)?;
     let next_pid = child.id();
-    let next_ready = wait_for_http(
+    let next_ready = match wait_for_http(
         "Laravel Rust (next)",
         next_port,
         "/",
         Duration::from_secs(300),
         Some(&mut child),
         Some(&log_path),
-    )?;
+    ) {
+        Ok(elapsed) => elapsed,
+        Err(error) => {
+            // No state is saved for a failed start: stop its group now, or it keeps the port and
+            // the next `env up` refuses it.
+            if let Err(stop_error) = stop_next(app, next_pid) {
+                return Err(error.context(stop_error));
+            }
+            return Err(error);
+        }
+    };
     println!("Laravel Rust ready in {:.2} s.", next_ready.as_secs_f64());
     save_state(
         root,

@@ -7,6 +7,8 @@ use std::{
 
 use anyhow::{Context, bail, ensure};
 use futago_graph::{GraphNode, PhpGraph};
+
+use crate::inline_route::InlineRoute;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -371,10 +373,20 @@ fn assess_application(
             .filter(|edge| edge.source == node.id && edge.relation == "handled_by")
             .map(|edge| edge.target.as_str())
             .collect();
-        let handler = (handlers.len() == 1).then(|| handlers[0].to_owned());
-        let sources = match handler.as_deref() {
-            Some(handler) => read_reachable_sources(app_root, handler, graph, &graph_nodes)?,
-            None => Vec::new(),
+        let inline = if handlers.is_empty() {
+            InlineRoute::read(app_root, node)
+        } else {
+            None
+        };
+        let handler = match (&handlers[..], &inline) {
+            ([handler], _) => Some((*handler).to_owned()),
+            ([], Some(inline)) => Some(inline.label()),
+            _ => None,
+        };
+        let sources = match (&handlers[..], &inline) {
+            ([handler], _) => read_reachable_sources(app_root, handler, graph, &graph_nodes)?,
+            ([], Some(inline)) => vec![(inline.location.clone(), inline.source.clone())],
+            _ => Vec::new(),
         };
         let path = route_path(&node.label);
         let reaching: Vec<usize> = present_packages
@@ -430,7 +442,8 @@ fn assess_application(
                 format!("excluded from the migration by the decision for {package}"),
             )
         } else {
-            let blocker = if handlers.is_empty() {
+            let handler_name = handler.as_deref().unwrap_or_default();
+            let blocker = if handler.is_none() && handlers.is_empty() {
                 Some("phpgraph did not resolve a route handler".to_owned())
             } else if handlers.len() > 1 {
                 Some(format!(
@@ -450,13 +463,13 @@ fn assess_application(
                 Some(format!(
                     "reached by non-portable package(s) {} without a decision (port, keep_legacy or exclude){}",
                     undecided.join(", "),
-                    if is_image_route(node, handlers[0]) {
+                    if is_image_route(node, handler_name) {
                         format!("; {}", image_route_blocker(&require, laravel_rust_version))
                     } else {
                         String::new()
                     }
                 ))
-            } else if ported.is_empty() && is_image_route(node, handlers[0]) {
+            } else if ported.is_empty() && is_image_route(node, handler_name) {
                 Some(image_route_blocker(&require, laravel_rust_version))
             } else {
                 raw_sql_in(&sources)
@@ -464,7 +477,12 @@ fn assess_application(
             match blocker {
                 Some(reason) => (RouteStatus::Blocked, reason),
                 None => {
-                    let mut reason = portable_reason(node, handlers[0], laravel_rust_version);
+                    let mut reason = match &inline {
+                        Some(_) => format!(
+                            "handled in the route file, no controller; bento documents Laravel Rust {laravel_rust_version} routing and responses"
+                        ),
+                        None => portable_reason(node, handlers[0], laravel_rust_version),
+                    };
                     if !ported.is_empty() {
                         reason
                             .push_str(&format!("; manual port decided for {}", ported.join(", ")));
@@ -1008,6 +1026,48 @@ mod tests {
         let route = route(&assessment, "GET /unresolved");
         assert_eq!(route.status, RouteStatus::Blocked);
         assert!(route.reason.contains("did not resolve"));
+    }
+
+    #[test]
+    fn a_closure_route_is_portable_and_a_raw_query_in_it_blocks() {
+        let root =
+            std::env::temp_dir().join(format!("futago-assess-closure-{}", std::process::id()));
+        fs::create_dir_all(root.join("routes")).expect("routes directory");
+        fs::write(
+            root.join("routes/web.php"),
+            "Route::get('/', function () {\n    return view('welcome');\n});\n",
+        )
+        .expect("route file");
+        let graph = graph(&[("GET /", "home", None)]);
+        let assessment = assess_application(
+            &root,
+            "fixture".to_owned(),
+            &json!({"require": {"laravel/framework": "^12.0"}}),
+            &graph,
+            "0.2.0",
+            &MigrationConfig::default(),
+        )
+        .expect("assessment");
+        let home = route(&assessment, "GET /");
+        assert_eq!(home.status, RouteStatus::Portable);
+        assert_eq!(home.handler.as_deref(), Some("closure at routes/web.php:1"));
+
+        fs::write(
+            root.join("routes/web.php"),
+            "Route::get('/', function () {\n    return DB::select('select 1');\n});\n",
+        )
+        .expect("route file");
+        let assessment = assess_application(
+            &root,
+            "fixture".to_owned(),
+            &json!({"require": {"laravel/framework": "^12.0"}}),
+            &graph,
+            "0.2.0",
+            &MigrationConfig::default(),
+        )
+        .expect("assessment");
+        assert_eq!(route(&assessment, "GET /").status, RouteStatus::Blocked);
+        fs::remove_dir_all(root).expect("cleanup");
     }
 
     #[test]

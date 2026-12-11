@@ -18,7 +18,7 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::app::{AppConfig, AuthMode};
+use crate::app::{AppConfig, AuthMode, Frontend};
 
 const COMPARISON_DATABASE: &str = ".futago/comparisons.sqlite";
 const CORPUS_FORMAT_VERSION: u32 = 1;
@@ -177,7 +177,7 @@ pub(crate) fn run_corpus(options: CorpusOptions) -> anyhow::Result<()> {
         let path = resolve_path(&root, har_file);
         add_har_requests(&mut builder, &path, &routes)?;
     }
-    if !app.inertia {
+    if app.frontend == Frontend::Json {
         let wrap_keys = json_wrap_keys(&legacy, &graph, &routes)?;
         let route_values = route_key_values(&root, &app)?;
         builder = as_json_api(builder, &wrap_keys, &route_values);

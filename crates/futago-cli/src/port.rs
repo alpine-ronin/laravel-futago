@@ -10,7 +10,10 @@ use anyhow::{Context, bail, ensure};
 use futago_graph::{PhpGraph, RouteAnalysis, plan_routes};
 use serde::{Deserialize, Serialize};
 
-use crate::app::AppConfig;
+use crate::{
+    app::{AppConfig, Frontend},
+    inline_route::InlineRoute,
+};
 
 const ATTEMPT_CAP: usize = 3;
 const PORT_ARTIFACTS: &str = ".futago/ports";
@@ -59,6 +62,11 @@ pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
         diff_path: relative_diff_path,
     };
     let mut previous_feedback = None;
+    let inline = if analysis.handler.is_none() {
+        InlineRoute::read(&root.join(&app.legacy), &analysis.route)
+    } else {
+        None
+    };
 
     for attempt in 1..=ATTEMPT_CAP {
         println!("Porting {route}: attempt {attempt}/{ATTEMPT_CAP}");
@@ -66,6 +74,7 @@ pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
             &app,
             route,
             &analysis,
+            inline.as_ref(),
             attempt,
             previous_feedback.as_deref(),
         );
@@ -239,7 +248,7 @@ fn route_scope(
         .split_whitespace()
         .next()
         .is_some_and(|method| matches!(method, "GET" | "HEAD"));
-    let inertia_component = if get_route && app.inertia {
+    let inertia_component = if get_route && app.frontend == Frontend::Inertia {
         inertia_component_for_route(&root.join(&app.legacy), analysis)?
     } else {
         None
@@ -258,7 +267,7 @@ fn route_scope(
         }
     }
 
-    if get_route && app.inertia {
+    if get_route && app.frontend == Frontend::Inertia {
         let page_path = if let Some(inertia_component) = inertia_component.as_deref() {
             inertia_page_path(next, inertia_component)?
         } else {
@@ -268,6 +277,10 @@ fn route_scope(
             ))
         };
         paths.insert(page_path);
+    }
+    // A Blade page shares its layouts and components with the other pages: the whole views folder.
+    if get_route && app.frontend == Frontend::Blade {
+        paths.insert(next.join("resources/views/**"));
     }
 
     let sources: Vec<PathBuf> = paths
@@ -742,22 +755,39 @@ fn agent_prompt(
     app: &AppConfig,
     route: &str,
     analysis: &RouteAnalysis,
+    inline: Option<&InlineRoute>,
     attempt: usize,
     previous_feedback: Option<&str>,
 ) -> String {
+    let handler = match (analysis.handler.as_deref(), inline) {
+        (Some(handler), _) => handler.to_owned(),
+        (None, Some(inline)) => format!(
+            "none, the route is handled in the route file ({}), port it as a handler: `{}`",
+            inline.label(),
+            inline.source
+        ),
+        (None, None) => "unresolved".to_owned(),
+    };
     let feedback = previous_feedback.map_or_else(
         || "This is the first attempt.".to_owned(),
         |feedback| format!("Previous attempt feedback:\n{feedback}"),
     );
-    let response_rule = if app.inertia {
-        "For GET routes, match the PHP Inertia component and all behaviorally relevant props. If frontend files are added or changed, run `vp check --fix` in `{next}` and confirm it passes."
-            .replace("{next}", &app.next.display().to_string())
-    } else {
+    let response_rule = match app.frontend {
+        Frontend::Inertia => "For GET routes, match the PHP Inertia component and all behaviorally relevant props. If frontend files are added or changed, run `vp check --fix` in `{next}` and confirm it passes."
+            .replace("{next}", &app.next.display().to_string()),
+        Frontend::Blade => format!(
+            "The PHP app renders Blade views on the server. For a GET route, translate the Blade view the PHP handler returns, with the layouts and components it uses (`{legacy}/resources/views/`), into MiniJinja templates under `{next}/resources/views/` (`.html`, reuse the ones already there) rendered with laravel-rust's views (see bento `views` and `templates`), and match the PHP HTML: text, links, forms with their CSRF field, old input, validation and flash messages. For a write, match Laravel's form behaviour: status, `location` of the redirect, session errors and flash. Register the route in `{next}/{routes}`.",
+            legacy = app.legacy.display(),
+            next = app.next.display(),
+            routes = app.routes_file.display()
+        ),
+        Frontend::Json => {
         format!(
             "This is a JSON API with no frontend: match the PHP response's status, JSON body (keys, order, null fields, error shape) and authentication behaviour exactly. Register the route in `{}/{}`. Use the shared code of the `futago_laravel` crate (source in `crates/futago-laravel/src/`, read only) instead of writing your own: `json_api::{{json_date, model_not_found}}` for dates and the `404` body, `cast::{{php_int, php_string_to_int, php_size}}` for PHP casts and sizes, `form_request::{{wrapped_input, regex_matches, valid_url}}` for FormRequest input and rules, and `bearer::BearerGuard` for a token guard.",
             app.next.display(),
             app.routes_file.display()
         )
+        }
     };
     format!(
         "Port `{route}` from `{legacy}` to `{next}`. This is attempt {attempt}/{ATTEMPT_CAP}.\n\
@@ -766,7 +796,7 @@ fn agent_prompt(
          Implement only this route inside the Kekkai-declared scope. Do not edit `crates/futago-cli/`; those paths are temporarily included only because this step is modifying the generator itself. Add or extend focused feature tests, preserve signed identity behavior, and do not add dependencies, migrations, or unrelated routes. {response_rule} Run the relevant tests and review your diff. Do not commit.\n\
          If the route is implemented, reviewed, and its relevant tests pass, end your response with the exact line `FUTAGO_PORT_READY`. If tool permissions or Kekkai scope prevent progress, stop immediately and end with `FUTAGO_PORT_BLOCKED`. Otherwise end with `FUTAGO_PORT_NEEDS_WORK` and state the remaining blockers.\n\
          {feedback}",
-        analysis.handler.as_deref().unwrap_or("unresolved"),
+        handler,
         analysis.models.join(", "),
         analysis.methods.join(", "),
         legacy = app.legacy.display(),
@@ -1002,6 +1032,29 @@ mod tests {
     }
 
     #[test]
+    fn blade_prompt_asks_for_views_and_gives_a_closure_handler() {
+        let mut analysis = route_analysis("GET /", "", "");
+        analysis.controller = None;
+        analysis.handler = None;
+        let app = AppConfig {
+            frontend: crate::app::Frontend::Blade,
+            ..AppConfig::default()
+        };
+        let inline = crate::inline_route::InlineRoute {
+            kind: crate::inline_route::InlineKind::Closure,
+            location: "routes/web.php:7".to_owned(),
+            source: "Route::get('/', function () { return view('welcome'); });".to_owned(),
+        };
+
+        let prompt = agent_prompt(&app, "GET /", &analysis, Some(&inline), 1, None);
+
+        assert!(prompt.contains("MiniJinja templates under `apps/next/resources/views/`"));
+        assert!(prompt.contains("closure at routes/web.php:7"));
+        assert!(prompt.contains("return view('welcome');"));
+        assert!(!prompt.contains("vp check"));
+    }
+
+    #[test]
     fn prompt_runs_frontend_formatting_checks() {
         let analysis = route_analysis(
             "GET /login",
@@ -1009,7 +1062,14 @@ mod tests {
             "App\\Http\\Controllers\\Auth\\AuthenticatedSessionController::create",
         );
 
-        let prompt = agent_prompt(&AppConfig::default(), "GET /login", &analysis, 1, None);
+        let prompt = agent_prompt(
+            &AppConfig::default(),
+            "GET /login",
+            &analysis,
+            None,
+            1,
+            None,
+        );
 
         assert!(prompt.contains("vp check --fix"));
     }
@@ -1245,7 +1305,7 @@ class ExampleController
         );
         let app = AppConfig {
             next: PathBuf::from("apps/realworld-next"),
-            inertia: false,
+            frontend: crate::app::Frontend::Json,
             routes_file: PathBuf::from("src/routes/api.rs"),
             ..AppConfig::default()
         };
@@ -1266,11 +1326,11 @@ class ExampleController
             ]
         );
         assert!(
-            agent_prompt(&app, "GET /api/articles/feed", &analysis, 1, None)
+            agent_prompt(&app, "GET /api/articles/feed", &analysis, None, 1, None)
                 .contains("JSON API with no frontend")
         );
         assert!(
-            agent_prompt(&app, "GET /api/articles/feed", &analysis, 1, None)
+            agent_prompt(&app, "GET /api/articles/feed", &analysis, None, 1, None)
                 .contains("`json_api::{json_date, model_not_found}`")
         );
     }

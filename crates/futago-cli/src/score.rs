@@ -8,7 +8,7 @@ use anyhow::{Context, ensure};
 use futago_graph::PhpGraph;
 use serde::Deserialize;
 
-use crate::corpus::RouteFacts;
+use crate::{app::Frontend, corpus::RouteFacts};
 
 const CORPUS_FILE: &str = "held-out.jsonl";
 const RESULTS_FILE: &str = "held-out-results.jsonl";
@@ -134,8 +134,8 @@ pub(crate) fn run_score() -> anyhow::Result<()> {
         .filter(|route| route.keep_legacy)
         .map(|route| route.pattern)
         .collect();
-    // A JSON API's behaviours come from its PHP code; Ping CRM's inventory was verified by hand.
-    let facts = if app.inertia {
+    // Behaviours come from the PHP code; Ping CRM's Inertia inventory was verified by hand.
+    let facts = if app.frontend == Frontend::Inertia {
         None
     } else {
         Some(crate::corpus::route_facts(&root.join(&app.legacy), &graph)?)
