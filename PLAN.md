@@ -145,6 +145,13 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   output, registered by `FutagoServiceProvider` like `vite`), not a port convention. Next: build it at `$0`, re-check guest `GET /login` on held-out; then, with the user's go, `futago port 'POST
   /login'` within the `$25` cap.
 
+- Handoff (session 5, 2026-12-11, spend `$0`, plan total `$2.89` of `$40`, auth group `$2.89` of `$25`): `attributes()`
+  with Blade's boolean attributes added to `futago_laravel` (`src/attributes.rs`, wraps laravel-rust's own, registered
+  by `FutagoServiceProvider`); Chirper held-out guest and signed-in `GET /login` both match. Ping CRM `81/81`,
+  RealWorld `58/58` unchanged. Details in `FINDINGS.md` "Plan 4, Step 5 (session 5)". Env is down. Next: with the
+  user's go, `env up` on Chirper and `futago port 'POST /login'` (about `$1`–`2`), then the rest of the auth group
+  within the `$25` cap.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least

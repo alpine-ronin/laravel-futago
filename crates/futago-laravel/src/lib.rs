@@ -12,6 +12,7 @@
 //! The proxy and `futago replay` must forward the client's `Host` to both apps: redirects and
 //! `Redirect::back()` are built from it.
 
+pub mod attributes;
 pub mod bearer;
 pub mod cast;
 pub mod form_request;
@@ -40,7 +41,8 @@ pub fn routes(route: &mut Router) {
 }
 
 /// Sets this crate's config sections, which an app does not discover outside its own crate, and
-/// replaces the `vite` template function with Laravel PHP's format ([`vite`]):
+/// replaces the `vite` and `attributes` template functions with Laravel PHP's formats ([`vite`],
+/// [`attributes`]):
 /// `.with_providers(|providers| { providers.add(futago_laravel::FutagoServiceProvider); })`.
 pub struct FutagoServiceProvider;
 
@@ -51,7 +53,9 @@ impl ServiceProvider for FutagoServiceProvider {
 
     fn register(&self, app: &mut Registrar) {
         let public_dir = app.config().app.public_path("");
-        app.views()
-            .minijinja(move |environment| vite::register(environment, public_dir.clone()));
+        app.views().minijinja(move |environment| {
+            vite::register(environment, public_dir.clone());
+            attributes::register(environment);
+        });
     }
 }
