@@ -8,6 +8,10 @@ pub fn routes(route: &mut Router) {
     futago_laravel::routes(route);
 
     route.get("/register", registered_user::create);
+    route
+        .post("/register", registered_user::store)
+        .without_middleware::<PreventRequestForgery>()
+        .middleware(legacy_csrf);
 
     route.get("/login", authenticated_session::create);
     route
