@@ -161,6 +161,14 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   drop these edits (`git checkout -- apps/chirper-next`) or commit them as "attempt 1, interrupted", then `env up` and
   retry `futago port 'POST /login'`.
 
+- Handoff (session 6 continued, 2026-12-14, spend `$2.56` plus the interrupted run, plan total `$5.45` of `$40`, auth
+  group `$5.45` of `$25`): `POST /login` ported (1 attempt, blocked only by a convention-check false positive, fixed at
+  `$0`) and a session-cookie collision in `setup-chirper.sh` fixed at `$0`. Chirper held-out `9/68`, `POST /login`
+  `3/3`, `GET /login` `2/2`. Details in `FINDINGS.md` "Plan 4, Step 5 (session 6)". Env is down. Open, the user's call:
+  whether Rust's `GET /login` should read the PHP session (CSRF token, errors, old input) for visitors who already
+  have a PHP session cookie. Next: with the user's go, `env up` on Chirper and `futago port 'POST /logout'`, then the
+  rest of the auth group within the `$25` cap.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least

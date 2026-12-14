@@ -124,6 +124,10 @@ if [[ -d "$NEXT_DIR" ]]; then
     sed -i '/^APP_NAME=/d' "$NEXT_DIR/.env"
     { grep '^APP_NAME=' "$APP_DIR/.env"; cat "$NEXT_DIR/.env"; } >"$NEXT_DIR/.env.tmp"
     mv "$NEXT_DIR/.env.tmp" "$NEXT_DIR/.env"
+    # Same APP_NAME and APP_KEY would give both apps one session cookie name, and PHP's key would
+    # decrypt the Rust session's cookie as a PHP session that does not exist.
+    sed -i '/^SESSION_COOKIE=/d' "$NEXT_DIR/.env"
+    printf 'SESSION_COOKIE=chirper_next_session\n' >>"$NEXT_DIR/.env"
     mkdir -p "$NEXT_DIR/public"
     ln -sfn "$APP_DIR/public/build" "$NEXT_DIR/public/build"
 fi
