@@ -18,7 +18,9 @@ COMMENTS = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
 HANDLER_RESPONSE_RULES = (
     (
         "plain-string response",
+        # Public functions only: a private helper may return a string that is not the response.
         re.compile(
+            r"\bpub(?:\([^)]*\))?\s+(?:async\s+)?fn\s+[A-Za-z0-9_]+[^{;]*?"
             r"->\s*(?:(?:laravel::)?Result\s*<\s*)?"
             r"(?:&\s*(?:'static\s+)?str|(?:std::string::)?String)"
             r"(?:\s*,[^>]*)?\s*>?\s*(?=\{|;)"
@@ -122,6 +124,16 @@ def run_self_tests() -> None:
             Path("apps/next/src/http/handlers/probe.rs"),
             'pub async fn show() -> &\'static str { "hard-coded response" }',
             "plain-string response",
+        ),
+        (
+            Path("apps/next/src/http/handlers/probe.rs"),
+            "pub async fn store(\n    request: Request,\n) -> laravel::Result<String> {\n    Ok(user.token.clone())\n}",
+            "plain-string response",
+        ),
+        (
+            Path("apps/next/src/http/handlers/session.rs"),
+            "async fn remember(user: &mut User) -> laravel::Result<String> {\n    Ok(user.token.clone())\n}",
+            None,
         ),
         (
             Path("apps/next/src/http/handlers/probe.rs"),
