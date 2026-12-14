@@ -181,6 +181,12 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   HTML identical to PHP's by hand comparison. Chirper held-out `13/68`. Details in `FINDINGS.md`. Env is down. Next:
   with the user's go, `futago port 'POST /register'`, then the password-reset and confirm-password routes, within the
   `$25` cap.
+- Handoff (session 6, `POST /register`, 2026-12-14, spend `$2.14`, plan total `$9.33` of `$40`, auth group `$9.33` of
+  `$25`, both without the interrupted run): `POST /register` blocked by the generator on the verification email
+  (output committed unedited); replay matches `4/4` held-out with row diff. Chirper held-out `17/68`. Details in
+  `FINDINGS.md`. Env is down. **Pending, the user's call**: signed-URL helper plus verification email in
+  `futago_laravel`, or accept the gap until `verify-email` is ported. Then the password-reset and confirm-password
+  routes, within the `$25` cap.
 
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.

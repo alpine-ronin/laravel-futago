@@ -648,3 +648,12 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Live (fresh `env up`, `replay --allow-writes` on both splits): `GET /register` `2/2` held-out and `1/1` train; login and logout routes still match. The corpus has only signed-in (`302`) probes for it, so the guest page was compared by hand: the guest HTML is identical to PHP's apart from whitespace and the CSRF token values. `futago score`: held-out `13/68` (`19.1 %`), coverage `70/79`.
 - Same open gap as `GET /login` (kept open by the user): the form's CSRF token, errors and old input come from the Rust session.
 - No change under `crates/` or `templates/`. Env is down.
+
+## Plan 4, Step 5 — Port the third app (session 6, `POST /register`)
+
+- Measured 2026-12-14. Spend `$2.14` (auth group `$9.33` of the user's `$25` cap; plan total `$9.33` of `$40`, both without the interrupted `POST /login` run).
+- `futago port 'POST /register'`: 1 attempt, `$2.14`, `blocked` by the generator itself (report `.futago/ports/post-register-1797242837054577.json`): sign-up, validation, PHP-session login and redirect work, 33 tests pass (8 new), Clippy, fmt and convention check pass. Output kept unedited in commit "Chirper POST /register: generator output, attempt 1".
+- Block (cause: tool, missing shared layer): PHP's `event(new Registered($user))` emails a signed `/verify-email/{id}/{hash}` link (`User` implements `MustVerifyEmail`; `/dashboard` needs `verified`). laravel-rust signs only its own routes, and a PHP-compatible signed URL needs crypto that `chirper-next` lacks; the port scope excludes `crates/futago-laravel`. Without it a user who registers through Rust gets no verification email.
+- Live (fresh `env up`, `replay --allow-writes` on both splits): `POST /register` `4/4` held-out and `3/3` train, with the row diff; login, logout and `GET /register` still match. The email is invisible to replay (`MAIL_MAILER=log`). `futago score`: held-out `17/68` (`25.0 %`).
+- Generator notes for review: passwords over 72 bytes fail laravel-rust validation (PHP accepts them); the session, CSRF and back-with-errors code repeats `authenticated_session.rs` and should be shared before the password routes.
+- **Pending, the user's call**: a PHP-compatible signed-URL helper and verification email in `futago_laravel` (generator's pick), or accept the gap until `verify-email` is ported. Env is down.
