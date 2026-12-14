@@ -15,7 +15,7 @@ form_urlencoded = "1"
 hex = "0.4"
 hmac = "0.13"
 httpdate = "1"
-laravel-rust = "0.2"
+laravel-rust = { version = "0.2", features = ["database-postgres"] }
 md-5 = "0.11"
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }

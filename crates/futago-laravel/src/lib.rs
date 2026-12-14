@@ -7,7 +7,8 @@
 //! For JSON APIs: Eloquent's date format and the `404` body ([`json_api`]), PHP's casts and sizes
 //! ([`cast`]), a FormRequest's wrapped input and the `regex`/`url` rules ([`form_request`]), and a
 //! token guard an app implements for its own token format ([`bearer`]). For apps whose users verify
-//! their email, PHP's signed verification email ([`verify_email`]). For apps behind the proxy
+//! their email, PHP's signed verification email ([`verify_email`]); for password resets, PHP's
+//! reset link and its mail ([`reset_password`]). For apps behind the proxy
 //! with `[app] identity = true`, the signed identity header ([`identity`]). Ports use these instead
 //! of copying them.
 //!
@@ -28,6 +29,7 @@ pub mod legacy_rate_limiter;
 pub mod legacy_session;
 pub mod php;
 pub mod redirects;
+pub mod reset_password;
 pub mod sanctum;
 pub mod verify_email;
 pub mod vite;
