@@ -1,3 +1,4 @@
+use futago_laravel::legacy_session::legacy_csrf;
 use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
@@ -7,6 +8,10 @@ pub fn routes(route: &mut Router) {
     futago_laravel::routes(route);
 
     route.get("/login", authenticated_session::create);
+    route
+        .post("/login", authenticated_session::store)
+        .without_middleware::<PreventRequestForgery>()
+        .middleware(legacy_csrf);
 
     route
         .fallback(async || laravel::abort(404))
