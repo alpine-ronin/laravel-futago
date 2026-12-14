@@ -524,3 +524,173 @@ async fn a_signed_in_user_posting_the_form_is_redirected_to_the_dashboard(app: A
         Some("The email field is required.")
     );
 }
+
+async fn remember_token(user_id: i64) -> Option<String> {
+    db::query!("SELECT remember_token FROM users WHERE id = {user_id}")
+        .select_one()
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("remember_token")
+        .unwrap()
+}
+
+async fn set_remember_token(user_id: i64, token: &str) {
+    db::query!("UPDATE users SET remember_token = {token} WHERE id = {user_id}")
+        .update()
+        .await
+        .unwrap();
+}
+
+/// The session left by a logout: a new id, no user or data, a new CSRF token, the old file deleted.
+fn assert_logged_out(response: &TestResponse, old_id: &str) {
+    response
+        .assert_status(302)
+        .assert_header("location", "http://localhost");
+    let id = php_session_id(response);
+    assert_ne!(id, old_id);
+    assert!(!php_config().sessions().join(old_id).exists());
+    let session = read_php_session(&id);
+    assert_eq!(session.get(LOGIN_KEY), None);
+    assert_eq!(session.get("kept"), None);
+    let token = session.get("_token").and_then(Value::as_str).unwrap();
+    assert_eq!(token.len(), 40);
+    assert_eq!(php_cookie(response, "XSRF-TOKEN").as_deref(), Some(token));
+}
+
+#[laravel::test(app = create_with_database)]
+async fn users_can_logout(app: Application) {
+    let (user_id, _) = create_user().await;
+    let (old_id, cookie) = php_session(vec![
+        (Key::from(LOGIN_KEY), Value::Int(user_id)),
+        (Key::from("kept"), Value::from("value")),
+    ]);
+
+    let response = app
+        .post("/logout")
+        .header("cookie", &cookie)
+        .form([("_token", CSRF)])
+        .await;
+
+    assert_logged_out(&response, &old_id);
+    assert_eq!(php_cookie(&response, RECALLER_COOKIE), None);
+    assert_eq!(remember_token(user_id).await, None);
+}
+
+#[laravel::test(app = create_with_database)]
+async fn logout_forgets_a_remembered_user(app: Application) {
+    let (user_id, _) = create_user().await;
+    set_remember_token(user_id, "old-remember-token").await;
+    let (old_id, cookie) = php_session(vec![(Key::from("kept"), Value::from("value"))]);
+    let recaller = php_config().encrypt_cookie(
+        RECALLER_COOKIE,
+        &format!("{user_id}|old-remember-token|hash"),
+    );
+
+    let response = app
+        .post("/logout")
+        .header("cookie", format!("{cookie}; {RECALLER_COOKIE}={recaller}"))
+        .header("x-csrf-token", CSRF)
+        .await;
+
+    assert_logged_out(&response, &old_id);
+    assert_eq!(php_cookie(&response, RECALLER_COOKIE).as_deref(), Some(""));
+    let token = remember_token(user_id).await.unwrap();
+    assert_eq!(token.len(), 60);
+}
+
+#[laravel::test(app = create_with_database)]
+async fn logout_accepts_only_a_signed_identity(app: Application) {
+    create_users_table().await;
+    db::query!(
+        "INSERT INTO users (id, name, email, password, remember_token) VALUES (1, 'Signed In', 'one@example.com', 'x', 'old')"
+    )
+    .insert()
+    .await
+    .unwrap();
+
+    let (_, cookie) = php_session(Vec::new());
+    app.post("/logout")
+        .header("cookie", &cookie)
+        .header(
+            "X-Futago-Identity",
+            SIGNED_USER_1.replacen(".23c6", ".23c7", 1),
+        )
+        .form([("_token", CSRF)])
+        .await
+        .assert_status(302)
+        .assert_header("location", "http://localhost/login");
+    assert_eq!(remember_token(1).await.as_deref(), Some("old"));
+
+    let (old_id, cookie) = php_session(Vec::new());
+    let response = app
+        .post("/logout")
+        .header("cookie", &cookie)
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .form([("_token", CSRF)])
+        .await;
+    assert_logged_out(&response, &old_id);
+    assert_ne!(remember_token(1).await.as_deref(), Some("old"));
+}
+
+#[laravel::test(app = create)]
+async fn a_guest_logging_out_is_sent_to_the_login_screen(app: Application) {
+    let previous = Value::Array(vec![(
+        Key::from("url"),
+        Value::from("http://localhost/chirps"),
+    )]);
+    for (referer, intended) in [
+        (Some("http://localhost/profile"), "http://localhost/profile"),
+        (None, "http://localhost/chirps"),
+    ] {
+        let (id, cookie) = php_session(vec![(Key::from("_previous"), previous.clone())]);
+        let mut request = app.post("/logout").header("cookie", &cookie);
+        if let Some(referer) = referer {
+            request = request.header("referer", referer);
+        }
+        let response = request.form([("_token", CSRF)]).await;
+
+        response
+            .assert_status(302)
+            .assert_header("location", "http://localhost/login");
+        assert_eq!(php_session_id(&response), id);
+        let session = read_php_session(&id);
+        let url = session.get("url").unwrap();
+        assert_eq!(url.get("intended").and_then(Value::as_str), Some(intended));
+        assert_eq!(session.get("_token").and_then(Value::as_str), Some(CSRF));
+    }
+}
+
+#[laravel::test(app = create)]
+async fn a_json_guest_logging_out_gets_a_401(app: Application) {
+    let (id, cookie) = php_session(Vec::new());
+    app.post("/logout")
+        .header("cookie", &cookie)
+        .header("x-csrf-token", CSRF)
+        .json(json!({}))
+        .await
+        .assert_status(401)
+        .assert_exact_json(json!({ "message": "Unauthenticated." }));
+    assert_eq!(read_php_session(&id).get("url"), None);
+}
+
+#[laravel::test(app = create_with_database)]
+async fn logout_with_a_wrong_csrf_token_keeps_the_user_signed_in(app: Application) {
+    let (user_id, _) = create_user().await;
+    let (id, cookie) = php_session(vec![(Key::from(LOGIN_KEY), Value::Int(user_id))]);
+
+    app.post("/logout")
+        .header("cookie", &cookie)
+        .form([("_token", "wrong")])
+        .await
+        .assert_status(419);
+    app.post("/logout")
+        .header("sec-fetch-site", "cross-site")
+        .await
+        .assert_status(419);
+
+    assert_eq!(
+        read_php_session(&id).get(LOGIN_KEY),
+        Some(&Value::Int(user_id))
+    );
+}

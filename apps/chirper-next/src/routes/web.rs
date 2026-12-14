@@ -12,6 +12,10 @@ pub fn routes(route: &mut Router) {
         .post("/login", authenticated_session::store)
         .without_middleware::<PreventRequestForgery>()
         .middleware(legacy_csrf);
+    route
+        .post("/logout", authenticated_session::destroy)
+        .without_middleware::<PreventRequestForgery>()
+        .middleware(legacy_csrf);
 
     route
         .fallback(async || laravel::abort(404))
