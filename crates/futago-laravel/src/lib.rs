@@ -1,7 +1,8 @@
 //! Framework behaviour that a laravel-rust app needs to answer like the Laravel PHP app it
 //! replaces, whatever the app: redirect shape, Inertia page `url`, version and errors, Sanctum's
 //! csrf-cookie route, and the PHP app's own session for routes that sign users in or out while
-//! both apps serve the same browser. `futago scaffold` wires it into a new app.
+//! both apps serve the same browser, with the steps every Blade form route repeats on it
+//! ([`legacy_form`]). `futago scaffold` wires it into a new app.
 //!
 //! For JSON APIs: Eloquent's date format and the `404` body ([`json_api`]), PHP's casts and sizes
 //! ([`cast`]), a FormRequest's wrapped input and the `regex`/`url` rules ([`form_request`]), and a
@@ -22,6 +23,7 @@ pub mod inertia;
 pub mod inertia_url;
 pub mod json_api;
 pub mod legacy_auth;
+pub mod legacy_form;
 pub mod legacy_rate_limiter;
 pub mod legacy_session;
 pub mod php;

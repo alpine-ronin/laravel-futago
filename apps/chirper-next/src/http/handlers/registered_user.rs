@@ -2,8 +2,8 @@
 
 use futago_laravel::identity;
 use futago_laravel::legacy_auth;
+use futago_laravel::legacy_form;
 use futago_laravel::legacy_session::{self, LegacyConfig, LegacySession};
-use futago_laravel::php;
 use futago_laravel::verify_email;
 use laravel::hash::Password;
 use laravel::http::{Redirect, Request};
@@ -53,11 +53,7 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
     let config = legacy_session::require_config()?;
     let mut session = LegacySession::start(config, &request).await;
     let sent = request.parse::<SentFields>()?;
-    let token = sent.token.as_ref().and_then(Value::as_str);
-    // Without a PHP session cookie, `legacy_csrf` already ran laravel-rust's check.
-    if session.from_cookie() && !session.tokens_match(config, &request, token) {
-        laravel::abort!(419, "CSRF token mismatch.");
-    }
+    legacy_form::verify_csrf(config, &session, &request, sent.token.as_ref())?;
 
     let redirect = if is_signed_in(config, &mut session, &request).await? {
         Redirect::to(DASHBOARD)
@@ -65,10 +61,7 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
         register(config, &mut session, &request, &sent).await?
     };
 
-    let cookies = session.save(config).await?;
-    let mut response = redirect.into_response();
-    legacy_session::attach_cookies(&mut response, &cookies);
-    Ok(response)
+    legacy_form::respond(config, session, redirect.into_response(), None).await
 }
 
 /// `SessionGuard::check()`: the proxy's signed identity, else the session's user, else a valid
@@ -125,38 +118,17 @@ async fn register(
     Ok(Redirect::to(DASHBOARD))
 }
 
-/// The exception handler's `invalid()`: back to `url()->previous()` with the errors and the old
-/// input, without the passwords, flashed into the PHP session. laravel-rust answers the others: a
-/// client expecting JSON, and one without a PHP session cookie, whose form is in a Rust session.
+/// Back to the form with the old input, without the passwords.
 fn back_with_errors(
     session: &mut LegacySession,
     request: &Request,
     sent: &SentFields,
     errors: InvalidInput,
 ) -> laravel::Result<Redirect> {
-    if request.expects_json() || !session.from_cookie() {
-        return Err(ValidationError::Invalid(errors).into());
-    }
     let old_input = [
-        ("_token", &sent.token),
-        ("name", &sent.name),
-        ("email", &sent.email),
-    ]
-    .into_iter()
-    .filter_map(|(field, value)| Some((field.into(), value.as_ref()?.as_str()?.into())))
-    .collect();
-    session.flash("_old_input", php::Value::Array(old_input));
-    let errors: Vec<_> = errors
-        .errors()
-        .iter()
-        .map(|(field, messages)| (field.clone(), messages.clone()))
-        .collect();
-    session.flash_errors(&errors);
-
-    let previous = request
-        .header("referer")
-        .filter(|referer| !referer.is_empty())
-        .or_else(|| session.previous_url())
-        .map_or_else(|| request.origin(), str::to_owned);
-    Ok(Redirect::to(previous))
+        ("_token", sent.token.as_ref()),
+        ("name", sent.name.as_ref()),
+        ("email", sent.email.as_ref()),
+    ];
+    legacy_form::back_with_errors(session, request, &old_input, errors)
 }
