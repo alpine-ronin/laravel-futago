@@ -631,3 +631,12 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Live (fresh `env up`, `replay --allow-writes` on both splits with `--legacy-url`/`--next-url` on the env ports): `POST /login` `3/3` held-out and `5/5` train, `GET /login` `2/2` on both. `futago score`: held-out `9/68` (`13.2 %`), coverage `70/79`.
 - **Still open** (the generator's own note): Rust's `GET /login` keeps the form's CSRF token, errors and old input in the Rust session, so a visitor who already holds a PHP session cookie would get `419` on the Rust form and not see flashed errors. The corpus does not cover that case. Fixing it means `GET /login` reads the PHP session; not decided.
 - Checks: workspace build, Clippy (`-D warnings`), fmt, tests (200 pass); `chirper-next` fmt, Clippy, tests (15 pass, with `DATABASE_URL`/`FUTAGO_TEST_DATABASE_URL` on `chirper_test`). No change under `crates/` or `templates/`, so Ping CRM and RealWorld were not re-run. Env is down.
+
+## Plan 4, Step 5 — Port the third app (session 6, `POST /logout`)
+
+- Measured 2026-12-14. Spend `$1.16` (auth group `$6.61` of the user's `$25` cap; plan total `$6.61` of `$40`, both without the interrupted `POST /login` run).
+- `futago port 'POST /logout'`: 1 attempt, `$1.16`, `blocked` (report `.futago/ports/post-logout-1797235469037298.json`). Tests (21), Clippy and fmt passed; the convention check flagged a real hit: the JSON guest answer built `{"message": "Unauthenticated."}` inline with `json!`. Output kept unedited in commit "Chirper POST /logout: generator output, attempt 1". The generator also moved `POST /login`'s CSRF, user lookup and session saving into helpers shared with logout.
+- Hand fix (cause: generator; `$0`): `laravel::abort!(401, "Unauthenticated.")`, laravel-rust's documented way, same JSON body. 7 lines.
+- Tool observation, not fixed: a convention-check failure after `FUTAGO_PORT_READY` ends the run as `blocked` after 1 attempt instead of feeding the violation back to attempt 2. Both auth routes so far needed a `$0` fix by hand for that reason.
+- Live (fresh `env up`, `replay --allow-writes` on both splits): `POST /logout` `2/2` held-out and train; `POST /login` and `GET /login` still match. `futago score`: held-out `11/68` (`16.2 %`), coverage `70/79`.
+- Checks: `chirper-next` fmt, Clippy (`-D warnings`), tests (21 pass on `chirper_test`), convention check pass. No change under `crates/` or `templates/`. Env is down.

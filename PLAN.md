@@ -169,6 +169,14 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   session cookie may get `419`); recorded, not fixed for now. Next: with the user's go, `env up` on Chirper and `futago port 'POST /logout'`, then the
   rest of the auth group within the `$25` cap.
 
+- Handoff (session 6, `POST /logout`, 2026-12-14, spend `$1.16`, plan total `$6.61` of `$40`, auth group `$6.61` of
+  `$25`, both without the interrupted run): `POST /logout` ported, blocked by one real convention hit (inline JSON
+  body), fixed by hand at `$0` with `abort!(401)`. Chirper held-out `11/68`; `POST /logout` `2/2`, login routes still
+  match. Details in `FINDINGS.md` "Plan 4, Step 5 (session 6, `POST /logout`)". Env is down. Tool gap noted, not
+  fixed: a convention failure ends the port after 1 attempt instead of retrying with the violation. Next: with the
+  user's go, `futago port 'GET /register'`, then `POST /register`, the password-reset and confirm-password routes,
+  within the `$25` cap.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least
