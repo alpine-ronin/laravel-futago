@@ -2,10 +2,12 @@ use futago_laravel::legacy_session::legacy_csrf;
 use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
-use crate::http::handlers::authenticated_session;
+use crate::http::handlers::{authenticated_session, registered_user};
 
 pub fn routes(route: &mut Router) {
     futago_laravel::routes(route);
+
+    route.get("/register", registered_user::create);
 
     route.get("/login", authenticated_session::create);
     route

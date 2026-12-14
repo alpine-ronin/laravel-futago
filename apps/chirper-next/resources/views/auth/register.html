@@ -1,0 +1,53 @@
+{% extends "layouts.guest" %}
+{% from "components.input_label" import input_label %}
+{% from "components.text_input" import text_input %}
+{% from "components.input_error" import input_error %}
+{% from "components.primary_button" import primary_button %}
+
+{% block content %}
+    <form method="POST" action="{{ url("/register") }}">
+        {{ csrf_field() }}
+
+        <!-- Name -->
+        <div>
+            {{ input_label("Name", attrs={"for": "name"}) }}
+            {{ text_input(attrs={"id": "name", "class": "block mt-1 w-full", "type": "text", "name": "name", "value": old("name"), "required": true, "autofocus": true, "autocomplete": "name"}) }}
+            {{ input_error(errors.name, attrs={"class": "mt-2"}) }}
+        </div>
+
+        <!-- Email Address -->
+        <div class="mt-4">
+            {{ input_label("Email", attrs={"for": "email"}) }}
+            {{ text_input(attrs={"id": "email", "class": "block mt-1 w-full", "type": "email", "name": "email", "value": old("email"), "required": true, "autocomplete": "username"}) }}
+            {{ input_error(errors.email, attrs={"class": "mt-2"}) }}
+        </div>
+
+        <!-- Password -->
+        <div class="mt-4">
+            {{ input_label("Password", attrs={"for": "password"}) }}
+
+            {{ text_input(attrs={"id": "password", "class": "block mt-1 w-full", "type": "password", "name": "password", "required": true, "autocomplete": "new-password"}) }}
+
+            {{ input_error(errors.password, attrs={"class": "mt-2"}) }}
+        </div>
+
+        <!-- Confirm Password -->
+        <div class="mt-4">
+            {{ input_label("Confirm Password", attrs={"for": "password_confirmation"}) }}
+
+            {{ text_input(attrs={"id": "password_confirmation", "class": "block mt-1 w-full", "type": "password", "name": "password_confirmation", "required": true, "autocomplete": "new-password"}) }}
+
+            {{ input_error(errors.password_confirmation, attrs={"class": "mt-2"}) }}
+        </div>
+
+        <div class="flex items-center justify-end mt-4">
+            <a class="underline text-sm text-gray-600 hover:text-gray-900 rounded-md focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500" href="{{ url("/login") }}">
+                Already registered?
+            </a>
+
+            {% call primary_button(attrs={"class": "ms-4"}) %}
+                Register
+            {% endcall %}
+        </div>
+    </form>
+{% endblock %}
