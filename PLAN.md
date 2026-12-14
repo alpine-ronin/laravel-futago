@@ -218,6 +218,14 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   `env up` on Chirper and `futago port 'GET /reset-password/{token}'`, then `POST /reset-password` (it must check the
   bcrypt token row and its 60 min expiry, as PHP's broker does) and `GET|POST /confirm-password`, within the `$25`
   cap. The port's own `is_signed_in` may want to move to `legacy_auth` first if the next ports repeat it.
+- Handoff (session 10, 2026-12-14, spend `$1.14`, plan total `$12.22` of `$40`, auth group `$12.22` of `$25`, both
+  without the interrupted run): `GET /reset-password/{token}` ported in 1 attempt, no hand edit, `3/3` held-out; guest
+  page identical to PHP's by hand. Chirper held-out `26/68`, coverage `70/79`. Details in `FINDINGS.md` "Plan 4, Step 5
+  (session 10, ...)". Env is down. Run `chirper-next` tests with `DATABASE_URL` and `FUTAGO_TEST_DATABASE_URL` set to
+  `postgres://pingcrm:pingcrm@127.0.0.1:5432/chirper_test`. Next: with the user's go, `env up` on Chirper and
+  `futago port 'POST /reset-password'` (about `$1`–`2`; it must check the bcrypt token row and its 60 min expiry, as
+  PHP's broker does: a `futago_laravel::reset_password` reset function may be wanted first, like `send_reset_link`),
+  then `GET|POST /confirm-password`, within the `$25` cap. Restart the env after each port before replaying.
 
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
