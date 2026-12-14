@@ -152,6 +152,15 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   user's go, `env up` on Chirper and `futago port 'POST /login'` (about `$1`–`2`), then the rest of the auth group
   within the `$25` cap.
 
+- Handoff (session 6, 2026-12-11, paused by the user): `env up` on Chirper, then `futago port 'POST /login'` started
+  and was stopped by the user during attempt 1/3. No port report was written, so this attempt's spend is unknown;
+  check the Claude usage page before the retry. The attempt left uncommitted edits (406 lines) in
+  `apps/chirper-next/src/http/handlers/authenticated_session.rs`, `src/routes/web.rs` and
+  `tests/authenticated_session.rs`; the generator refuses a dirty tree. The port's Kekkai scope is still declared
+  (widened to `PLAN.md` for this note): run `kekkai scope clear` first. Env is down. Next: the user decides whether to
+  drop these edits (`git checkout -- apps/chirper-next`) or commit them as "attempt 1, interrupted", then `env up` and
+  retry `futago port 'POST /login'`.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least
