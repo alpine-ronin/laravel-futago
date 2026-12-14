@@ -9,12 +9,12 @@ use futago_laravel::legacy_rate_limiter::RateLimiter;
 use futago_laravel::legacy_session::{self, LegacyConfig, LegacySession};
 use futago_laravel::php;
 use laravel::hash::{self, PasswordHash};
-use laravel::http::{Redirect, Request, StatusCode};
+use laravel::http::{Redirect, Request};
 use laravel::model::{model, update};
 use laravel::prelude::*;
 use laravel::task;
 use laravel::validation::{InvalidInput, ValidationError};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// `route('dashboard', absolute: false)`.
 const DASHBOARD: &str = "/dashboard";
@@ -93,7 +93,7 @@ pub async fn destroy(request: Request) -> laravel::Result<Response> {
     verify_csrf(config, &session, &request, &sent)?;
 
     let Some(mut user) = current_user(config, &mut session, &request).await? else {
-        let response = unauthenticated(&mut session, &request);
+        let response = unauthenticated(&mut session, &request)?;
         return respond(config, session, response, None).await;
     };
     if user
@@ -175,10 +175,9 @@ async fn current_user(
 /// The `auth` middleware's answer to a guest: `401` for a client expecting JSON, else
 /// `redirect()->guest(route('login'))`, which on a write remembers the previous URL as intended.
 /// Not a middleware here: PHP checks the CSRF token first, and the handler does that.
-fn unauthenticated(session: &mut LegacySession, request: &Request) -> Response {
+fn unauthenticated(session: &mut LegacySession, request: &Request) -> laravel::Result<Response> {
     if request.expects_json() {
-        let body = Json(json!({ "message": "Unauthenticated." }));
-        return (StatusCode::UNAUTHORIZED, body).into_response();
+        laravel::abort!(401, "Unauthenticated.");
     }
     let intended = previous_url(session, request);
     let mut url = match session.get("url") {
@@ -188,7 +187,7 @@ fn unauthenticated(session: &mut LegacySession, request: &Request) -> Response {
     url.retain(|(key, _)| *key != php::Key::from("intended"));
     url.push(("intended".into(), intended.into()));
     session.put("url", php::Value::Array(url));
-    Redirect::to(LOGIN).into_response()
+    Ok(Redirect::to(LOGIN).into_response())
 }
 
 /// `url()->previous()`.
