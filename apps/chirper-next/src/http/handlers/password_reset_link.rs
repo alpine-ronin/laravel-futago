@@ -61,7 +61,7 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
             if !session.from_cookie() {
                 // The form is in a Rust session: sending a PHP session cookie would replace it
                 // and lose the flash.
-                return Ok(back_in_rust_session(&session, &request, status).into_response());
+                return Ok(back_in_rust_session(&request, status).into_response());
             }
             back(&mut session, &request, &input.email, status)
         }
@@ -117,9 +117,9 @@ fn back(session: &mut LegacySession, request: &Request, email: &str, status: Sta
     Redirect::to(legacy_form::previous_url(session, request))
 }
 
-/// [`back`] for a client without a PHP session cookie.
-fn back_in_rust_session(session: &LegacySession, request: &Request, status: Status) -> Redirect {
-    let redirect = Redirect::to(legacy_form::previous_url(session, request));
+/// [`back`] for a client without a PHP session cookie: its previous URL is in the Rust session.
+fn back_in_rust_session(request: &Request, status: Status) -> Redirect {
+    let redirect = Redirect::back();
     if status == Status::Sent {
         redirect.with("status", status.message())
     } else {

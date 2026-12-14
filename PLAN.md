@@ -209,6 +209,15 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   Chirper and `futago port 'POST /forgot-password'` (sends PHP's reset-link mail: check whether `futago_laravel` needs
   a `ResetPassword` notification like `verify_email`), then `GET /reset-password/{token}`, `POST /reset-password`,
   `GET|POST /confirm-password`, within the `$25` cap. Restart the env after each port before replaying.
+- Handoff (session 9, 2026-12-14, spend `$1.13`, plan total `$11.08` of `$40`, auth group `$11.08` of `$25`, both
+  without the interrupted run): by the user's choice, `futago_laravel::reset_password` (PHP's `Password::sendResetLink`:
+  token row, throttle, `ResetPassword` mail) built first at `$0`; then `POST /forgot-password` ported in 1 attempt
+  (`$1.13`) using it, with a one-line hand fix (`Redirect::back()` for a guest in a Rust session). `4/4` held-out, auth
+  group `19/19`; Chirper held-out `23/68`. PHP's `POST /reset-password` accepts the token Rust mails. Ping CRM `81/81`,
+  RealWorld `58/58`. Details in `FINDINGS.md` "Plan 4, Step 5 (session 9, ...)". Env is down. Next: with the user's go,
+  `env up` on Chirper and `futago port 'GET /reset-password/{token}'`, then `POST /reset-password` (it must check the
+  bcrypt token row and its 60 min expiry, as PHP's broker does) and `GET|POST /confirm-password`, within the `$25`
+  cap. The port's own `is_signed_in` may want to move to `legacy_auth` first if the next ports repeat it.
 
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
