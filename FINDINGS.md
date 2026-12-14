@@ -674,3 +674,10 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Live (fresh `env up`, `replay --allow-writes` on both splits): Chirper held-out `17/68` (`25.0 %`), coverage `70/79`, unchanged; `GET|POST /login`, `POST /logout`, `GET|POST /register` all still match. Ping CRM `81/81`, coverage `122/139`; RealWorld `58/58`, coverage `77/79`; unchanged.
 - Checks: workspace build, Clippy (`-D warnings`), fmt, tests (201 pass); `chirper-next` fmt, Clippy, tests (33 pass on `chirper_test`).
 - Tool friction, again: `cargo` is missing from the background shell's `PATH`, and an empty `grep` on a build's output hid that (one wasted check).
+
+## Plan 4, Step 5 — Port the third app (session 8, `GET /forgot-password`)
+
+- `futago port 'GET /forgot-password'`: 1 attempt, `$0.62`, ready, no hand edit (report `.futago/ports/get-forgot-password-1797246522883113.json`). Auth group `$9.95` of `$25`; plan total `$9.95` of `$40`, both without the interrupted `POST /login` run.
+- Live (fresh `env up` after the port, `replay --allow-writes` on both splits): `GET /forgot-password` `2/2` held-out; the guest page, compared by hand, matches PHP's apart from whitespace and CSRF token values. Chirper held-out `19/68` (`27.9 %`), coverage `70/79`; the login, logout and register routes still match.
+- Tool friction: a replay against an env started before the port compares the old Rust binary (`0/2`); restart the env after each port.
+- Checks: `chirper-next` fmt, Clippy, tests (37 pass on `chirper_test`). Env is down.

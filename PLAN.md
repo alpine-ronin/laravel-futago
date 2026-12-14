@@ -200,6 +200,15 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   /forgot-password'`, then `POST /forgot-password`, `GET /reset-password/{token}`, `POST /reset-password` and
   `GET|POST /confirm-password`, within the `$25` cap. The generator noted that the session, CSRF and back-with-errors
   code repeats in `authenticated_session.rs` and `registered_user.rs`: it should be shared before the password routes.
+- Handoff (session 8, 2026-12-14, spend `$0.62`, plan total `$9.95` of `$40`, auth group `$9.95` of `$25`, both
+  without the interrupted run): by the user's choice, the duplicated session, CSRF and back-with-errors code is now
+  `futago_laravel::legacy_form` (`verify_csrf`, `respond`, `previous_url`, `back_with_errors`, `unauthenticated`), used by
+  Chirper's login and register handlers and named in the Blade port prompt ($0; Ping CRM `81/81`, RealWorld `58/58`).
+  Then `GET /forgot-password` ported in 1 attempt (`$0.62`), no hand edit, `2/2` held-out. Chirper held-out `19/68`.
+  Details in `FINDINGS.md` "Plan 4, Step 5 (session 8, ...)". Env is down. Next: with the user's go, `env up` on
+  Chirper and `futago port 'POST /forgot-password'` (sends PHP's reset-link mail: check whether `futago_laravel` needs
+  a `ResetPassword` notification like `verify_email`), then `GET /reset-password/{token}`, `POST /reset-password`,
+  `GET|POST /confirm-password`, within the `$25` cap. Restart the env after each port before replaying.
 
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.

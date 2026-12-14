@@ -2,7 +2,7 @@ use futago_laravel::legacy_session::legacy_csrf;
 use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
-use crate::http::handlers::{authenticated_session, registered_user};
+use crate::http::handlers::{authenticated_session, password_reset_link, registered_user};
 
 pub fn routes(route: &mut Router) {
     futago_laravel::routes(route);
@@ -22,6 +22,8 @@ pub fn routes(route: &mut Router) {
         .post("/logout", authenticated_session::destroy)
         .without_middleware::<PreventRequestForgery>()
         .middleware(legacy_csrf);
+
+    route.get("/forgot-password", password_reset_link::create);
 
     route
         .fallback(async || laravel::abort(404))
