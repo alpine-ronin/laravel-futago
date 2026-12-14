@@ -184,9 +184,13 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
 - Handoff (session 6, `POST /register`, 2026-12-14, spend `$2.14`, plan total `$9.33` of `$40`, auth group `$9.33` of
   `$25`, both without the interrupted run): `POST /register` blocked by the generator on the verification email
   (output committed unedited); replay matches `4/4` held-out with row diff. Chirper held-out `17/68`. Details in
-  `FINDINGS.md`. Env is down. **Pending, the user's call**: signed-URL helper plus verification email in
-  `futago_laravel`, or accept the gap until `verify-email` is ported. Then the password-reset and confirm-password
-  routes, within the `$25` cap.
+  `FINDINGS.md`. Env is down. **The user chose (2026-12-14) the helper in `futago_laravel`**: a PHP-compatible
+  signed URL (`URL::temporarySignedRoute`: `expires` plus HMAC-SHA256 of the full URL with `APP_KEY`, `sha1` of the
+  email as `{hash}`, PHP's `auth.verification.expire` default 60 min) and `VerifyEmail`'s notification sent through the
+  app's mailer, registered by `FutagoServiceProvider`; then wire it into `registered_user::store` ($0, by hand or a
+  port retry), re-check the Chirper replay, Ping CRM `81/81`, RealWorld `58/58`. Then the password-reset and
+  confirm-password routes, within the `$25` cap. First action: read PHP's `URL::temporarySignedRoute`/`hasValidSignature`
+  and `VerifyEmail::verificationUrl` in `apps/chirper-legacy/vendor`, and bento for laravel-rust's mail API.
 
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
