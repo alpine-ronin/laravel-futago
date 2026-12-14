@@ -176,6 +176,11 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   fixed: a convention failure ends the port after 1 attempt instead of retrying with the violation. Next: with the
   user's go, `futago port 'GET /register'`, then `POST /register`, the password-reset and confirm-password routes,
   within the `$25` cap.
+- Handoff (session 6, `GET /register`, 2026-12-14, spend `$0.58`, plan total `$7.19` of `$40`, auth group `$7.19` of
+  `$25`, both without the interrupted run): `GET /register` ready in 1 attempt, no hand edit; `2/2` held-out, guest
+  HTML identical to PHP's by hand comparison. Chirper held-out `13/68`. Details in `FINDINGS.md`. Env is down. Next:
+  with the user's go, `futago port 'POST /register'`, then the password-reset and confirm-password routes, within the
+  `$25` cap.
 
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.

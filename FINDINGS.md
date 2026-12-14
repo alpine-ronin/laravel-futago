@@ -640,3 +640,11 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Tool observation, not fixed: a convention-check failure after `FUTAGO_PORT_READY` ends the run as `blocked` after 1 attempt instead of feeding the violation back to attempt 2. Both auth routes so far needed a `$0` fix by hand for that reason.
 - Live (fresh `env up`, `replay --allow-writes` on both splits): `POST /logout` `2/2` held-out and train; `POST /login` and `GET /login` still match. `futago score`: held-out `11/68` (`16.2 %`), coverage `70/79`.
 - Checks: `chirper-next` fmt, Clippy (`-D warnings`), tests (21 pass on `chirper_test`), convention check pass. No change under `crates/` or `templates/`. Env is down.
+
+## Plan 4, Step 5 — Port the third app (session 6, `GET /register`)
+
+- Measured 2026-12-14. Spend `$0.58` (auth group `$7.19` of the user's `$25` cap; plan total `$7.19` of `$40`, both without the interrupted `POST /login` run).
+- `futago port 'GET /register'`: 1 attempt, `$0.58`, `ready_for_human_review` (report `.futago/ports/get-register-1797236823039566.json`): handler `registered_user::create`, view `auth/register.html` on the existing guest layout and components, 4 new tests (25 in all). Committed without hand edits.
+- Live (fresh `env up`, `replay --allow-writes` on both splits): `GET /register` `2/2` held-out and `1/1` train; login and logout routes still match. The corpus has only signed-in (`302`) probes for it, so the guest page was compared by hand: the guest HTML is identical to PHP's apart from whitespace and the CSRF token values. `futago score`: held-out `13/68` (`19.1 %`), coverage `70/79`.
+- Same open gap as `GET /login` (kept open by the user): the form's CSRF token, errors and old input come from the Rust session.
+- No change under `crates/` or `templates/`. Env is down.
