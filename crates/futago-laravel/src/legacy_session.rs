@@ -38,6 +38,8 @@ const LEGACY_COOKIE: &str = "x-futago-legacy-cookie";
 #[derive(Debug, Clone)]
 pub struct LegacyConfig {
     key: [u8; 32],
+    /// `APP_KEY` as written, `base64:` prefix included: `UrlGenerator` signs URLs with this string.
+    url_key: String,
     /// `SESSION_COOKIE`, else `<snake APP_NAME>_session`.
     pub session_cookie: String,
     /// `SESSION_LIFETIME`, in minutes.
@@ -60,8 +62,9 @@ impl LegacyConfig {
                 (!value.is_empty() && value != "null").then(|| value.to_owned())
             })
         };
+        let url_key = value("APP_KEY")?;
         let key = STANDARD
-            .decode(value("APP_KEY")?.strip_prefix("base64:")?)
+            .decode(url_key.strip_prefix("base64:")?)
             .ok()
             .and_then(|key| <[u8; 32]>::try_from(key).ok())?;
         let session_cookie = value("SESSION_COOKIE").unwrap_or_else(|| {
@@ -70,6 +73,7 @@ impl LegacyConfig {
         });
         Some(Self {
             key,
+            url_key,
             session_cookie,
             lifetime_minutes: value("SESSION_LIFETIME")
                 .and_then(|minutes| minutes.parse().ok())
@@ -77,6 +81,14 @@ impl LegacyConfig {
             secure: value("SESSION_SECURE_COOKIE").is_some_and(|flag| flag == "true"),
             storage,
         })
+    }
+
+    /// `hash_hmac('sha256', $url, config('app.key'))`: the `signature` of a signed URL.
+    #[must_use]
+    pub fn url_signature(&self, url: &str) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.url_key.as_bytes()).expect("HMAC accepts any key");
+        mac.update(url.as_bytes());
+        hex::encode(mac.finalize().into_bytes())
     }
 
     /// Directory of the `file` session driver.

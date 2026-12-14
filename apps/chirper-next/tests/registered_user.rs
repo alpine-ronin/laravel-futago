@@ -4,10 +4,11 @@ use std::sync::Once;
 use futago_laravel::legacy_auth::{LOGIN_KEY, RECALLER_COOKIE};
 use futago_laravel::legacy_session::{self, LegacyConfig};
 use futago_laravel::php::{self, Key, Value};
-use laravel::db;
+use futago_laravel::verify_email::VerifyEmail;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::{db, mail};
 use serde_json::json;
 
 /// `printf 'v1.1.1700000000' | openssl dgst -sha256 -hmac secret`, accepted with a long max age.
@@ -268,6 +269,7 @@ fn form<'a>(changes: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
 async fn new_users_can_register(app: Application) {
     create_users_table().await;
     let (old_id, cookie) = php_session(vec![(Key::from("kept"), Value::from("value"))]);
+    let mails = mail::fake();
 
     let response = app
         .post("/register")
@@ -306,6 +308,21 @@ async fn new_users_can_register(app: Application) {
     assert_eq!(session.get("kept").and_then(Value::as_str), Some("value"));
     assert_eq!(session.get("_token").and_then(Value::as_str), Some(CSRF));
     assert_eq!(php_cookie(&response, RECALLER_COOKIE), None);
+
+    // `Registered` sends `VerifyEmail` with a link signed for the PHP app's `verification.verify`.
+    // `sha1('test@example.com')`.
+    let link = format!(
+        "http://localhost/verify-email/{user_id}/567159d622ffbb50b11b0efd307be358624a26ee?expires="
+    );
+    mails.assert_sent_where::<VerifyEmail>(|sent| {
+        sent.has_to(EMAIL)
+            && sent.subject() == "Verify Email Address"
+            && sent.mailable().url.starts_with(&link)
+            && sent.mailable().url.contains("&signature=")
+            && sent.html().is_some_and(|html| {
+                html.contains("Please click the button below to verify your email address.")
+            })
+    });
 }
 
 #[laravel::test(app = create_with_database)]

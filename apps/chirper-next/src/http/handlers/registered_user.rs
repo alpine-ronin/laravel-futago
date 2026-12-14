@@ -4,6 +4,7 @@ use futago_laravel::identity;
 use futago_laravel::legacy_auth;
 use futago_laravel::legacy_session::{self, LegacyConfig, LegacySession};
 use futago_laravel::php;
+use futago_laravel::verify_email;
 use laravel::hash::Password;
 use laravel::http::{Redirect, Request};
 use laravel::model::create;
@@ -46,11 +47,8 @@ pub async fn create(request: Request) -> Response {
     view("auth.register", ()).into_response()
 }
 
-/// `POST /register`: CSRF, `guest`, validation, `User::create`, `Auth::login` and
-/// `redirect(route('dashboard'))`.
-///
-/// The verification email PHP sends on the `Registered` event is not sent: its signed link opens
-/// `verification.verify`, a route this app does not have.
+/// `POST /register`: CSRF, `guest`, validation, `User::create`, the `Registered` event's
+/// verification email, `Auth::login` and `redirect(route('dashboard'))`.
 pub async fn store(request: Request) -> laravel::Result<Response> {
     let config = legacy_session::require_config()?;
     let mut session = LegacySession::start(config, &request).await;
@@ -64,7 +62,7 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
     let redirect = if is_signed_in(config, &mut session, &request).await? {
         Redirect::to(DASHBOARD)
     } else {
-        register(&mut session, &request, &sent).await?
+        register(config, &mut session, &request, &sent).await?
     };
 
     let cookies = session.save(config).await?;
@@ -102,6 +100,7 @@ async fn is_signed_in(
 
 /// Creates the user and signs them in, or sends the form back with its errors.
 async fn register(
+    config: &LegacyConfig,
     session: &mut LegacySession,
     request: &Request,
     sent: &SentFields,
@@ -120,6 +119,7 @@ async fn register(
         password: input.password,
     })
     .await?;
+    verify_email::send(config, user.id, &user.email).await?;
     legacy_auth::log_in(session, user.id);
 
     Ok(Redirect::to(DASHBOARD))

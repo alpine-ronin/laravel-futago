@@ -192,6 +192,15 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   confirm-password routes, within the `$25` cap. First action: read PHP's `URL::temporarySignedRoute`/`hasValidSignature`
   and `VerifyEmail::verificationUrl` in `apps/chirper-legacy/vendor`, and bento for laravel-rust's mail API.
 
+- Handoff (session 7, verification email, 2026-12-14, spend `$0`, plan total `$9.33` of `$40`, auth group `$9.33` of
+  `$25`, both without the interrupted run): `futago_laravel::verify_email` (PHP-signed link, PHP's mail) is built, and
+  Chirper's `POST /register` sends it. PHP's `URL::hasValidSignature` accepts the Rust link. Chirper held-out `17/68`,
+  `POST /register` `4/4`; Ping CRM `81/81`, RealWorld `58/58`. Details in `FINDINGS.md` "Plan 4, Step 5 (session 7,
+  verification email)". Env is down. Next: with the user's go, `env up` on Chirper and `futago port 'GET
+  /forgot-password'`, then `POST /forgot-password`, `GET /reset-password/{token}`, `POST /reset-password` and
+  `GET|POST /confirm-password`, within the `$25` cap. The generator noted that the session, CSRF and back-with-errors
+  code repeats in `authenticated_session.rs` and `registered_user.rs`: it should be shared before the password routes.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least

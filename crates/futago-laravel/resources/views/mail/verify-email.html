@@ -1,0 +1,17 @@
+{#- Laravel PHP's `VerifyEmail` notification, rendered by `notifications::email`. -#}
+{% extends "laravel::mail.message" %}
+{% import "laravel::mail.components" as mail %}
+
+{% block content %}
+    <h1>Hello!</h1>
+    <p>Please click the button below to verify your email address.</p>
+
+    {{ mail.button("Verify Email Address", url, align="center") }}
+
+    <p>If you did not create an account, no further action is required.</p>
+    <p>Regards,<br>{{ app_name }}</p>
+{% endblock %}
+
+{% block subcopy %}
+    {% call mail.subcopy() %}If you're having trouble clicking the "Verify Email Address" button, copy and paste the URL below into your web browser: <span class="break-all"><a href="{{ url }}">{{ url }}</a></span>{% endcall %}
+{% endblock %}

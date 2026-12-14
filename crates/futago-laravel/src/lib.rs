@@ -5,7 +5,8 @@
 //!
 //! For JSON APIs: Eloquent's date format and the `404` body ([`json_api`]), PHP's casts and sizes
 //! ([`cast`]), a FormRequest's wrapped input and the `regex`/`url` rules ([`form_request`]), and a
-//! token guard an app implements for its own token format ([`bearer`]). For apps behind the proxy
+//! token guard an app implements for its own token format ([`bearer`]). For apps whose users verify
+//! their email, PHP's signed verification email ([`verify_email`]). For apps behind the proxy
 //! with `[app] identity = true`, the signed identity header ([`identity`]). Ports use these instead
 //! of copying them.
 //!
@@ -26,6 +27,7 @@ pub mod legacy_session;
 pub mod php;
 pub mod redirects;
 pub mod sanctum;
+pub mod verify_email;
 pub mod vite;
 
 use laravel::config::{Config, Env};
@@ -42,7 +44,7 @@ pub fn routes(route: &mut Router) {
 
 /// Sets this crate's config sections, which an app does not discover outside its own crate, and
 /// replaces the `vite` and `attributes` template functions with Laravel PHP's formats ([`vite`],
-/// [`attributes`]):
+/// [`attributes`]), and finds this crate's views under `futago::`, such as [`verify_email`]'s:
 /// `.with_providers(|providers| { providers.add(futago_laravel::FutagoServiceProvider); })`.
 pub struct FutagoServiceProvider;
 
@@ -53,6 +55,7 @@ impl ServiceProvider for FutagoServiceProvider {
 
     fn register(&self, app: &mut Registrar) {
         let public_dir = app.config().app.public_path("");
+        app.views().namespace("futago", laravel::embed!("resources/views"));
         app.views().minijinja(move |environment| {
             vite::register(environment, public_dir.clone());
             attributes::register(environment);
