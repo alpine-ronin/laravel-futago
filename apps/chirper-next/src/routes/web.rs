@@ -24,6 +24,10 @@ pub fn routes(route: &mut Router) {
         .middleware(legacy_csrf);
 
     route.get("/forgot-password", password_reset_link::create);
+    route
+        .post("/forgot-password", password_reset_link::store)
+        .without_middleware::<PreventRequestForgery>()
+        .middleware(legacy_csrf);
 
     route
         .fallback(async || laravel::abort(404))
