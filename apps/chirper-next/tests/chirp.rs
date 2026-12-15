@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 use std::sync::Once;
 
+use app::models::{ChirpCreated, User};
 use futago_laravel::legacy_auth::{LOGIN_KEY, RECALLER_COOKIE};
 use futago_laravel::legacy_session::{self, LegacyConfig};
 use futago_laravel::php::{self, Key, Value};
 use laravel::db;
+use laravel::notification;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::json;
@@ -427,4 +429,264 @@ async fn a_json_guest_gets_a_401(app: Application) {
         .await
         .assert_status(401)
         .assert_exact_json(json!({ "message": "Unauthenticated." }));
+}
+
+/// The creator and message of every chirp, and whether its dates are set and equal.
+async fn stored_chirps() -> Vec<(i64, String, bool)> {
+    db::query!(
+        "SELECT creator_id, message, COALESCE(created_at = updated_at, false) AS dated
+            FROM chirps ORDER BY id"
+    )
+    .select()
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| {
+        (
+            row.try_get("creator_id").unwrap(),
+            row.try_get("message").unwrap(),
+            row.try_get("dated").unwrap(),
+        )
+    })
+    .collect()
+}
+
+/// `$errors->get('message')` in the PHP session.
+fn message_errors(session: &Value) -> Vec<String> {
+    let property = |object: &Value, name: &str| match object {
+        Value::Object(_, properties) => php::lookup(properties, name).cloned(),
+        _ => None,
+    };
+    let Some(errors) = session.get("errors") else {
+        return Vec::new();
+    };
+    let bags = property(errors, "\0*\0bags").unwrap();
+    let messages = property(bags.get("default").unwrap(), "\0*\0messages").unwrap();
+    messages
+        .get("message")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .map(|(_, message)| message.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[laravel::test(app = create)]
+async fn a_chirp_is_stored_and_the_other_users_are_notified(app: Application) {
+    create_tables().await;
+    let (id, cookie) = php_session(vec![signed_in()]);
+    let notifications = notification::fake();
+    let message = format!("Hello <b>\n{}", "x".repeat(60));
+
+    let response = app
+        .post("/chirps")
+        .header("cookie", &cookie)
+        .form([
+            ("_token", CSRF),
+            ("message", &format!("  {message} ")),
+            ("creator_id", "2"),
+        ])
+        .await;
+
+    response
+        .assert_status(302)
+        .assert_header("location", "http://localhost/chirps");
+    assert_eq!(php_session_id(&response), Some(id));
+    assert_eq!(stored_chirps().await, [(1, message, true)]);
+
+    let creator = User::find_or_fail(1).await.unwrap();
+    let other = User::find_or_fail(2).await.unwrap();
+    notifications.assert_not_sent_to::<ChirpCreated>(&creator);
+    notifications.assert_sent_to_where::<ChirpCreated>(&other, |sent| {
+        // The first 50 characters, on one line.
+        let excerpt = "x".repeat(40);
+        let mail = sent.mail().unwrap();
+        let html = mail.html().unwrap();
+        let text = mail.text().unwrap();
+        !sent.queued()
+            && mail.subject() == "New Chirp from Signed In"
+            && html.contains("<h1>New Chirp from Signed In</h1>")
+            && html.contains(&format!("<p>Hello &lt;b&gt; {excerpt}...</p>"))
+            && html.contains(">Go to Chirper</a>")
+            && text.contains(&format!("Hello <b> {excerpt}...\n"))
+            && text.contains("Go to Chirper: http://localhost\n")
+            && text.ends_with("Regards,\nChirper TDD\n")
+    });
+}
+
+#[laravel::test(app = create)]
+async fn the_signed_identity_stores_a_chirp_without_a_php_session(app: Application) {
+    create_tables().await;
+    let _notifications = notification::fake();
+
+    let response = app
+        .post("/chirps")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .form([("message", "From the proxy")])
+        .await;
+
+    response
+        .assert_status(302)
+        .assert_header("location", "http://localhost/chirps");
+    assert_eq!(php_session_id(&response), None);
+    assert_eq!(
+        stored_chirps().await,
+        [(1, "From the proxy".to_owned(), true)]
+    );
+}
+
+#[laravel::test(app = create)]
+async fn an_invalid_message_is_flashed_to_the_php_session(app: Application) {
+    create_tables().await;
+    let notifications = notification::fake();
+    let long = "é".repeat(256);
+    for (message, error) in [
+        (None, "The message field is required."),
+        (Some("  "), "The message field is required."),
+        (
+            Some(long.as_str()),
+            "The message field must not be greater than 255 characters.",
+        ),
+    ] {
+        let (id, cookie) = php_session(vec![signed_in()]);
+        let mut form = vec![("_token", CSRF)];
+        form.extend(message.map(|message| ("message", message)));
+
+        app.post("/chirps")
+            .header("cookie", &cookie)
+            .header("referer", "http://localhost/chirps?page=2")
+            .form(form)
+            .await
+            .assert_status(302)
+            .assert_header("location", "http://localhost/chirps?page=2");
+
+        let session = read_php_session(&id);
+        assert_eq!(message_errors(&session), [error]);
+        let old = session.get("_old_input").and_then(|old| old.get("message"));
+        assert_eq!(
+            old.and_then(Value::as_str),
+            message.filter(|message| !message.trim().is_empty())
+        );
+    }
+    assert_eq!(stored_chirps().await, []);
+    notifications.assert_nothing_sent();
+}
+
+#[laravel::test(app = create)]
+async fn a_message_of_255_characters_is_stored(app: Application) {
+    create_tables().await;
+    let _notifications = notification::fake();
+    let (_, cookie) = php_session(vec![signed_in()]);
+    let message = "é".repeat(255);
+
+    app.post("/chirps")
+        .header("cookie", &cookie)
+        .form([("_token", CSRF), ("message", &message)])
+        .await
+        .assert_status(302)
+        .assert_header("location", "http://localhost/chirps");
+
+    assert_eq!(stored_chirps().await, [(1, message, true)]);
+}
+
+#[laravel::test(app = create)]
+async fn a_json_client_gets_the_message_errors_as_a_422(app: Application) {
+    create_tables().await;
+    let (_, cookie) = php_session(vec![signed_in()]);
+
+    app.post("/chirps")
+        .header("cookie", &cookie)
+        .header("x-csrf-token", CSRF)
+        .json(json!({ "message": 5 }))
+        .await
+        .assert_status(422)
+        .assert_exact_json(json!({
+            "message": "The message field must be a string.",
+            "errors": { "message": ["The message field must be a string."] },
+        }));
+}
+
+#[laravel::test(app = create)]
+async fn a_chirp_with_a_wrong_csrf_token_is_rejected(app: Application) {
+    create_tables().await;
+    let (_, cookie) = php_session(vec![signed_in()]);
+
+    app.post("/chirps")
+        .header("cookie", &cookie)
+        .form([("_token", "wrong"), ("message", "Hello")])
+        .await
+        .assert_status(419);
+    app.post("/chirps")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("sec-fetch-site", "cross-site")
+        .form([("message", "Hello")])
+        .await
+        .assert_status(419);
+
+    assert_eq!(stored_chirps().await, []);
+}
+
+#[laravel::test(app = create)]
+async fn a_guest_cannot_store_a_chirp(app: Application) {
+    create_tables().await;
+    let (id, cookie) = php_session(Vec::new());
+
+    app.post("/chirps")
+        .header("cookie", &cookie)
+        .header("referer", "http://localhost/chirps?page=2")
+        .form([("_token", CSRF), ("message", "Hello")])
+        .await
+        .assert_status(302)
+        .assert_header("location", "http://localhost/login");
+    assert_eq!(
+        intended(&id).as_deref(),
+        Some("http://localhost/chirps?page=2")
+    );
+
+    let forged = app
+        .post("/chirps")
+        .header(
+            "X-Futago-Identity",
+            SIGNED_USER_1.replacen(".23c6", ".23c7", 1),
+        )
+        .form([("message", "Hello")])
+        .await;
+    forged
+        .assert_status(302)
+        .assert_header("location", "http://localhost/login");
+    assert_eq!(php_session_id(&forged), None);
+
+    app.post("/chirps")
+        .json(json!({ "message": "Hello" }))
+        .await
+        .assert_status(401)
+        .assert_exact_json(json!({ "message": "Unauthenticated." }));
+    assert_eq!(stored_chirps().await, []);
+}
+
+#[laravel::test(app = create)]
+async fn an_unverified_user_cannot_store_a_chirp(app: Application) {
+    create_tables().await;
+    db::query!("UPDATE users SET email_verified_at = NULL WHERE id = 1")
+        .update()
+        .await
+        .unwrap();
+    let (id, cookie) = php_session(vec![signed_in()]);
+
+    app.post("/chirps")
+        .header("cookie", &cookie)
+        .header("referer", "http://localhost/chirps")
+        .form([("_token", CSRF), ("message", "Hello")])
+        .await
+        .assert_status(302)
+        .assert_header("location", "http://localhost/verify-email");
+    assert_eq!(intended(&id).as_deref(), Some("http://localhost/chirps"));
+
+    app.post("/chirps")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .json(json!({ "message": "Hello" }))
+        .await
+        .assert_status(403)
+        .assert_exact_json(json!({ "message": "Your email address is not verified." }));
+    assert_eq!(stored_chirps().await, []);
 }
