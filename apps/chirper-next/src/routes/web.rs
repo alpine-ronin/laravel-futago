@@ -49,6 +49,7 @@ pub fn routes(route: &mut Router) {
         .post("/chirps", chirp::store)
         .without_middleware::<PreventRequestForgery>()
         .middleware(legacy_csrf);
+    route.get("/chirps/{chirp}/edit", chirp::edit);
 
     route
         .fallback(async || laravel::abort(404))

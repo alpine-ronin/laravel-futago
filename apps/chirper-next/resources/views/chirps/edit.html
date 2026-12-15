@@ -1,0 +1,21 @@
+{% extends "layouts.app" %}
+{% from "components.input_error" import input_error %}
+{% from "components.primary_button" import primary_button %}
+
+{% block content %}
+    <div class="max-w-2xl mx-auto p-4 sm:p-6 lg:p-8">
+        <form method="POST" action="{{ url("/chirps/" ~ chirp.id) }}">
+            {{ csrf_field() }}
+            <input type="hidden" name="_method" value="patch">
+            <textarea
+                name="message"
+                class="block w-full border-gray-300 focus:border-indigo-300 focus:ring focus:ring-indigo-200 focus:ring-opacity-50 rounded-md shadow-sm"
+            >{{ old("message", chirp.message) }}</textarea>
+            {{ input_error(errors.message, attrs={"class": "mt-2"}) }}
+            <div class="mt-4 space-x-2">
+                {% call primary_button() %}Save{% endcall %}
+                <a href="{{ url("/chirps") }}">Cancel</a>
+            </div>
+        </form>
+    </div>
+{% endblock %}

@@ -10,6 +10,7 @@ use laravel::http::{Redirect, Request};
 use laravel::model::create;
 use laravel::prelude::*;
 use laravel::validation::ValidationError;
+use laravel::view::View;
 use serde_json::Value as Json;
 
 use crate::models::{Chirp, User};
@@ -54,16 +55,10 @@ pub async fn index(request: Request) -> laravel::Result<Response> {
     )
     .await?
     else {
-        if request.expects_json() {
-            laravel::abort!(401, "Unauthenticated.");
-        }
-        return redirect_guest(config, session, &request, LOGIN).await;
+        return refuse_guest(config, session, &request).await;
     };
     if user.email_verified_at.is_none() {
-        if request.expects_json() {
-            laravel::abort!(403, "Your email address is not verified.");
-        }
-        return redirect_guest(config, session, &request, VERIFICATION_NOTICE).await;
+        return refuse_unverified(config, session, &request).await;
     }
 
     let chirps = Chirp::query()
@@ -75,14 +70,40 @@ pub async fn index(request: Request) -> laravel::Result<Response> {
         "chirps.index",
         data! { user, chirps, current_route => "chirps.index" },
     );
+    show_page(config, session, &request, page).await
+}
 
-    if !has_php_session(&session) {
-        // Only the signed identity: the form is in a Rust session, which a PHP session cookie
-        // would replace.
-        return Ok(page.into_response());
+/// `GET /chirps/{chirp}/edit`: the form of one of the user's own chirps. Laravel's middleware
+/// priority finds the chirp after `auth` and before `verified`.
+pub async fn edit(request: Request) -> laravel::Result<Response> {
+    let config = legacy_session::require_config()?;
+    let mut session = LegacySession::start(config, &request).await;
+
+    let Some(user) = legacy_auth::current_user(
+        config,
+        &mut session,
+        &request,
+        |id| User::find(id),
+        |user: &User| user.remember_token.as_deref(),
+    )
+    .await?
+    else {
+        return refuse_guest(config, session, &request).await;
+    };
+    let chirp: Chirp = request.model("chirp").await?;
+    if user.email_verified_at.is_none() {
+        return refuse_unverified(config, session, &request).await;
     }
-    show_php_session(&session, &request)?;
-    legacy_form::respond(config, session, page.into_response(), None).await
+    // `ChirpPolicy::update`.
+    if chirp.creator_id != user.id {
+        laravel::abort!(403, "This action is unauthorized.");
+    }
+
+    let page = view(
+        "chirps.edit",
+        data! { user, chirp, current_route => "chirps.edit" },
+    );
+    show_page(config, session, &request, page).await
 }
 
 /// `POST /chirps`: CSRF, `auth`, `verified`, validation, then the user's new chirp, whose `Created`
@@ -154,6 +175,46 @@ fn has_php_session(session: &LegacySession) -> bool {
     session.from_cookie() || legacy_auth::user_id(session).is_some()
 }
 
+/// The page, with the PHP session's token, errors and old input when the browser has one.
+async fn show_page(
+    config: &LegacyConfig,
+    session: LegacySession,
+    request: &Request,
+    page: View,
+) -> laravel::Result<Response> {
+    if !has_php_session(&session) {
+        // Only the signed identity: the form is in a Rust session, which a PHP session cookie
+        // would replace.
+        return Ok(page.into_response());
+    }
+    show_php_session(&session, request)?;
+    legacy_form::respond(config, session, page.into_response(), None).await
+}
+
+/// The `auth` middleware's answer to a guest on a `GET`.
+async fn refuse_guest(
+    config: &LegacyConfig,
+    session: LegacySession,
+    request: &Request,
+) -> laravel::Result<Response> {
+    if request.expects_json() {
+        laravel::abort!(401, "Unauthenticated.");
+    }
+    redirect_guest(config, session, request, LOGIN).await
+}
+
+/// The `verified` middleware's answer to an unverified user on a `GET`.
+async fn refuse_unverified(
+    config: &LegacyConfig,
+    session: LegacySession,
+    request: &Request,
+) -> laravel::Result<Response> {
+    if request.expects_json() {
+        laravel::abort!(403, "Your email address is not verified.");
+    }
+    redirect_guest(config, session, request, VERIFICATION_NOTICE).await
+}
+
 /// `redirect()->guest($path)` on a `GET`: the intended URL is the requested one.
 async fn redirect_guest(
     config: &LegacyConfig,
@@ -186,11 +247,12 @@ fn show_php_session(session: &LegacySession, request: &Request) -> laravel::Resu
     view_session.put("_token", session.token());
     let errors = BTreeMap::from([("message", flashed_errors(session, "message"))]);
     view_session.now("errors", BTreeMap::from([("default", errors)]));
+    // As in PHP, `old()` gives its default only when the field is absent: an emptied one is null.
     let old_message = session
         .get("_old_input")
         .and_then(|input| input.get("message"))
-        .and_then(Value::as_str);
-    view_session.now("_old_input", BTreeMap::from([("message", old_message)]));
+        .map(|message| ("message", message.as_str()));
+    view_session.now("_old_input", BTreeMap::from_iter(old_message));
     Ok(())
 }
 

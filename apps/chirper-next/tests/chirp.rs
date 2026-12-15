@@ -431,6 +431,164 @@ async fn a_json_guest_gets_a_401(app: Application) {
         .assert_exact_json(json!({ "message": "Unauthenticated." }));
 }
 
+#[laravel::test(app = create)]
+async fn the_creator_gets_the_edit_form(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+
+    let response = app
+        .get("/chirps/1/edit")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .await;
+
+    response
+        .assert_ok()
+        .assert_see("<div>Signed In</div>")
+        .assert_see_in_order(&[
+            r#"<form method="POST" action="http://localhost/chirps/1">"#,
+            r#"<input type="hidden" name="_token""#,
+            r#"<input type="hidden" name="_method" value="patch">"#,
+            r#"name="message""#,
+            ">My &lt;i&gt;chirp",
+            "</textarea>",
+            "Save",
+            r#"<a href="http://localhost/chirps">Cancel</a>"#,
+        ])
+        .assert_dont_see("text-red-600")
+        // No navigation link is the current page's.
+        .assert_dont_see("border-indigo-400 text");
+    assert_eq!(php_session_id(&response), None);
+}
+
+#[laravel::test(app = create)]
+async fn the_edit_form_shows_the_php_sessions_token_and_old_input(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+    let flashed = |message: Value| {
+        let old_input = Value::Array(vec![(Key::from("message"), message)]);
+        let keys = Value::Array(vec![(Key::Int(0), Value::from("_old_input"))]);
+        let flash = Value::Array(vec![
+            (Key::from("old"), keys),
+            (Key::from("new"), Value::Array(Vec::new())),
+        ]);
+        vec![
+            signed_in(),
+            (Key::from("_old_input"), old_input),
+            (Key::from("_flash"), flash),
+        ]
+    };
+
+    for (message, shown) in [
+        (Value::from("Too <long>"), ">Too &lt;long&gt;</textarea>"),
+        (Value::Null, "></textarea>"),
+    ] {
+        let (id, cookie) = php_session(flashed(message));
+
+        let response = app.get("/chirps/1/edit").header("cookie", &cookie).await;
+        response.assert_ok().assert_see(shown);
+        // Both logout forms and the edit form.
+        let field = format!(r#"name="_token" value="{CSRF}""#);
+        assert_eq!(response.text().matches(&field).count(), 3);
+        assert_eq!(php_session_id(&response), Some(id));
+
+        app.get("/chirps/1/edit")
+            .header("cookie", &cookie)
+            .await
+            .assert_ok()
+            .assert_see(">My &lt;i&gt;chirp");
+    }
+}
+
+#[laravel::test(app = create)]
+async fn only_the_creator_gets_the_edit_form(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+
+    app.get("/chirps/2/edit")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .await
+        .assert_status(403)
+        .assert_see("<title>Forbidden</title>")
+        .assert_see("This action is unauthorized.")
+        .assert_dont_see("Their chirp");
+    app.get("/chirps/2/edit")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("accept", "application/json")
+        .await
+        .assert_status(403)
+        .assert_exact_json(json!({ "message": "This action is unauthorized." }));
+}
+
+#[laravel::test(app = create)]
+async fn editing_a_missing_chirp_is_a_404(app: Application) {
+    create_tables().await;
+
+    // PHP answers `abc` with PostgreSQL's error, a 500.
+    for path in ["/chirps/99/edit", "/chirps/abc/edit"] {
+        app.get(path)
+            .header("X-Futago-Identity", SIGNED_USER_1)
+            .await
+            .assert_status(404)
+            .assert_see("<title>Not Found</title>");
+    }
+}
+
+#[laravel::test(app = create)]
+async fn a_guest_is_sent_to_the_login_screen_before_the_chirp_is_looked_up(app: Application) {
+    create_tables().await;
+    let (id, cookie) = php_session(Vec::new());
+
+    app.get("/chirps/99/edit")
+        .header("cookie", &cookie)
+        .await
+        .assert_status(302)
+        .assert_header("location", "http://localhost/login");
+    assert_eq!(
+        intended(&id).as_deref(),
+        Some("http://localhost/chirps/99/edit")
+    );
+
+    app.get("/chirps/99/edit")
+        .header(
+            "X-Futago-Identity",
+            SIGNED_USER_1.replacen(".23c6", ".23c7", 1),
+        )
+        .await
+        .assert_status(302)
+        .assert_header("location", "http://localhost/login");
+    app.get("/chirps/99/edit")
+        .header("accept", "application/json")
+        .await
+        .assert_status(401)
+        .assert_exact_json(json!({ "message": "Unauthenticated." }));
+}
+
+#[laravel::test(app = create)]
+async fn an_unverified_user_cannot_edit_a_chirp(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+    db::query!("UPDATE users SET email_verified_at = NULL WHERE id = 1")
+        .update()
+        .await
+        .unwrap();
+
+    // `verified` answers before the policy, and after the chirp's lookup.
+    for (path, status) in [
+        ("/chirps/1/edit", 302),
+        ("/chirps/2/edit", 302),
+        ("/chirps/99/edit", 404),
+    ] {
+        let response = app
+            .get(path)
+            .header("X-Futago-Identity", SIGNED_USER_1)
+            .await;
+        response.assert_status(status);
+        if status == 302 {
+            response.assert_header("location", "http://localhost/verify-email");
+        }
+    }
+}
+
 /// The creator and message of every chirp, and whether its dates are set and equal.
 async fn stored_chirps() -> Vec<(i64, String, bool)> {
     db::query!(
