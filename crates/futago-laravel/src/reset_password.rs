@@ -1,6 +1,7 @@
 //! Laravel PHP's `Password::sendResetLink` for Breeze's `users` broker: the `users` lookup by
 //! email, the throttle, the hashed token row in `password_reset_tokens` and the `ResetPassword`
-//! notification, so PHP's `POST /reset-password` accepts the token the Rust app mailed.
+//! notification, so PHP's `POST /reset-password` accepts the token the Rust app mailed; and
+//! `Password::reset`, which accepts the token either app mailed.
 
 use std::fmt::Write as _;
 
@@ -38,6 +39,29 @@ impl Status {
             Self::Sent => "We have emailed your password reset link.",
             Self::InvalidUser => "We can't find a user with that email address.",
             Self::Throttled => "Please wait before retrying.",
+        }
+    }
+}
+
+/// `PasswordBroker`'s answer to `reset`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetStatus {
+    /// `Password::PASSWORD_RESET`.
+    Reset,
+    /// `Password::INVALID_USER`: no user has this email.
+    InvalidUser,
+    /// `Password::INVALID_TOKEN`: no row, an expired row or another token.
+    InvalidToken,
+}
+
+impl ResetStatus {
+    /// `__($status)` with Laravel's English `passwords` lines.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Reset => "Your password has been reset.",
+            Self::InvalidUser => "We can't find a user with that email address.",
+            Self::InvalidToken => "This password reset token is invalid.",
         }
     }
 }
@@ -95,6 +119,48 @@ pub async fn send_reset_link(email: &str) -> laravel::Result<Status> {
     Ok(Status::Sent)
 }
 
+/// `Password::reset` with Breeze's `NewPasswordController` callback: the user by email, the
+/// token row younger than [`EXPIRE_MINUTES`] whose bcrypt hash matches `token`, then the new
+/// bcrypt password, a new 60-character `remember_token` and `updated_at`, and the row deleted.
+/// The `PasswordReset` event has no listener in Breeze, so nothing else runs.
+///
+/// # Errors
+///
+/// A failed query or hash.
+pub async fn reset(email: &str, token: &str, password: &str) -> laravel::Result<ResetStatus> {
+    let found: Option<String> = db::query!("SELECT email FROM users WHERE email = {email} LIMIT 1")
+        .scalar::<String>()
+        .await?;
+    let Some(email) = found else {
+        return Ok(ResetStatus::InvalidUser);
+    };
+    let since = laravel::now().checked_sub(EXPIRE_MINUTES.minutes())?.timestamp();
+    let hashed: Option<String> =
+        db::query!("SELECT token FROM password_reset_tokens WHERE email = {email} AND created_at > {since}")
+            .scalar::<String>()
+            .await?;
+    let valid = match hashed {
+        Some(hashed) => laravel::hash::check(token, hashed).await,
+        None => false,
+    };
+    if !valid {
+        return Ok(ResetStatus::InvalidToken);
+    }
+
+    let password = laravel::hash::make(password).await?.as_str().to_owned();
+    let remember_token = laravel::str::random(60);
+    let updated_at = laravel::now().timestamp();
+    db::query!(
+        "UPDATE users SET password = {password}, remember_token = {remember_token}, updated_at = {updated_at} WHERE email = {email}"
+    )
+    .update()
+    .await?;
+    db::query!("DELETE FROM password_reset_tokens WHERE email = {email}")
+        .delete()
+        .await?;
+    Ok(ResetStatus::Reset)
+}
+
 /// `ResetPassword::resetUrl`: `url(route('password.reset', [$token, 'email' => $email], false))`.
 #[must_use]
 pub fn reset_url(token: &str, email: &str) -> String {
@@ -124,7 +190,7 @@ fn raw_url_encode(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Status, new_token, raw_url_encode};
+    use super::{ResetStatus, Status, new_token, raw_url_encode};
 
     #[test]
     fn encodes_the_email_as_rawurlencode_does() {
@@ -145,6 +211,11 @@ mod tests {
         assert_eq!(
             Status::InvalidUser.message(),
             "We can't find a user with that email address."
+        );
+        assert_eq!(ResetStatus::Reset.message(), "Your password has been reset.");
+        assert_eq!(
+            ResetStatus::InvalidToken.message(),
+            "This password reset token is invalid."
         );
     }
 }
