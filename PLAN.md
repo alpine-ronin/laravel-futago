@@ -280,6 +280,14 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   `futago port 'DELETE /chirps/{chirp}'` (about `$1`–`1.9`, within the `$10` cap; that ends the chirps group), then
   restart the env before replaying.
 
+- Handoff (session 18, 2026-12-15, spend `$0.73`, plan total `$22.91` of `$40`, chirps group `$6.66` of `$10`):
+  `DELETE /chirps/{chirp}` ported in 1 attempt, no hand edit, `3/3` held-out. **Chirps group done** (5 routes, all at
+  full held-out parity). Chirper held-out `48/68` (`70.6 %`), coverage `70/79`. Details in `FINDINGS.md` "Plan 4, Step
+  5 (session 18, ...)". Env is down. Left: 9 routes (profile 4, verify-email 3, `GET /`, `GET /dashboard`) plus `GET
+  /storage/{path}`; at about `$1.3` per route they need about `$12`, and `$17.09` of the `$40` plan budget is left.
+  Next: the user picks the next group and its cap (the `$10` yes covered the chirps group only); then `env up` on
+  Chirper and port it, restarting the env after each port before replaying.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least

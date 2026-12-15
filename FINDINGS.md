@@ -757,3 +757,10 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Spend: chirps group `$5.93` of the user's `$10` cap; plan total `$22.18` of `$40` (without the interrupted `POST /login` run).
 - Live (fresh `env reset` after the port, `replay --split held-out --allow-writes`): `PUT|PATCH /chirps/{chirp}` `5/5`, behaviour `4/4`; Chirper held-out `45/68` (`66.2 %`, was `42/68`), coverage `70/79`; no other route regressed.
 - Checks: `chirper-next` fmt, Clippy (`-D warnings`), 110 tests on `chirper_test`. No `crates/` or `templates/` change. Env is down.
+
+## Plan 4, Step 5 — Port the third app (session 18, `DELETE /chirps/{chirp}`)
+
+- `futago port 'DELETE /chirps/{chirp}'`: 1 attempt, `$0.73`, ready, no hand edit (report `.futago/ports/delete-chirps-chirp-1797339739001907.json`): the destroy handler in `chirp.rs` (CSRF, `auth`, `verified`, `ChirpPolicy::delete`, redirect to `chirps.index`), the route, tests.
+- Spend: chirps group `$6.66` of the user's `$10` cap, **chirps group done** (5 routes, `$1.33` per route); plan total `$22.91` of `$40` (without the interrupted `POST /login` run).
+- Live (fresh `env reset` after the port, `replay --split held-out --allow-writes`): `DELETE /chirps/{chirp}` `3/3`, behaviour `3/3`; Chirper held-out `48/68` (`70.6 %`, was `45/68`), coverage `70/79`; no other route regressed.
+- Checks: `chirper-next` fmt, Clippy (`-D warnings`), 116 tests on `chirper_test`. No `crates/` or `templates/` change. Env is down.
