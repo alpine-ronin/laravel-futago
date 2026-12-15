@@ -236,6 +236,15 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   "Plan 4, Step 5 (session 11, ...)". Env is down. Next: with the user's go, `env up` on Chirper and `futago port 'GET
   /confirm-password'`, then `POST /confirm-password` (about `$1`–`2` each), within the `$25` cap; that ends the auth
   group. Restart the env after each port before replaying.
+- Handoff (session 12, 2026-12-15, spend `$2.62`, plan total `$16.25` of `$40`, auth group `$16.25` of `$25`, both
+  without the interrupted run): `GET /confirm-password` (`$1.42`) and `POST /confirm-password` (`$1.20`) ported in 1
+  attempt each, no hand edit, `2/2` held-out each; correct and wrong password identical to PHP by hand. **Auth group
+  done.** Chirper held-out `34/68`, coverage `70/79`. Details in `FINDINGS.md` "Plan 4, Step 5 (session 12, ...)". Env
+  is down. Left: 13 routes (chirps 5, profile 4, verify-email 3, `GET /` and `GET /dashboard`) plus `GET
+  /storage/{path}`; at about `$1.3` per route they need about `$18`, and `$23.75` of the `$40` plan budget is left.
+  Next: the user decides (1) whether to build `futago_laravel::legacy_auth::current_user` first at `$0` (the signed-in
+  user lookup now exists in three forms, and every route left is `auth`), and (2) the next group and its cap (the `$25`
+  yes covered the auth group only); then `env up` on Chirper and port it.
 
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
