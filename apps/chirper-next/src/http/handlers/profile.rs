@@ -7,12 +7,55 @@ use futago_laravel::legacy_form;
 use futago_laravel::legacy_session::{self, LegacyConfig, LegacySession};
 use futago_laravel::php::{self, Key, Value};
 use laravel::http::{Redirect, Request};
+use laravel::model::update;
 use laravel::prelude::*;
+use laravel::validation::{Rule, Rules, ValidatesRequest, ValidationError};
+use serde_json::Value as Json;
 
 use crate::models::User;
 
 /// `route('login')`.
 const LOGIN: &str = "/login";
+/// `route('profile.edit')`.
+const PROFILE: &str = "/profile";
+
+/// The rules of `ProfileUpdateRequest`.
+#[laravel::input]
+struct ProfileInput {
+    #[validate(required, max_length(255))]
+    name: String,
+    #[validate(required, lowercase, email, max_length(255))]
+    email: String,
+}
+
+/// The id of the user whose profile is validated, in the request's extensions. Not the `unique`
+/// rule's `ignore = user`, which doesn't know the PHP session's user.
+#[derive(Clone, Copy)]
+struct ProfileOwner(i64);
+
+impl ValidatesRequest for ProfileInput {
+    async fn authorize(_request: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+
+    /// `Rule::unique(User::class)->ignore($this->user()->id)`.
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        let &ProfileOwner(id) = request.extension().or_abort(401)?;
+        let unique = Rule::unique(User::email).ignore(id);
+        Ok(rules.field("email", [Rule::from(unique)]))
+    }
+}
+
+/// The fields read before validation, of any type: the CSRF field and the old input.
+#[laravel::input]
+struct SentFields {
+    #[serde(rename = "_token")]
+    token: Option<Json>,
+    #[serde(rename = "_method")]
+    method: Option<Json>,
+    name: Option<Json>,
+    email: Option<Json>,
+}
 
 /// The messages of each field, in each bag of a `ViewErrorBag`.
 type ErrorBags<'a> = BTreeMap<&'a str, BTreeMap<&'a str, Vec<&'a str>>>;
@@ -46,6 +89,75 @@ pub async fn edit(request: Request) -> laravel::Result<Response> {
     }
     show_php_session(&session, &request)?;
     legacy_form::respond(config, session, page.into_response(), None).await
+}
+
+/// `PATCH /profile`: CSRF, `auth`, validation, then the new name and email. A new email has to be
+/// verified again.
+pub async fn update(mut request: Request) -> laravel::Result<Response> {
+    let config = legacy_session::require_config()?;
+    let mut session = LegacySession::start(config, &request).await;
+    let sent = request.parse::<SentFields>()?;
+    legacy_form::verify_csrf(config, &session, &request, sent.token.as_ref())?;
+
+    let user = legacy_auth::current_user(
+        config,
+        &mut session,
+        &request,
+        |id| User::find(id),
+        |user: &User| user.remember_token.as_deref(),
+    )
+    .await?;
+    let response = match user {
+        None => legacy_form::unauthenticated(&mut session, &request, LOGIN)?,
+        Some(user) => {
+            request.extensions_mut().insert(ProfileOwner(user.id));
+            update_profile(&mut session, &request, &sent, user)
+                .await?
+                .into_response()
+        }
+    };
+    if !has_php_session(&session) {
+        // As in `edit`: the next form is in a Rust session.
+        return Ok(response);
+    }
+    legacy_form::respond(config, session, response, None).await
+}
+
+/// Changes the user's name and email, or sends the form back with its errors.
+async fn update_profile(
+    session: &mut LegacySession,
+    request: &Request,
+    sent: &SentFields,
+    mut user: User,
+) -> laravel::Result<Redirect> {
+    let input = match request.validate::<ProfileInput>().await {
+        Ok(input) => input,
+        Err(ValidationError::Invalid(errors)) => {
+            let old_input = [
+                ("_token", sent.token.as_ref()),
+                ("_method", sent.method.as_ref()),
+                ("name", sent.name.as_ref()),
+                ("email", sent.email.as_ref()),
+            ];
+            return legacy_form::back_with_errors(session, request, &old_input, errors);
+        }
+        Err(ValidationError::Failed(error)) => return Err(error),
+    };
+
+    let email_verified_at = user.email_verified_at.filter(|_| input.email == user.email);
+    update!(user {
+        name: input.name,
+        email: input.email,
+        email_verified_at: email_verified_at,
+    })
+    .await?;
+
+    let redirect = Redirect::to(PROFILE);
+    if !has_php_session(session) {
+        return Ok(redirect.with("status", "profile-updated"));
+    }
+    session.flash("status", "profile-updated".into());
+    Ok(redirect)
 }
 
 /// Whether the browser has a PHP session, or the remember cookie just opened one.

@@ -521,3 +521,296 @@ async fn a_json_guest_gets_a_401(app: Application) {
         .assert_status(401)
         .assert_exact_json(json!({ "message": "Unauthenticated." }));
 }
+
+/// The name and email of every user, and whether the email is verified.
+async fn stored_users() -> Vec<(String, String, bool)> {
+    db::query!(
+        "SELECT name, email, email_verified_at IS NOT NULL AS verified FROM users ORDER BY id"
+    )
+    .select()
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| {
+        (
+            row.try_get("name").unwrap(),
+            row.try_get("email").unwrap(),
+            row.try_get("verified").unwrap(),
+        )
+    })
+    .collect()
+}
+
+fn stored_user(name: &str, email: &str, verified: bool) -> (String, String, bool) {
+    (name.to_owned(), email.to_owned(), verified)
+}
+
+/// Asserts that the users are still those of `create_users`.
+async fn assert_users_unchanged() {
+    assert_eq!(
+        stored_users().await,
+        [
+            stored_user("Signed \"In\" <b>", "one@example.com", true),
+            stored_user("Other", "two@example.com", true),
+        ]
+    );
+}
+
+#[laravel::test(app = create)]
+async fn the_form_updates_the_profile_and_unverifies_a_new_email(app: Application) {
+    create_users().await;
+    let (id, cookie) = php_session(vec![signed_in()]);
+
+    let response = app
+        .post("/profile")
+        .header("cookie", &cookie)
+        .form([
+            ("_token", CSRF),
+            ("_method", "patch"),
+            ("name", "  Test User "),
+            ("email", "test@example.com"),
+            ("password", "ignored"),
+        ])
+        .await;
+
+    response
+        .assert_status(302)
+        .assert_header("location", "http://localhost/profile");
+    assert_eq!(php_session_id(&response), Some(id.clone()));
+    assert_eq!(
+        stored_users().await,
+        [
+            stored_user("Test User", "test@example.com", false),
+            stored_user("Other", "two@example.com", true),
+        ]
+    );
+    let session = read_php_session(&id);
+    let status = session.get("status").and_then(Value::as_str);
+    assert_eq!(status, Some("profile-updated"));
+    assert_eq!(session.get("errors"), None);
+
+    app.get("/profile")
+        .header("cookie", &cookie)
+        .await
+        .assert_ok()
+        .assert_see_in_order(&["Profile Information", ">Saved.</p>", "Update Password"]);
+}
+
+#[laravel::test(app = create)]
+async fn an_unchanged_email_stays_verified(app: Application) {
+    create_users().await;
+
+    let response = app
+        .patch("/profile")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .form([("name", "Test User"), ("email", "one@example.com")])
+        .await;
+
+    response
+        .assert_status(302)
+        .assert_header("location", "http://localhost/profile")
+        .assert_session_has("status", "profile-updated");
+    assert_eq!(php_session_id(&response), None);
+    assert_eq!(
+        stored_users().await[0],
+        stored_user("Test User", "one@example.com", true)
+    );
+}
+
+#[laravel::test(app = create)]
+async fn the_signed_identity_updates_its_own_profile(app: Application) {
+    create_users().await;
+    let (_, cookie) = php_session(vec![(Key::from(LOGIN_KEY), Value::Int(2))]);
+
+    app.patch("/profile")
+        .header("cookie", &cookie)
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .form([
+            ("_token", CSRF),
+            ("name", "Test User"),
+            ("email", "one@example.com"),
+        ])
+        .await
+        .assert_status(302)
+        .assert_header("location", "http://localhost/profile");
+
+    assert_eq!(
+        stored_users().await,
+        [
+            stored_user("Test User", "one@example.com", true),
+            stored_user("Other", "two@example.com", true),
+        ]
+    );
+}
+
+#[laravel::test(app = create)]
+async fn an_unverified_user_can_update_their_profile(app: Application) {
+    create_users().await;
+    unverify_user_1().await;
+
+    app.patch("/profile")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .form([("name", "Test User"), ("email", "one@example.com")])
+        .await
+        .assert_status(302)
+        .assert_header("location", "http://localhost/profile");
+
+    assert_eq!(
+        stored_users().await[0],
+        stored_user("Test User", "one@example.com", false)
+    );
+}
+
+#[laravel::test(app = create)]
+async fn an_invalid_profile_goes_back_to_the_form(app: Application) {
+    create_users().await;
+    let long_name = "é".repeat(256);
+    let long_email = format!("{}@example.com", "a".repeat(250));
+    for (name, email, error) in [
+        ("  ", "one@example.com", "The name field is required."),
+        (
+            &long_name,
+            "one@example.com",
+            "The name field must not be greater than 255 characters.",
+        ),
+        ("Test User", "", "The email field is required."),
+        (
+            "Test User",
+            "One@example.com",
+            "The email field must be lowercase.",
+        ),
+        (
+            "Test User",
+            "not-an-email",
+            "The email field must be a valid email address.",
+        ),
+        (
+            "Test User",
+            &long_email,
+            "The email field must not be greater than 255 characters.",
+        ),
+        (
+            "Test User",
+            "two@example.com",
+            "The email has already been taken.",
+        ),
+    ] {
+        let (id, cookie) = php_session(vec![signed_in()]);
+
+        app.post("/profile")
+            .header("cookie", &cookie)
+            .header("referer", "http://localhost/profile?tab=info")
+            .form([
+                ("_token", CSRF),
+                ("_method", "patch"),
+                ("name", name),
+                ("email", email),
+            ])
+            .await
+            .assert_status(302)
+            .assert_header("location", "http://localhost/profile?tab=info");
+
+        let session = read_php_session(&id);
+        assert_eq!(session.get("status"), None);
+        let old = session.get("_old_input").unwrap();
+        assert_eq!(old.get("_method").and_then(Value::as_str), Some("patch"));
+        for (field, sent) in [("name", name), ("email", email)] {
+            let sent = Some(sent).filter(|sent| !sent.trim().is_empty());
+            assert_eq!(old.get(field).and_then(Value::as_str), sent);
+        }
+
+        app.get("/profile")
+            .header("cookie", &cookie)
+            .await
+            .assert_ok()
+            .assert_see_in_order(&[ERROR_LIST, &format!("<li>{error}</li>"), "Update Password"]);
+    }
+    assert_users_unchanged().await;
+}
+
+#[laravel::test(app = create)]
+async fn a_json_client_gets_the_profile_errors_as_a_422(app: Application) {
+    create_users().await;
+
+    app.patch("/profile")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .json(json!({ "name": 5, "email": "two@example.com" }))
+        .await
+        .assert_status(422)
+        .assert_json_path("errors.name", json!(["The name field must be a string."]));
+    app.patch("/profile")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .json(json!({ "name": "Test User", "email": "two@example.com" }))
+        .await
+        .assert_status(422)
+        .assert_exact_json(json!({
+            "message": "The email has already been taken.",
+            "errors": { "email": ["The email has already been taken."] },
+        }));
+    assert_users_unchanged().await;
+}
+
+#[laravel::test(app = create)]
+async fn a_profile_update_with_a_wrong_csrf_token_is_rejected(app: Application) {
+    create_users().await;
+    let (_, cookie) = php_session(vec![signed_in()]);
+
+    app.patch("/profile")
+        .header("cookie", &cookie)
+        .form([
+            ("_token", "wrong"),
+            ("name", "Test User"),
+            ("email", "test@example.com"),
+        ])
+        .await
+        .assert_status(419);
+    app.patch("/profile")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("sec-fetch-site", "cross-site")
+        .form([("name", "Test User"), ("email", "test@example.com")])
+        .await
+        .assert_status(419);
+    assert_users_unchanged().await;
+}
+
+#[laravel::test(app = create)]
+async fn a_guest_cannot_update_a_profile(app: Application) {
+    create_users().await;
+    let (id, cookie) = php_session(Vec::new());
+
+    // `auth` answers before the validation.
+    app.patch("/profile")
+        .header("cookie", &cookie)
+        .header("referer", "http://localhost/profile")
+        .form([("_token", CSRF), ("name", "")])
+        .await
+        .assert_status(302)
+        .assert_header("location", "http://localhost/login");
+    let session = read_php_session(&id);
+    assert_eq!(session.get("errors"), None);
+    let intended = session.get("url").and_then(|url| url.get("intended"));
+    assert_eq!(
+        intended.and_then(Value::as_str),
+        Some("http://localhost/profile")
+    );
+
+    let forged = app
+        .patch("/profile")
+        .header(
+            "X-Futago-Identity",
+            SIGNED_USER_1.replacen(".23c6", ".23c7", 1),
+        )
+        .form([("name", "Test User"), ("email", "test@example.com")])
+        .await;
+    forged
+        .assert_status(302)
+        .assert_header("location", "http://localhost/login");
+    assert_eq!(php_session_id(&forged), None);
+
+    app.patch("/profile")
+        .json(json!({ "name": "Test User", "email": "test@example.com" }))
+        .await
+        .assert_status(401)
+        .assert_exact_json(json!({ "message": "Unauthenticated." }));
+    assert_users_unchanged().await;
+}

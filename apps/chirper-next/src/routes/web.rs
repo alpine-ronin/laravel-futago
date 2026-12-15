@@ -46,6 +46,10 @@ pub fn routes(route: &mut Router) {
         .middleware(legacy_csrf);
 
     route.get("/profile", profile::edit);
+    route
+        .patch("/profile", profile::update)
+        .without_middleware::<PreventRequestForgery>()
+        .middleware(legacy_csrf);
 
     route.get("/chirps", chirp::index);
     route
