@@ -288,6 +288,14 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   Next: the user picks the next group and its cap (the `$10` yes covered the chirps group only); then `env up` on
   Chirper and port it, restarting the env after each port before replaying.
 
+- Handoff (session 19, 2026-12-15, spend `$1.80`, plan total `$24.71` of `$40`, profile group `$1.80` of `$7`): **the
+  user chose (2026-12-15) the profile group next, with a `$7` cap** (`GET|PATCH|DELETE /profile`, `PUT /password`;
+  stop and ask past `$7`). `GET /profile` ported in 1 attempt, no hand edit (it added the layout's optional `header`
+  slot and the profile partials), `2/2` held-out. Chirper held-out `50/68` (`73.5 %`), coverage `70/79`. Details in
+  `FINDINGS.md` "Plan 4, Step 5 (session 19, ...)". Env is down. Next: `env up` on Chirper and `futago port 'PATCH
+  /profile'`, then `PUT /password`, `DELETE /profile` (about `$1.3`–`1.8` each, within the `$7` cap). Restart the env
+  after each port before replaying. `cargo` is not on this shell's `PATH`: prefix `PATH=$HOME/.cargo/bin:$PATH`.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least
