@@ -743,3 +743,10 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Spend: chirps group `$3.80` of the user's `$10` cap; plan total `$20.05` of `$40` (without the interrupted `POST /login` run).
 - Live (fresh `env up`, `replay --allow-writes` held-out): `POST /chirps` `4/4`, behaviour `4/4`; Chirper held-out `40/68` (`58.8 %`, was `36/68`), coverage `70/79`; no other route regressed.
 - Checks: `chirper-next` fmt, Clippy (`-D warnings`), 96 tests on `chirper_test`. No `crates/` or `templates/` change. Env is down.
+
+## Plan 4, Step 5 — Port the third app (session 16, `GET /chirps/{chirp}/edit`)
+
+- `futago port 'GET /chirps/{chirp}/edit'`: 1 attempt, `$1.15`, ready, no hand edit (report `.futago/ports/get-chirps-chirp-edit-1797333788105343.json`): the edit handler in `chirp.rs`, the `chirps/edit.html` MiniJinja view translated from Blade, the route, tests.
+- Spend: chirps group `$4.95` of the user's `$10` cap; plan total `$21.20` of `$40` (without the interrupted `POST /login` run).
+- Live (fresh `env up`, `replay --allow-writes` held-out): `GET /chirps/{chirp}/edit` `3/3`, behaviour `3/3`; Chirper held-out `42/68` (`61.8 %`, was `40/68`), coverage `70/79`; no other route regressed.
+- Checks: `chirper-next` fmt, Clippy (`-D warnings`), 102 tests on `chirper_test` (`DATABASE_URL` and `FUTAGO_TEST_DATABASE_URL` set to the compose `chirper_test`; without them the auth tests fail to boot on an undefined `pgsql` connection). No `crates/` or `templates/` change. Env is down.
