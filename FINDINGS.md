@@ -773,3 +773,10 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Live (fresh `env reset` after the port, `replay --split held-out --allow-writes`): `GET /profile` `2/2`, behaviour `3/3`; Chirper held-out `50/68` (`73.5 %`, was `48/68`), coverage `70/79`; no other route regressed. The replay prints `requests=69`: the kept-on-PHP `GET /storage/{path}` is the extra record, outside parity.
 - Checks: `chirper-next` fmt, Clippy (`-D warnings`), 129 tests on `chirper_test`. No `crates/` or `templates/` change. Env is down.
 
+
+## Plan 4, Step 5 — Port the third app (session 20, `PATCH /profile`)
+
+- `futago port 'PATCH /profile'`: 1 attempt, `$1.14`, ready, no hand edit (report `.futago/ports/patch-profile-1797345291382356.json`): the update handler in `profile.rs` (CSRF, `auth`, `ProfileUpdateRequest` rules with `unique` ignoring the PHP session's user, `email_verified_at` cleared when the email changes, back with errors, redirect to `profile.edit` with `status=profile-updated`), the route, tests.
+- Spend: profile group `$2.94` of the user's `$7` cap; plan total `$25.85` of `$40` (without the interrupted `POST /login` run).
+- Live (fresh `env up` after the port, `replay --split held-out --allow-writes`): `PATCH /profile` `4/4`, behaviour `4/4`; Chirper held-out `54/68` (`79.4 %`, was `50/68`), coverage `70/79`; no other route regressed.
+- Checks: `chirper-next` fmt, Clippy (`-D warnings`), 137 tests on `chirper_test`. No `crates/` or `templates/` change. Env is down.

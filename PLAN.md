@@ -296,6 +296,14 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   /profile'`, then `PUT /password`, `DELETE /profile` (about `$1.3`–`1.8` each, within the `$7` cap). Restart the env
   after each port before replaying. `cargo` is not on this shell's `PATH`: prefix `PATH=$HOME/.cargo/bin:$PATH`.
 
+- Handoff (session 20, 2026-12-15, spend `$1.14`, plan total `$25.85` of `$40`, profile group `$2.94` of `$7`):
+  `PATCH /profile` ported in 1 attempt, no hand edit, `4/4` held-out. Chirper held-out `54/68` (`79.4 %`), coverage
+  `70/79`. Details in `FINDINGS.md` "Plan 4, Step 5 (session 20, ...)". Env is down. Next: `env up` on Chirper and
+  `futago port 'PUT /password'`, then `DELETE /profile` (about `$1.1`–`1.8` each, within the `$7` cap). Restart the env
+  after each port before replaying. The binary is `target/debug/futago` (package `futago-cli`); app tests need
+  `DATABASE_URL` and `FUTAGO_TEST_DATABASE_URL` set to the compose `chirper_test`. `futago port` replaces the
+  session's kekkai scope: widen it back to `PLAN.md` and `FINDINGS.md` before writing the handoff.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least
