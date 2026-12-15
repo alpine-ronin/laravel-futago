@@ -1,0 +1,52 @@
+{% from "components.danger_button" import danger_button %}
+{% from "components.input_error" import input_error %}
+{% from "components.input_label" import input_label %}
+{% from "components.modal" import modal %}
+{% from "components.secondary_button" import secondary_button %}
+{% from "components.text_input" import text_input %}
+<section class="space-y-6">
+    <header>
+        <h2 class="text-lg font-medium text-gray-900">
+            Delete Account
+        </h2>
+
+        <p class="mt-1 text-sm text-gray-600">
+            Once your account is deleted, all of its resources and data will be permanently deleted. Before deleting your account, please download any data or information that you wish to retain.
+        </p>
+    </header>
+
+    {% call danger_button(attrs={"x-data": "", "x-on:click.prevent": "$dispatch('open-modal', 'confirm-user-deletion')"|safe}) %}Delete Account{% endcall %}
+
+    {% call modal("confirm-user-deletion", show=form_errors.userDeletion, focusable=true) %}
+        <form method="post" action="{{ url("/profile") }}" class="p-6">
+            {{ csrf_field() }}
+            <input type="hidden" name="_method" value="delete">
+
+            <h2 class="text-lg font-medium text-gray-900">
+                Are you sure you want to delete your account?
+            </h2>
+
+            <p class="mt-1 text-sm text-gray-600">
+                Once your account is deleted, all of its resources and data will be permanently deleted. Please enter your password to confirm you would like to permanently delete your account.
+            </p>
+
+            <div class="mt-6">
+                {{ input_label("Password", attrs={"for": "password", "class": "sr-only"}) }}
+
+                {{ text_input(attrs={"id": "password", "name": "password", "type": "password", "class": "mt-1 block w-3/4", "placeholder": "Password"}) }}
+
+                {{ input_error(form_errors.userDeletion.password, attrs={"class": "mt-2"}) }}
+            </div>
+
+            <div class="mt-6 flex justify-end">
+                {% call secondary_button(attrs={"x-on:click": "$dispatch('close')"|safe}) %}
+                    Cancel
+                {% endcall %}
+
+                {% call danger_button(attrs={"class": "ms-3"}) %}
+                    Delete Account
+                {% endcall %}
+            </div>
+        </form>
+    {% endcall %}
+</section>
