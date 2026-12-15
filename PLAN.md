@@ -226,6 +226,16 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   `futago port 'POST /reset-password'` (about `$1`–`2`; it must check the bcrypt token row and its 60 min expiry, as
   PHP's broker does: a `futago_laravel::reset_password` reset function may be wanted first, like `send_reset_link`),
   then `GET|POST /confirm-password`, within the `$25` cap. Restart the env after each port before replaying.
+- Handoff (session 11, 2026-12-15, spend `$1.41`, plan total `$13.63` of `$40`, auth group `$13.63` of `$25`, both
+  without the interrupted run): by the user's choice, `futago_laravel::reset_password::reset` (PHP's `Password::reset`
+  with Breeze's callback) built first at `$0`; then `POST /reset-password` ported in 2 attempts (`$1.41`; attempt 1 only
+  a convention false positive on a flashed `json!`), no hand edit to the port. One `$0` tool fix in the helper:
+  `updated_at` touched only when `users` has it (Chirper's has not; Rust answered `500` on a valid token, missed by the
+  port's tests, which build their own `users` table). `4/4` held-out; valid, wrong and expired token identical to PHP by
+  hand. Chirper held-out `30/68`, coverage `70/79`; Ping CRM `81/81`, RealWorld `58/58`. Details in `FINDINGS.md`
+  "Plan 4, Step 5 (session 11, ...)". Env is down. Next: with the user's go, `env up` on Chirper and `futago port 'GET
+  /confirm-password'`, then `POST /confirm-password` (about `$1`–`2` each), within the `$25` cap; that ends the auth
+  group. Restart the env after each port before replaying.
 
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
