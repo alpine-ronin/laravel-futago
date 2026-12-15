@@ -728,3 +728,11 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Live (fresh `env up`, `replay --allow-writes` held-out): Chirper held-out `34/68` (unchanged), all 12 auth routes still at full parity, coverage `70/79`.
 - Checks: workspace build, Clippy, fmt, tests; `chirper-next` Clippy, fmt and 76 tests on `chirper_test`.
 - Ping CRM held-out `81/81`, RealWorld `58/58` (fresh `env up`, `replay --allow-writes`). Env is down.
+
+## Plan 4, Step 5 — Port the third app (session 14, `GET /chirps`)
+
+- `futago port 'GET /chirps'`: 1 attempt, `$1.89`, ready, no hand edit (report `.futago/ports/get-chirps-1797331212697356.json`): handler `chirp.rs`, model `chirp.rs`, views `chirps/`, the signed-in `layouts/app.html` and `navigation.html` with the `dropdown`, `dropdown_link`, `nav_link` and `responsive_nav_link` components, tests. The first signed-in page, so it set the app layout (hence the cost above the `$1.3` average).
+- Spend: chirps group `$1.89` of the user's `$10` cap; plan total `$18.14` of `$40` (without the interrupted `POST /login` run).
+- Live (fresh `env up`, `replay --allow-writes` held-out): `GET /chirps` `2/2`, behaviour `3/3`; Chirper held-out `36/68` (`52.9 %`, was `34/68`), coverage `70/79`; no other route regressed.
+- Checks: `chirper-next` fmt, Clippy (`-D warnings`), 88 tests on `chirper_test`. No `crates/` or `templates/` change. Env is down.
+

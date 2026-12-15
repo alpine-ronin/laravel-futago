@@ -255,6 +255,12 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   `POST /chirps`, `GET /chirps/{chirp}/edit`, `PUT|PATCH /chirps/{chirp}`, `DELETE /chirps/{chirp}`; report the spend
   after `GET /chirps`. Restart the env after each port before replaying.
 
+- Handoff (session 14, 2026-12-15, spend `$1.89`, plan total `$18.14` of `$40`, chirps group `$1.89` of `$10`):
+  `GET /chirps` ported in 1 attempt, no hand edit (it set the signed-in layout and navigation), `2/2` held-out. Chirper
+  held-out `36/68`, coverage `70/79`. Details in `FINDINGS.md` "Plan 4, Step 5 (session 14, ...)". Env is down. Next:
+  `env up` on Chirper and `futago port 'POST /chirps'`, then `GET /chirps/{chirp}/edit`, `PUT|PATCH /chirps/{chirp}`,
+  `DELETE /chirps/{chirp}` (about `$1.3` each, within the `$10` cap). Restart the env after each port before replaying.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least
