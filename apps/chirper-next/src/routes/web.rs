@@ -3,7 +3,7 @@ use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    authenticated_session, new_password, password_reset_link, registered_user,
+    authenticated_session, confirmable_password, new_password, password_reset_link, registered_user,
 };
 
 pub fn routes(route: &mut Router) {
@@ -36,6 +36,8 @@ pub fn routes(route: &mut Router) {
         .post("/reset-password", new_password::store)
         .without_middleware::<PreventRequestForgery>()
         .middleware(legacy_csrf);
+
+    route.get("/confirm-password", confirmable_password::show);
 
     route
         .fallback(async || laravel::abort(404))
