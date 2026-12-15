@@ -169,6 +169,39 @@ pub async fn update(request: Request) -> laravel::Result<Response> {
     finish_write(config, session, response).await
 }
 
+/// `DELETE /chirps/{chirp}`: CSRF, `auth`, the chirp, `verified`, `ChirpPolicy::delete`, then the
+/// deletion.
+pub async fn destroy(request: Request) -> laravel::Result<Response> {
+    let config = legacy_session::require_config()?;
+    let mut session = LegacySession::start(config, &request).await;
+    let sent = request.parse::<SentFields>()?;
+    legacy_form::verify_csrf(config, &session, &request, sent.token.as_ref())?;
+
+    let Some(user) = legacy_auth::current_user(
+        config,
+        &mut session,
+        &request,
+        |id| User::find(id),
+        |user: &User| user.remember_token.as_deref(),
+    )
+    .await?
+    else {
+        let response = legacy_form::unauthenticated(&mut session, &request, LOGIN)?;
+        return finish_write(config, session, response).await;
+    };
+    let chirp: Chirp = request.model("chirp").await?;
+    if user.email_verified_at.is_none() {
+        let response = unverified(&mut session, &request)?;
+        return finish_write(config, session, response).await;
+    }
+    if chirp.creator_id != user.id {
+        laravel::abort!(403, "This action is unauthorized.");
+    }
+
+    chirp.delete().await?;
+    finish_write(config, session, Redirect::to(CHIRPS).into_response()).await
+}
+
 /// Creates the chirp, or sends the form back with its errors.
 async fn create_chirp(
     session: &mut LegacySession,

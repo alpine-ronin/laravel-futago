@@ -1100,3 +1100,169 @@ async fn an_unverified_user_cannot_update_a_chirp(app: Application) {
         .assert_exact_json(json!({ "message": "Your email address is not verified." }));
     assert_chirps_unchanged().await;
 }
+
+#[laravel::test(app = create)]
+async fn the_lists_delete_form_deletes_the_chirp(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+    let (id, cookie) = php_session(vec![signed_in()]);
+
+    let response = app
+        .post("/chirps/1")
+        .header("cookie", &cookie)
+        .header("referer", "http://localhost/chirps?page=2")
+        .form([("_token", CSRF), ("_method", "delete")])
+        .await;
+
+    response
+        .assert_status(302)
+        .assert_header("location", "http://localhost/chirps");
+    assert_eq!(php_session_id(&response), Some(id));
+    assert_eq!(
+        stored_chirps().await,
+        [(2, "Their chirp".to_owned(), false)]
+    );
+}
+
+#[laravel::test(app = create)]
+async fn the_signed_identity_deletes_a_chirp_without_a_php_session(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+
+    let response = app
+        .delete("/chirps/1")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .await;
+
+    response
+        .assert_status(302)
+        .assert_header("location", "http://localhost/chirps");
+    assert_eq!(php_session_id(&response), None);
+    assert_eq!(
+        stored_chirps().await,
+        [(2, "Their chirp".to_owned(), false)]
+    );
+
+    app.delete("/chirps/1")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .await
+        .assert_status(404);
+}
+
+#[laravel::test(app = create)]
+async fn only_the_creator_deletes_a_chirp(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+
+    for (path, status) in [("/chirps/2", 403), ("/chirps/99", 404)] {
+        app.delete(path)
+            .header("X-Futago-Identity", SIGNED_USER_1)
+            .await
+            .assert_status(status);
+    }
+    app.delete("/chirps/2")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("accept", "application/json")
+        .await
+        .assert_status(403)
+        .assert_exact_json(json!({ "message": "This action is unauthorized." }));
+    assert_chirps_unchanged().await;
+}
+
+#[laravel::test(app = create)]
+async fn a_deletion_with_a_wrong_csrf_token_is_rejected(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+    let (_, cookie) = php_session(vec![signed_in()]);
+
+    app.delete("/chirps/1")
+        .header("cookie", &cookie)
+        .form([("_token", "wrong")])
+        .await
+        .assert_status(419);
+    app.delete("/chirps/1")
+        .header("cookie", &cookie)
+        .await
+        .assert_status(419);
+    app.delete("/chirps/1")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("sec-fetch-site", "cross-site")
+        .await
+        .assert_status(419);
+    assert_chirps_unchanged().await;
+}
+
+#[laravel::test(app = create)]
+async fn a_guest_cannot_delete_a_chirp(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+    let (id, cookie) = php_session(Vec::new());
+
+    // `auth` answers before the chirp's lookup.
+    for path in ["/chirps/1", "/chirps/99"] {
+        app.delete(path)
+            .header("cookie", &cookie)
+            .header("referer", "http://localhost/chirps?page=2")
+            .form([("_token", CSRF)])
+            .await
+            .assert_status(302)
+            .assert_header("location", "http://localhost/login");
+    }
+    assert_eq!(
+        intended(&id).as_deref(),
+        Some("http://localhost/chirps?page=2")
+    );
+
+    let forged = app
+        .delete("/chirps/1")
+        .header(
+            "X-Futago-Identity",
+            SIGNED_USER_1.replacen(".23c6", ".23c7", 1),
+        )
+        .await;
+    forged
+        .assert_status(302)
+        .assert_header("location", "http://localhost/login");
+    assert_eq!(php_session_id(&forged), None);
+
+    app.delete("/chirps/1")
+        .header("accept", "application/json")
+        .await
+        .assert_status(401)
+        .assert_exact_json(json!({ "message": "Unauthenticated." }));
+    assert_chirps_unchanged().await;
+}
+
+#[laravel::test(app = create)]
+async fn an_unverified_user_cannot_delete_a_chirp(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+    db::query!("UPDATE users SET email_verified_at = NULL WHERE id = 1")
+        .update()
+        .await
+        .unwrap();
+    let (id, cookie) = php_session(vec![signed_in()]);
+
+    // `verified` answers before the policy, and after the chirp's lookup.
+    for (path, status) in [("/chirps/1", 302), ("/chirps/2", 302), ("/chirps/99", 404)] {
+        let response = app
+            .delete(path)
+            .header("cookie", &cookie)
+            .header("referer", "http://localhost/chirps")
+            .form([("_token", CSRF)])
+            .await;
+        response.assert_status(status);
+        if status == 302 {
+            response.assert_header("location", "http://localhost/verify-email");
+        }
+    }
+    assert_eq!(intended(&id).as_deref(), Some("http://localhost/chirps"));
+
+    app.delete("/chirps/1")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("accept", "application/json")
+        .await
+        .assert_status(403)
+        .assert_exact_json(json!({ "message": "Your email address is not verified." }));
+    assert_chirps_unchanged().await;
+}

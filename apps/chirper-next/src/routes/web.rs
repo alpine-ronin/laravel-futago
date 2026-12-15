@@ -59,6 +59,10 @@ pub fn routes(route: &mut Router) {
         )
         .without_middleware::<PreventRequestForgery>()
         .middleware(legacy_csrf);
+    route
+        .delete("/chirps/{chirp}", chirp::destroy)
+        .without_middleware::<PreventRequestForgery>()
+        .middleware(legacy_csrf);
 
     route
         .fallback(async || laravel::abort(404))
