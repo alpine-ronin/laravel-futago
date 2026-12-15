@@ -121,7 +121,8 @@ pub async fn send_reset_link(email: &str) -> laravel::Result<Status> {
 
 /// `Password::reset` with Breeze's `NewPasswordController` callback: the user by email, the
 /// token row younger than [`EXPIRE_MINUTES`] whose bcrypt hash matches `token`, then the new
-/// bcrypt password, a new 60-character `remember_token` and `updated_at`, and the row deleted.
+/// bcrypt password, a new 60-character `remember_token` and, when the table has it, `updated_at`,
+/// and the row deleted.
 /// The `PasswordReset` event has no listener in Breeze, so nothing else runs.
 ///
 /// # Errors
@@ -149,12 +150,22 @@ pub async fn reset(email: &str, token: &str, password: &str) -> laravel::Result<
 
     let password = laravel::hash::make(password).await?.as_str().to_owned();
     let remember_token = laravel::str::random(60);
-    let updated_at = laravel::now().timestamp();
-    db::query!(
-        "UPDATE users SET password = {password}, remember_token = {remember_token}, updated_at = {updated_at} WHERE email = {email}"
+    db::query!("UPDATE users SET password = {password}, remember_token = {remember_token} WHERE email = {email}")
+        .update()
+        .await?;
+    // Eloquent's `save()` touches `updated_at` only on a model with timestamps; Chirper's `User`
+    // has `$timestamps = false` and no such column.
+    let timestamps: Option<bool> = db::query!(
+        "SELECT true FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'updated_at'"
     )
-    .update()
+    .scalar::<bool>()
     .await?;
+    if timestamps == Some(true) {
+        let updated_at = laravel::now().timestamp();
+        db::query!("UPDATE users SET updated_at = {updated_at} WHERE email = {email}")
+            .update()
+            .await?;
+    }
     db::query!("DELETE FROM password_reset_tokens WHERE email = {email}")
         .delete()
         .await?;
