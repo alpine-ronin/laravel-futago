@@ -1,7 +1,10 @@
 //! The `web` guard's keys in the PHP app's session and cookies (`Illuminate\Auth\SessionGuard`).
 
+use std::future::Future;
+
 use laravel::http::Request;
 
+use crate::identity;
 use crate::legacy_session::{LegacyConfig, LegacySession};
 use crate::php::Value;
 
@@ -30,6 +33,41 @@ pub fn log_in(session: &mut LegacySession, user_id: i64) {
 /// `SessionGuard::clearUserDataFromStorage` for the session.
 pub fn forget_user(session: &mut LegacySession) {
     session.remove(LOGIN_KEY);
+}
+
+/// `SessionGuard::user()`: the proxy's signed identity, else the session's user, else a valid
+/// `remember_web_*` cookie, which signs the user into the session as PHP does. `find` loads the
+/// app's user model by id, as `|id| User::find(id)`; `remember_token` reads its column.
+/// `SessionGuard::check()` is `current_user(..).await?.is_some()`.
+pub async fn current_user<U, F, Fut>(
+    config: &LegacyConfig,
+    session: &mut LegacySession,
+    request: &Request,
+    find: F,
+    remember_token: fn(&U) -> Option<&str>,
+) -> laravel::Result<Option<U>>
+where
+    F: Fn(i64) -> Fut,
+    Fut: Future<Output = laravel::Result<Option<U>>>,
+{
+    if let Ok(id) = identity::user_id(request) {
+        return find(id).await;
+    }
+    if let Some(id) = user_id(session)
+        && let Some(user) = find(id).await?
+    {
+        return Ok(Some(user));
+    }
+    let Some(recaller) = recaller(config, request) else {
+        return Ok(None);
+    };
+    let remembered = find(recaller.id)
+        .await?
+        .filter(|user| recaller.matches(remember_token(user)));
+    if remembered.is_some() {
+        log_in(session, recaller.id);
+    }
+    Ok(remembered)
 }
 
 /// The `remember_web_*` cookie's `id|token|password hash`, when the request has a valid one.

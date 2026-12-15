@@ -4,7 +4,7 @@
 use futago_laravel::identity;
 use futago_laravel::legacy_auth;
 use futago_laravel::legacy_form;
-use futago_laravel::legacy_session::{self, LegacyConfig, LegacySession};
+use futago_laravel::legacy_session::{self, LegacySession};
 use futago_laravel::php;
 use futago_laravel::reset_password::{self, Status};
 use laravel::http::{Redirect, Request};
@@ -50,7 +50,16 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
     let sent = request.parse::<SentFields>()?;
     legacy_form::verify_csrf(config, &session, &request, sent.token.as_ref())?;
 
-    if is_signed_in(config, &mut session, &request).await? {
+    if legacy_auth::current_user(
+        config,
+        &mut session,
+        &request,
+        |id| User::find(id),
+        |user: &User| user.remember_token.as_deref(),
+    )
+    .await?
+    .is_some()
+    {
         let response = Redirect::to(DASHBOARD).into_response();
         return legacy_form::respond(config, session, response, None).await;
     }
@@ -75,33 +84,6 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
         Err(ValidationError::Failed(error)) => return Err(error),
     };
     legacy_form::respond(config, session, redirect.into_response(), None).await
-}
-
-/// `SessionGuard::check()`: the proxy's signed identity, else the session's user, else a valid
-/// `remember_web_*` cookie, which signs the user into the session as PHP does.
-async fn is_signed_in(
-    config: &LegacyConfig,
-    session: &mut LegacySession,
-    request: &Request,
-) -> laravel::Result<bool> {
-    if let Ok(id) = identity::user_id(request) {
-        return Ok(User::find(id).await?.is_some());
-    }
-    if let Some(id) = legacy_auth::user_id(session)
-        && User::find(id).await?.is_some()
-    {
-        return Ok(true);
-    }
-    let Some(recaller) = legacy_auth::recaller(config, request) else {
-        return Ok(false);
-    };
-    let remembered = User::find(recaller.id)
-        .await?
-        .filter(|user| recaller.matches(user.remember_token.as_deref()));
-    if let Some(user) = &remembered {
-        legacy_auth::log_in(session, user.id);
-    }
-    Ok(remembered.is_some())
 }
 
 /// `back()->with('status', ...)`, or `back()->withInput(...)->withErrors(...)`. Not

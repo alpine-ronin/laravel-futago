@@ -719,3 +719,12 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Repeated code: the signed-in user lookup (signed identity, PHP session user, remember cookie) now exists in three forms (`identity::user_id` in `GET /login` and `GET /reset-password/{token}`, `is_signed_in` in `POST /forgot-password`, `current_user` here). Every route left (chirps, profile, dashboard, verify-email) is `auth` and needs it: a `futago_laravel::legacy_auth::current_user` named in the Blade port prompt is the candidate before the next group.
 - Left in Chirper (unmatched on held-out): chirps `GET /chirps`, `POST /chirps`, `GET /chirps/{chirp}/edit`, `PUT|PATCH /chirps/{chirp}`, `DELETE /chirps/{chirp}`; profile `GET|PATCH|DELETE /profile`, `PUT /password`; verification `GET /verify-email`, `GET /verify-email/{id}/{hash}`, `POST /email/verification-notification`; `GET /`, `GET /dashboard`; `GET /storage/{path}` (no phpgraph route node).
 - Checks: workspace build, Clippy, fmt, 204 tests; `chirper-next` Clippy, fmt and 76 tests on `chirper_test`. No `crates/` or `templates/` change, so Ping CRM and RealWorld were not re-run. Env is down.
+
+## Plan 4, Step 5 — Port the third app (session 13, shared `legacy_auth::current_user`)
+
+- By the user's choice (2026-12-15), before the chirps group: `futago_laravel::legacy_auth::current_user` is `SessionGuard::user()` (the proxy's signed identity, else the PHP session's user, else a valid `remember_web_*` cookie, which signs the user into the session). It takes the app's `find` (`|id| User::find(id)`) and a `remember_token` accessor, so each app keeps its own user model; `Auth::check()` is `.is_some()`. `$0`.
+- The five Chirper copies (`current_user` in `authenticated_session.rs` and `confirmable_password.rs`, `is_signed_in` in `new_password.rs`, `password_reset_link.rs` and `registered_user.rs`) now call it: 148 lines removed, 105 added. The Blade port prompt names it and tells the generator not to write its own lookup.
+- No unit test in `futago-laravel`: a `LegacySession` needs its store. It is covered by the 76 `chirper-next` tests and the live replay.
+- Live (fresh `env up`, `replay --allow-writes` held-out): Chirper held-out `34/68` (unchanged), all 12 auth routes still at full parity, coverage `70/79`.
+- Checks: workspace build, Clippy, fmt, tests; `chirper-next` Clippy, fmt and 76 tests on `chirper_test`.
+- Ping CRM held-out `81/81`, RealWorld `58/58` (fresh `env up`, `replay --allow-writes`). Env is down.

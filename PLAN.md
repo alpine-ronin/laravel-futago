@@ -245,6 +245,15 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   Next: the user decides (1) whether to build `futago_laravel::legacy_auth::current_user` first at `$0` (the signed-in
   user lookup now exists in three forms, and every route left is `auth`), and (2) the next group and its cap (the `$25`
   yes covered the auth group only); then `env up` on Chirper and port it.
+- Handoff (session 13, 2026-12-15, spend `$0`, plan total `$16.25` of `$40`): **the user chose (2026-12-15)** (1) to
+  build `futago_laravel::legacy_auth::current_user` first and (2) the chirps group next, **with a `$10` cap** (5
+  routes, about `$7` at `$1.3` per route; stop and ask past `$10`). (1) is done at `$0`: `current_user` (signed
+  identity, PHP session user, remember cookie; app passes `find` and a `remember_token` accessor) replaces the five
+  Chirper copies and is named in the Blade port prompt. Chirper held-out `34/68` unchanged (auth routes all match),
+  Ping CRM `81/81`, RealWorld `58/58`. Details in `FINDINGS.md` "Plan 4, Step 5 (session 13, ...)". Env is down.
+  Next: `env up` on Chirper and `futago port 'GET /chirps'` (the user's yes covers the chirps group up to `$10`), then
+  `POST /chirps`, `GET /chirps/{chirp}/edit`, `PUT|PATCH /chirps/{chirp}`, `DELETE /chirps/{chirp}`; report the spend
+  after `GET /chirps`. Restart the env after each port before replaying.
 
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.

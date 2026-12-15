@@ -75,7 +75,14 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
     let sent = request.parse::<SentFields>()?;
     legacy_form::verify_csrf(config, &session, &request, sent.token.as_ref())?;
 
-    let signed_in = current_user(config, &mut session, &request).await?;
+    let signed_in = legacy_auth::current_user(
+        config,
+        &mut session,
+        &request,
+        |id| GuardUser::find(id),
+        |user: &GuardUser| user.remember_token.as_deref(),
+    )
+    .await?;
     let (redirect, recaller) = if signed_in.is_some() {
         (Redirect::to(DASHBOARD), None)
     } else {
@@ -92,7 +99,15 @@ pub async fn destroy(request: Request) -> laravel::Result<Response> {
     let sent = request.parse::<SentFields>()?;
     legacy_form::verify_csrf(config, &session, &request, sent.token.as_ref())?;
 
-    let Some(mut user) = current_user(config, &mut session, &request).await? else {
+    let Some(mut user) = legacy_auth::current_user(
+        config,
+        &mut session,
+        &request,
+        |id| GuardUser::find(id),
+        |user: &GuardUser| user.remember_token.as_deref(),
+    )
+    .await?
+    else {
         let response = legacy_form::unauthenticated(&mut session, &request, LOGIN)?;
         return legacy_form::respond(config, session, response, None).await;
     };
@@ -115,34 +130,6 @@ pub async fn destroy(request: Request) -> laravel::Result<Response> {
         forgotten,
     )
     .await
-}
-
-/// `SessionGuard::user()`: the proxy's signed identity, else the session's user, else a valid
-/// `remember_web_*` cookie, which signs the user into the session as PHP does.
-async fn current_user(
-    config: &LegacyConfig,
-    session: &mut LegacySession,
-    request: &Request,
-) -> laravel::Result<Option<GuardUser>> {
-    if let Ok(id) = identity::user_id(request) {
-        return GuardUser::find(id).await;
-    }
-    if let Some(id) = legacy_auth::user_id(session)
-        && let Some(user) = GuardUser::find(id).await?
-    {
-        return Ok(Some(user));
-    }
-    let Some(recaller) = legacy_auth::recaller(config, request) else {
-        return Ok(None);
-    };
-    let Some(user) = GuardUser::find(recaller.id).await? else {
-        return Ok(None);
-    };
-    if !recaller.matches(user.remember_token.as_deref()) {
-        return Ok(None);
-    }
-    legacy_auth::log_in(session, user.id);
-    Ok(Some(user))
 }
 
 /// Validation, the rate limiter and `Auth::attempt`: the redirect to answer, with the

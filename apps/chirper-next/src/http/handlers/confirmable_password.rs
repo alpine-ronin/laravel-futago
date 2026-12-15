@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use futago_laravel::identity;
 use futago_laravel::legacy_auth;
 use futago_laravel::legacy_form;
 use futago_laravel::legacy_session::{self, LegacyConfig, LegacySession};
@@ -38,9 +37,15 @@ pub async fn show(request: Request) -> laravel::Result<Response> {
     let config = legacy_session::require_config()?;
     let mut session = LegacySession::start(config, &request).await;
 
-    if current_user(config, &mut session, &request)
-        .await?
-        .is_none()
+    if legacy_auth::current_user(
+        config,
+        &mut session,
+        &request,
+        |id| User::find(id),
+        |user: &User| user.remember_token.as_deref(),
+    )
+    .await?
+    .is_none()
     {
         return guest(config, session, &request).await;
     }
@@ -63,7 +68,15 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
     let sent = request.parse::<SentFields>()?;
     legacy_form::verify_csrf(config, &session, &request, sent.token.as_ref())?;
 
-    let Some(user) = current_user(config, &mut session, &request).await? else {
+    let Some(user) = legacy_auth::current_user(
+        config,
+        &mut session,
+        &request,
+        |id| User::find(id),
+        |user: &User| user.remember_token.as_deref(),
+    )
+    .await?
+    else {
         let response = legacy_form::unauthenticated(&mut session, &request, LOGIN)?;
         if !session.from_cookie() {
             // As in `guest`: the login form is in a Rust session.
@@ -102,33 +115,6 @@ async fn is_password_of(user: &User, password: Option<&Json>) -> bool {
     }
     task::sleep(FAILED_ATTEMPT_TIME.saturating_sub(started.elapsed())).await;
     false
-}
-
-/// `SessionGuard::user()`: the proxy's signed identity, else the session's user, else a valid
-/// `remember_web_*` cookie, which signs the user into the session as PHP does.
-async fn current_user(
-    config: &LegacyConfig,
-    session: &mut LegacySession,
-    request: &Request,
-) -> laravel::Result<Option<User>> {
-    if let Ok(id) = identity::user_id(request) {
-        return User::find(id).await;
-    }
-    if let Some(id) = legacy_auth::user_id(session)
-        && let Some(user) = User::find(id).await?
-    {
-        return Ok(Some(user));
-    }
-    let Some(recaller) = legacy_auth::recaller(config, request) else {
-        return Ok(None);
-    };
-    let remembered = User::find(recaller.id)
-        .await?
-        .filter(|user| recaller.matches(user.remember_token.as_deref()));
-    if let Some(user) = &remembered {
-        legacy_auth::log_in(session, user.id);
-    }
-    Ok(remembered)
 }
 
 /// The `auth` middleware's answer to a guest. Not `legacy_form::unauthenticated`, which is for
