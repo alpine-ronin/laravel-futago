@@ -299,3 +299,267 @@ async fn a_json_guest_gets_a_401(app: Application) {
         .assert_status(401)
         .assert_exact_json(json!({ "message": "Unauthenticated." }));
 }
+
+const PASSWORD: &str = " correct horse ";
+const FORM_URL: &str = "http://localhost/confirm-password";
+
+/// [`create_user_1`], whose password is [`PASSWORD`].
+async fn create_user_1_with_password() {
+    create_user_1().await;
+    let hash = laravel::hash::make(PASSWORD).await.unwrap();
+    let hash = hash.as_str();
+    db::query!("UPDATE users SET password = {hash} WHERE id = 1")
+        .update()
+        .await
+        .unwrap();
+}
+
+fn signed_in() -> (Key, Value) {
+    (Key::from(LOGIN_KEY), Value::Int(1))
+}
+
+fn confirmed_at(session: &Value) -> Option<&Value> {
+    session.get("auth")?.get("password_confirmed_at")
+}
+
+fn intended(session: &Value) -> Option<&str> {
+    session.get("url")?.get("intended")?.as_str()
+}
+
+/// The messages flashed for the password in a PHP session's `ViewErrorBag`.
+fn flashed_errors(session: &Value) -> Vec<&str> {
+    let Some(Value::Object(_, view_bag)) = session.get("errors") else {
+        return Vec::new();
+    };
+    let Some(Value::Object(_, bag)) = view_bag[0].1.get("default") else {
+        return Vec::new();
+    };
+    let messages = bag[0].1.get("password").and_then(Value::as_array);
+    messages
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, message)| message.as_str())
+        .collect()
+}
+
+#[laravel::test(app = create)]
+async fn password_can_be_confirmed(app: Application) {
+    create_user_1_with_password().await;
+    for identity in [Some(SIGNED_USER_1), None] {
+        let auth = Value::Array(vec![(Key::from("kept"), Value::from("value"))]);
+        let (id, cookie) = php_session(vec![signed_in(), (Key::from("auth"), auth)]);
+        let mut request = app.post("/confirm-password").header("cookie", &cookie);
+        if let Some(identity) = identity {
+            request = request.header("X-Futago-Identity", identity);
+        }
+        let before = laravel::now().timestamp().as_second();
+
+        let response = request
+            .form([("_token", CSRF), ("password", PASSWORD)])
+            .await;
+
+        response
+            .assert_status(302)
+            .assert_header("location", "http://localhost/dashboard");
+        assert_eq!(php_session_id(&response).as_ref(), Some(&id));
+        let session = read_php_session(&id);
+        let Some(Value::Int(at)) = confirmed_at(&session) else {
+            panic!("no confirmation time in {session:?}");
+        };
+        assert!((before..=laravel::now().timestamp().as_second()).contains(at));
+        let kept = session.get("auth").and_then(|auth| auth.get("kept"));
+        assert_eq!(kept.and_then(Value::as_str), Some("value"));
+        assert_eq!(session.get("_token").and_then(Value::as_str), Some(CSRF));
+        assert_eq!(session.get(LOGIN_KEY), Some(&Value::Int(1)));
+        assert_eq!(session.get("errors"), None);
+    }
+}
+
+#[laravel::test(app = create)]
+async fn a_confirmed_user_goes_to_the_intended_url_once(app: Application) {
+    create_user_1_with_password().await;
+    let target = "http://localhost/profile?tab=password";
+    let url = Value::Array(vec![(Key::from("intended"), Value::from(target))]);
+    let (id, cookie) = php_session(vec![signed_in(), (Key::from("url"), url)]);
+
+    for location in [target, "http://localhost/dashboard"] {
+        app.post("/confirm-password")
+            .header("cookie", &cookie)
+            .form([("_token", CSRF), ("password", PASSWORD)])
+            .await
+            .assert_status(302)
+            .assert_header("location", location);
+        assert_eq!(intended(&read_php_session(&id)), None);
+    }
+}
+
+#[laravel::test(app = create)]
+async fn password_is_not_confirmed_with_an_invalid_password(app: Application) {
+    create_user_1_with_password().await;
+    let cases = [
+        vec![("_token", CSRF), ("password", "wrong-password")],
+        vec![("_token", CSRF), ("password", PASSWORD.trim())],
+        vec![("_token", CSRF), ("password", "")],
+        vec![("_token", CSRF), ("password[]", PASSWORD)],
+        vec![("_token", CSRF)],
+    ];
+    for form in cases {
+        let url = Value::Array(vec![(Key::from("intended"), Value::from("/profile"))]);
+        let (id, cookie) = php_session(vec![signed_in(), (Key::from("url"), url)]);
+
+        app.post("/confirm-password")
+            .header("cookie", &cookie)
+            .header("referer", FORM_URL)
+            .form(form)
+            .await
+            .assert_status(302)
+            .assert_header("location", FORM_URL);
+
+        let session = read_php_session(&id);
+        assert_eq!(flashed_errors(&session), [WRONG_PASSWORD]);
+        assert_eq!(confirmed_at(&session), None);
+        assert_eq!(intended(&session), Some("/profile"));
+        let old_input = session.get("_old_input").unwrap();
+        assert_eq!(old_input.get("password"), None);
+        assert_eq!(old_input.get("_token").and_then(Value::as_str), Some(CSRF));
+
+        app.get("/confirm-password")
+            .header("cookie", &cookie)
+            .await
+            .assert_ok()
+            .assert_see(&format!("<li>{WRONG_PASSWORD}</li>"));
+    }
+}
+
+#[laravel::test(app = create)]
+async fn the_signed_identity_wins_over_the_user_of_the_session(app: Application) {
+    create_user_1_with_password().await;
+    db::query!(
+        "INSERT INTO users (id, name, email, password) VALUES (2, 'Other', 'two@example.com', 'x')"
+    )
+    .insert()
+    .await
+    .unwrap();
+    let post = |cookie: String| {
+        app.post("/confirm-password")
+            .header("cookie", cookie)
+            .form([("_token", CSRF), ("password", PASSWORD)])
+    };
+
+    let (id, cookie) = php_session(vec![(Key::from(LOGIN_KEY), Value::Int(2))]);
+    post(cookie.clone()).await.assert_status(302);
+    assert_eq!(flashed_errors(&read_php_session(&id)), [WRONG_PASSWORD]);
+    assert_eq!(confirmed_at(&read_php_session(&id)), None);
+
+    post(cookie)
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .await
+        .assert_status(302);
+    assert!(confirmed_at(&read_php_session(&id)).is_some());
+}
+
+#[laravel::test(app = create)]
+async fn a_json_client_gets_a_422_for_a_wrong_password(app: Application) {
+    create_user_1_with_password().await;
+    let (id, cookie) = php_session(vec![signed_in()]);
+
+    app.post("/confirm-password")
+        .header("cookie", &cookie)
+        .header("x-csrf-token", CSRF)
+        .json(json!({ "password": "wrong-password" }))
+        .await
+        .assert_status(422)
+        .assert_exact_json(json!({
+            "message": WRONG_PASSWORD,
+            "errors": { "password": [WRONG_PASSWORD] },
+        }));
+    assert_eq!(confirmed_at(&read_php_session(&id)), None);
+}
+
+#[laravel::test(app = create)]
+async fn a_wrong_csrf_token_is_rejected(app: Application) {
+    create_user_1_with_password().await;
+    let (id, cookie) = php_session(vec![signed_in()]);
+
+    app.post("/confirm-password")
+        .header("cookie", &cookie)
+        .form([("_token", "wrong"), ("password", PASSWORD)])
+        .await
+        .assert_status(419);
+    app.post("/confirm-password")
+        .header("sec-fetch-site", "cross-site")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .form([("password", PASSWORD)])
+        .await
+        .assert_status(419);
+    assert_eq!(confirmed_at(&read_php_session(&id)), None);
+}
+
+#[laravel::test(app = create)]
+async fn a_guest_posting_the_form_is_sent_to_the_login_screen(app: Application) {
+    create_user_1_with_password().await;
+    let forged = SIGNED_USER_1.replacen(".23c6", ".23c7", 1);
+    for identity in [None, Some("1"), Some(forged.as_str())] {
+        let (id, cookie) = php_session(Vec::new());
+        let mut request = app
+            .post("/confirm-password")
+            .header("cookie", &cookie)
+            .header("referer", "http://localhost/chirps");
+        if let Some(identity) = identity {
+            request = request.header("X-Futago-Identity", identity);
+        }
+
+        request
+            .form([("_token", CSRF), ("password", PASSWORD)])
+            .await
+            .assert_status(302)
+            .assert_header("location", "http://localhost/login");
+
+        let session = read_php_session(&id);
+        assert_eq!(intended(&session), Some("http://localhost/chirps"));
+        assert_eq!(confirmed_at(&session), None);
+    }
+
+    let (_, cookie) = php_session(Vec::new());
+    app.post("/confirm-password")
+        .header("cookie", &cookie)
+        .header("x-csrf-token", CSRF)
+        .json(json!({ "password": PASSWORD }))
+        .await
+        .assert_status(401)
+        .assert_exact_json(json!({ "message": "Unauthenticated." }));
+}
+
+#[laravel::test(app = create)]
+async fn posting_the_form_without_a_php_session(app: Application) {
+    create_user_1_with_password().await;
+    let post = |password: &'static str| {
+        app.post("/confirm-password")
+            .header("referer", FORM_URL)
+            .form([("password", password)])
+    };
+
+    let guest = post(PASSWORD).await;
+    guest
+        .assert_status(302)
+        .assert_header("location", "http://localhost/login");
+    assert_eq!(php_session_id(&guest), None);
+
+    let failed = post("wrong-password")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .await;
+    failed
+        .assert_status(302)
+        .assert_header("location", FORM_URL)
+        .assert_invalid(&["password"]);
+    assert_eq!(php_session_id(&failed), None);
+
+    let confirmed = post(PASSWORD)
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .await;
+    confirmed
+        .assert_status(302)
+        .assert_header("location", "http://localhost/dashboard");
+    let session = read_php_session(&php_session_id(&confirmed).unwrap());
+    assert!(confirmed_at(&session).is_some());
+}
