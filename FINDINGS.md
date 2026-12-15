@@ -736,3 +736,10 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Live (fresh `env up`, `replay --allow-writes` held-out): `GET /chirps` `2/2`, behaviour `3/3`; Chirper held-out `36/68` (`52.9 %`, was `34/68`), coverage `70/79`; no other route regressed.
 - Checks: `chirper-next` fmt, Clippy (`-D warnings`), 88 tests on `chirper_test`. No `crates/` or `templates/` change. Env is down.
 
+
+## Plan 4, Step 5 — Port the third app (session 15, `POST /chirps`)
+
+- `futago port 'POST /chirps'`: 1 attempt, `$1.91`, ready, no hand edit (report `.futago/ports/post-chirps-1797331992313532.json`): `chirp::store` (CSRF, `current_user`, `verified`, `ChirpStoreRequest` rules, back with errors), the `ChirpObserver::created` listener and the `ChirpCreated` mail to every other user (sent at once, as PHP's `sync` queue does), `ReceivesMail` on `User`, tests. The mail body is a short HTML rendering of PHP's `MailMessage` lines, not Laravel's markdown mail layout; replay compares responses and rows, not mail, so this is unchecked.
+- Spend: chirps group `$3.80` of the user's `$10` cap; plan total `$20.05` of `$40` (without the interrupted `POST /login` run).
+- Live (fresh `env up`, `replay --allow-writes` held-out): `POST /chirps` `4/4`, behaviour `4/4`; Chirper held-out `40/68` (`58.8 %`, was `36/68`), coverage `70/79`; no other route regressed.
+- Checks: `chirper-next` fmt, Clippy (`-D warnings`), 96 tests on `chirper_test`. No `crates/` or `templates/` change. Env is down.
