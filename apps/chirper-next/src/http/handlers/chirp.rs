@@ -7,7 +7,7 @@ use futago_laravel::legacy_form;
 use futago_laravel::legacy_session::{self, LegacyConfig, LegacySession};
 use futago_laravel::php::{self, Key, Value};
 use laravel::http::{Redirect, Request};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::ValidationError;
 use laravel::view::View;
@@ -24,7 +24,7 @@ const VERIFICATION_NOTICE: &str = "/verify-email";
 /// `Model::$perPage`.
 const PER_PAGE: u64 = 15;
 
-/// The rules of `ChirpStoreRequest`.
+/// The rules of `ChirpStoreRequest` and `ChirpUpdateRequest`.
 #[laravel::input]
 #[validate(anyone)]
 struct ChirpInput {
@@ -37,6 +37,8 @@ struct ChirpInput {
 struct SentFields {
     #[serde(rename = "_token")]
     token: Option<Json>,
+    #[serde(rename = "_method")]
+    method: Option<Json>,
     message: Option<Json>,
 }
 
@@ -124,23 +126,47 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
     .await?;
     let response = match user {
         None => legacy_form::unauthenticated(&mut session, &request, LOGIN)?,
-        Some(user) if user.email_verified_at.is_none() => {
-            if request.expects_json() {
-                laravel::abort!(403, "Your email address is not verified.");
-            }
-            // `verified` redirects as `auth` does, to its own screen.
-            legacy_form::unauthenticated(&mut session, &request, VERIFICATION_NOTICE)?
-        }
+        Some(user) if user.email_verified_at.is_none() => unverified(&mut session, &request)?,
         Some(user) => create_chirp(&mut session, &request, &sent, &user)
             .await?
             .into_response(),
     };
+    finish_write(config, session, response).await
+}
 
-    if !has_php_session(&session) {
-        // As in `index`: the next form is in a Rust session.
-        return Ok(response);
+/// `PUT|PATCH /chirps/{chirp}`: CSRF, `auth`, the chirp, `verified`, `ChirpPolicy::update`,
+/// validation, then the new message.
+pub async fn update(request: Request) -> laravel::Result<Response> {
+    let config = legacy_session::require_config()?;
+    let mut session = LegacySession::start(config, &request).await;
+    let sent = request.parse::<SentFields>()?;
+    legacy_form::verify_csrf(config, &session, &request, sent.token.as_ref())?;
+
+    let Some(user) = legacy_auth::current_user(
+        config,
+        &mut session,
+        &request,
+        |id| User::find(id),
+        |user: &User| user.remember_token.as_deref(),
+    )
+    .await?
+    else {
+        let response = legacy_form::unauthenticated(&mut session, &request, LOGIN)?;
+        return finish_write(config, session, response).await;
+    };
+    let chirp: Chirp = request.model("chirp").await?;
+    if user.email_verified_at.is_none() {
+        let response = unverified(&mut session, &request)?;
+        return finish_write(config, session, response).await;
     }
-    legacy_form::respond(config, session, response, None).await
+    if chirp.creator_id != user.id {
+        laravel::abort!(403, "This action is unauthorized.");
+    }
+
+    let response = update_chirp(&mut session, &request, &sent, chirp)
+        .await?
+        .into_response();
+    finish_write(config, session, response).await
 }
 
 /// Creates the chirp, or sends the form back with its errors.
@@ -152,14 +178,7 @@ async fn create_chirp(
 ) -> laravel::Result<Redirect> {
     let input = match request.validate::<ChirpInput>().await {
         Ok(input) => input,
-        Err(ValidationError::Invalid(errors)) => {
-            let old_input = [
-                ("_token", sent.token.as_ref()),
-                ("message", sent.message.as_ref()),
-            ];
-            return legacy_form::back_with_errors(session, request, &old_input, errors);
-        }
-        Err(ValidationError::Failed(error)) => return Err(error),
+        Err(error) => return back_to_form(session, request, sent, error),
     };
 
     create!(Chirp {
@@ -168,6 +187,67 @@ async fn create_chirp(
     })
     .await?;
     Ok(Redirect::to(CHIRPS))
+}
+
+/// Changes the chirp's message, or sends the form back with its errors.
+async fn update_chirp(
+    session: &mut LegacySession,
+    request: &Request,
+    sent: &SentFields,
+    mut chirp: Chirp,
+) -> laravel::Result<Redirect> {
+    let input = match request.validate::<ChirpInput>().await {
+        Ok(input) => input,
+        Err(error) => return back_to_form(session, request, sent, error),
+    };
+
+    update!(chirp {
+        message: input.message
+    })
+    .await?;
+    Ok(Redirect::to(CHIRPS))
+}
+
+/// Sends an invalid form back with its errors and old input.
+fn back_to_form(
+    session: &mut LegacySession,
+    request: &Request,
+    sent: &SentFields,
+    error: ValidationError,
+) -> laravel::Result<Redirect> {
+    match error {
+        ValidationError::Invalid(errors) => {
+            let old_input = [
+                ("_token", sent.token.as_ref()),
+                ("_method", sent.method.as_ref()),
+                ("message", sent.message.as_ref()),
+            ];
+            legacy_form::back_with_errors(session, request, &old_input, errors)
+        }
+        ValidationError::Failed(error) => Err(error),
+    }
+}
+
+/// The `verified` middleware's answer to an unverified user on a write: it redirects as `auth`
+/// does, to its own screen.
+fn unverified(session: &mut LegacySession, request: &Request) -> laravel::Result<Response> {
+    if request.expects_json() {
+        laravel::abort!(403, "Your email address is not verified.");
+    }
+    legacy_form::unauthenticated(session, request, VERIFICATION_NOTICE)
+}
+
+/// The response to a write, with the PHP session saved when the browser has one.
+async fn finish_write(
+    config: &LegacyConfig,
+    session: LegacySession,
+    response: Response,
+) -> laravel::Result<Response> {
+    if !has_php_session(&session) {
+        // As in `index`: the next form is in a Rust session.
+        return Ok(response);
+    }
+    legacy_form::respond(config, session, response, None).await
 }
 
 /// Whether the browser has a PHP session, or the remember cookie just opened one.

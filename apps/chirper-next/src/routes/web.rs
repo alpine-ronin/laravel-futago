@@ -1,4 +1,5 @@
 use futago_laravel::legacy_session::legacy_csrf;
+use laravel::http::Method;
 use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
@@ -50,6 +51,14 @@ pub fn routes(route: &mut Router) {
         .without_middleware::<PreventRequestForgery>()
         .middleware(legacy_csrf);
     route.get("/chirps/{chirp}/edit", chirp::edit);
+    route
+        .on(
+            &[Method::PUT, Method::PATCH],
+            "/chirps/{chirp}",
+            chirp::update,
+        )
+        .without_middleware::<PreventRequestForgery>()
+        .middleware(legacy_csrf);
 
     route
         .fallback(async || laravel::abort(404))

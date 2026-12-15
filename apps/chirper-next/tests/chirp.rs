@@ -848,3 +848,255 @@ async fn an_unverified_user_cannot_store_a_chirp(app: Application) {
         .assert_exact_json(json!({ "message": "Your email address is not verified." }));
     assert_eq!(stored_chirps().await, []);
 }
+
+/// Asserts that the chirps are still those of `create_chirps`.
+async fn assert_chirps_unchanged() {
+    assert_eq!(
+        stored_chirps().await,
+        [
+            (1, "My <i>chirp</i>".to_owned(), true),
+            (2, "Their chirp".to_owned(), false),
+        ]
+    );
+}
+
+#[laravel::test(app = create)]
+async fn the_edit_form_updates_the_chirp(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+    let notifications = notification::fake();
+    let (id, cookie) = php_session(vec![signed_in()]);
+
+    let response = app
+        .post("/chirps/1")
+        .header("cookie", &cookie)
+        .form([
+            ("_token", CSRF),
+            ("_method", "patch"),
+            ("message", "  New <b>message</b> "),
+            ("creator_id", "2"),
+        ])
+        .await;
+
+    response
+        .assert_status(302)
+        .assert_header("location", "http://localhost/chirps");
+    assert_eq!(php_session_id(&response), Some(id));
+    // Its `updated_at` moved, so the list shows it as edited.
+    assert_eq!(
+        stored_chirps().await,
+        [
+            (1, "New <b>message</b>".to_owned(), false),
+            (2, "Their chirp".to_owned(), false),
+        ]
+    );
+    notifications.assert_nothing_sent();
+}
+
+#[laravel::test(app = create)]
+async fn the_signed_identity_updates_a_chirp_by_put_or_patch(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+
+    for (request, message) in [
+        (app.put("/chirps/1"), "By put"),
+        (app.patch("/chirps/1"), "By patch"),
+    ] {
+        let response = request
+            .header("X-Futago-Identity", SIGNED_USER_1)
+            .form([("message", message)])
+            .await;
+
+        response
+            .assert_status(302)
+            .assert_header("location", "http://localhost/chirps");
+        assert_eq!(php_session_id(&response), None);
+        assert_eq!(stored_chirps().await[0], (1, message.to_owned(), false));
+    }
+}
+
+#[laravel::test(app = create)]
+async fn an_unchanged_message_does_not_mark_the_chirp_as_edited(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+
+    app.put("/chirps/1")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .form([("message", "My <i>chirp</i>")])
+        .await
+        .assert_status(302)
+        .assert_header("location", "http://localhost/chirps");
+
+    assert_chirps_unchanged().await;
+}
+
+#[laravel::test(app = create)]
+async fn an_invalid_update_goes_back_to_the_edit_form(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+    let long = "é".repeat(256);
+    for (message, error) in [
+        ("  ", "The message field is required."),
+        (
+            long.as_str(),
+            "The message field must not be greater than 255 characters.",
+        ),
+    ] {
+        let (id, cookie) = php_session(vec![signed_in()]);
+
+        app.post("/chirps/1")
+            .header("cookie", &cookie)
+            .header("referer", "http://localhost/chirps/1/edit")
+            .form([("_token", CSRF), ("_method", "patch"), ("message", message)])
+            .await
+            .assert_status(302)
+            .assert_header("location", "http://localhost/chirps/1/edit");
+
+        let session = read_php_session(&id);
+        assert_eq!(message_errors(&session), [error]);
+        let old = session.get("_old_input").unwrap();
+        assert_eq!(old.get("_method").and_then(Value::as_str), Some("patch"));
+
+        app.get("/chirps/1/edit")
+            .header("cookie", &cookie)
+            .await
+            .assert_ok()
+            .assert_see(&format!("<li>{error}</li>"));
+    }
+
+    app.put("/chirps/1")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .json(json!({ "message": 5 }))
+        .await
+        .assert_status(422)
+        .assert_exact_json(json!({
+            "message": "The message field must be a string.",
+            "errors": { "message": ["The message field must be a string."] },
+        }));
+    assert_chirps_unchanged().await;
+}
+
+#[laravel::test(app = create)]
+async fn only_the_creator_updates_a_chirp(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+
+    // The policy answers before the validation, and after the chirp's lookup.
+    for (path, message, status) in [
+        ("/chirps/2", "Mine now", 403),
+        ("/chirps/2", "", 403),
+        ("/chirps/99", "Nobody's", 404),
+    ] {
+        app.put(path)
+            .header("X-Futago-Identity", SIGNED_USER_1)
+            .form([("message", message)])
+            .await
+            .assert_status(status);
+    }
+    app.patch("/chirps/2")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .json(json!({ "message": "Mine now" }))
+        .await
+        .assert_status(403)
+        .assert_exact_json(json!({ "message": "This action is unauthorized." }));
+    assert_chirps_unchanged().await;
+}
+
+#[laravel::test(app = create)]
+async fn an_update_with_a_wrong_csrf_token_is_rejected(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+    let (_, cookie) = php_session(vec![signed_in()]);
+
+    app.put("/chirps/1")
+        .header("cookie", &cookie)
+        .form([("_token", "wrong"), ("message", "Hello")])
+        .await
+        .assert_status(419);
+    app.put("/chirps/1")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("sec-fetch-site", "cross-site")
+        .form([("message", "Hello")])
+        .await
+        .assert_status(419);
+    assert_chirps_unchanged().await;
+}
+
+#[laravel::test(app = create)]
+async fn a_guest_cannot_update_a_chirp(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+    let (id, cookie) = php_session(Vec::new());
+
+    // `auth` answers before the chirp's lookup.
+    for path in ["/chirps/1", "/chirps/99"] {
+        app.put(path)
+            .header("cookie", &cookie)
+            .header("referer", "http://localhost/chirps/1/edit")
+            .form([("_token", CSRF), ("message", "Hello")])
+            .await
+            .assert_status(302)
+            .assert_header("location", "http://localhost/login");
+    }
+    assert_eq!(
+        intended(&id).as_deref(),
+        Some("http://localhost/chirps/1/edit")
+    );
+
+    let forged = app
+        .put("/chirps/1")
+        .header(
+            "X-Futago-Identity",
+            SIGNED_USER_1.replacen(".23c6", ".23c7", 1),
+        )
+        .form([("message", "Hello")])
+        .await;
+    forged
+        .assert_status(302)
+        .assert_header("location", "http://localhost/login");
+    assert_eq!(php_session_id(&forged), None);
+
+    app.put("/chirps/1")
+        .json(json!({ "message": "Hello" }))
+        .await
+        .assert_status(401)
+        .assert_exact_json(json!({ "message": "Unauthenticated." }));
+    assert_chirps_unchanged().await;
+}
+
+#[laravel::test(app = create)]
+async fn an_unverified_user_cannot_update_a_chirp(app: Application) {
+    create_tables().await;
+    create_chirps().await;
+    db::query!("UPDATE users SET email_verified_at = NULL WHERE id = 1")
+        .update()
+        .await
+        .unwrap();
+    let (id, cookie) = php_session(vec![signed_in()]);
+
+    // `verified` answers before the policy, and after the chirp's lookup.
+    for (path, status) in [("/chirps/1", 302), ("/chirps/2", 302), ("/chirps/99", 404)] {
+        let response = app
+            .put(path)
+            .header("cookie", &cookie)
+            .header("referer", "http://localhost/chirps/1/edit")
+            .form([("_token", CSRF), ("message", "Hello")])
+            .await;
+        response.assert_status(status);
+        if status == 302 {
+            response.assert_header("location", "http://localhost/verify-email");
+        }
+    }
+    assert_eq!(
+        intended(&id).as_deref(),
+        Some("http://localhost/chirps/1/edit")
+    );
+
+    app.put("/chirps/1")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .json(json!({ "message": "Hello" }))
+        .await
+        .assert_status(403)
+        .assert_exact_json(json!({ "message": "Your email address is not verified." }));
+    assert_chirps_unchanged().await;
+}
