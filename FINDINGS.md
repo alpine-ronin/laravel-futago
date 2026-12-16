@@ -809,3 +809,11 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Spend: last-routes group `$3.02` of the user's `$9` cap; plan total `$31.88` of `$40`.
 - Live (fresh `env up` after the port, `replay --split held-out --allow-writes`, `futago score`): `GET /verify-email/{id}/{hash}` `3/3`, behaviour `2/3` (uncovered: `auth` permits a signed user); Chirper held-out `63/68` (`92.6 %`), coverage `70/79`; no other route regressed. Misses: `GET /` (`0/2`), `GET /dashboard` (`0/1`), `POST /email/verification-notification` (`0/2`).
 - Checks: `chirper-next` fmt, Clippy (`-D warnings`), 179 tests on `chirper_test`. No `crates/` or `templates/` change.
+
+## Plan 4, Step 5 — Port the third app (session 25, `POST /email/verification-notification`)
+
+- `futago port 'POST /email/verification-notification'`: 1 attempt, `$1.03`, ready, no hand edit (report `.futago/ports/post-email-verification-notification-1797416483720839.json`): the `EmailVerificationNotificationController::store` handler in `email_verification_notification.rs` (CSRF, `auth` on the PHP session, `throttle:6,1` on Laravel's key shared with `GET /verify-email/{id}/{hash}`, a verified user sent to `intended(route('dashboard'))`, else `verify_email::send` and back with `status=verification-link-sent`), the route, 8 tests.
+- Generator note (tool gap, not fixed): the rate-limit helpers (`sha1_hex`, `too_many_attempts`, `add_limit_headers`) are copied from the private ones in `verify_email.rs`, because the port's scope cannot touch that file. They belong in `futago_laravel` next to `RateLimiter`; a candidate for Step 6's "left for a fourth app".
+- Spend: last-routes group `$4.05` of the user's `$9` cap; plan total `$32.91` of `$40`.
+- Live (fresh `env up` after the port, `replay --split held-out --allow-writes`, `futago score`): `POST /email/verification-notification` `2/2`, behaviour `3/3`; Chirper held-out `65/68` (`95.6 %`, above the `95 %` target), coverage `70/79`; no other route regressed. Misses: `GET /` (`0/2`), `GET /dashboard` (`0/1`).
+- Checks: `chirper-next` fmt, Clippy (`-D warnings`), 187 tests on `chirper_test`. No `crates/` or `templates/` change.

@@ -335,6 +335,13 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   /email/verification-notification'`, then `GET /`, `GET /dashboard` (about `$1`–`2.1` each, `$5.98` left in the `$9`
   cap); `95 %` needs 2 more of the 5 missing records. Restart the env after each port before replaying.
 
+- Handoff (session 25, 2026-12-16, spend `$1.03`, plan total `$32.91` of `$40`, last-routes group `$4.05` of `$9`):
+  `POST /email/verification-notification` ported in 1 attempt, no hand edit, `2/2` held-out. Chirper held-out `65/68`
+  (`95.6 %`, past the `95 %` target), coverage `70/79`. The port copied `verify_email.rs`'s private rate-limit helpers
+  (a `futago_laravel` gap, noted in `FINDINGS.md` "Plan 4, Step 5 (session 25, ...)"). Env is down. Step 5 is not done
+  until all portable routes are ported. Next: `env up` on Chirper and `futago port 'GET /dashboard'`, then `GET /`
+  (about `$1`–`2` each, `$4.95` left in the `$9` cap). Restart the env after each port before replaying.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least
