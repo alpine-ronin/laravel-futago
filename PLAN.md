@@ -328,6 +328,13 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   `GET /dashboard` (about `$1`–`1.8` each, within the `$9` cap). Restart the env after each port before replaying;
   the totals come from `futago score`.
 
+- Handoff (session 24, 2026-12-16, spend `$2.09`, plan total `$31.88` of `$40`, last-routes group `$3.02` of `$9`):
+  `GET /verify-email/{id}/{hash}` ported in 2 attempts (attempt 1 failed only the handler-name convention check), no
+  hand edit, `3/3` held-out. Chirper held-out `63/68` (`92.6 %`), coverage `70/79`. Details in `FINDINGS.md` "Plan 4,
+  Step 5 (session 24, ...)". Env is down. Next: `env up` on Chirper and `futago port 'POST
+  /email/verification-notification'`, then `GET /`, `GET /dashboard` (about `$1`–`2.1` each, `$5.98` left in the `$9`
+  cap); `95 %` needs 2 more of the 5 missing records. Restart the env after each port before replaying.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least

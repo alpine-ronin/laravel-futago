@@ -802,3 +802,10 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Spend: last-routes group `$0.93` of the user's `$9` cap; plan total `$29.79` of `$40`.
 - Live (fresh `env up` after the port, `replay --split held-out --allow-writes`, `futago score`): `GET /verify-email` `2/2`, behaviour `3/3`; Chirper held-out `60/68` (`88.2 %`; `GET /storage/{path}` kept on PHP and out of parity), coverage `70/79`; no other route regressed. Misses: `GET /` (`0/2`), `GET /dashboard` (`0/1`), `GET /verify-email/{id}/{hash}` (`0/3`), `POST /email/verification-notification` (`0/2`).
 - Checks: `chirper-next` fmt, Clippy (`-D warnings`), 166 tests on `chirper_test`. No `crates/` or `templates/` change.
+
+## Plan 4, Step 5 — Port the third app (session 24, `GET /verify-email/{id}/{hash}`)
+
+- `futago port 'GET /verify-email/{id}/{hash}'`: 2 attempts, `$2.09` (`$1.66` + `$0.43`), ready, no hand edit (report `.futago/ports/get-verify-email-id-hash-1797415459791579.json`). Attempt 1 failed only the conventions check (generator): the public handler was named `verify`, which is not a Laravel resource action; attempt 2 renamed it `verify_email::update` and changed nothing else. The handler runs `auth` on the PHP session, `throttle:6,1` with Laravel's limiter key and headers (plus an `errors/429.html` view), `signed` (signature over the URL and its sorted query) and `EmailVerificationRequest::authorize` (`id` and `sha1(email)`), then sets `email_verified_at`.
+- Spend: last-routes group `$3.02` of the user's `$9` cap; plan total `$31.88` of `$40`.
+- Live (fresh `env up` after the port, `replay --split held-out --allow-writes`, `futago score`): `GET /verify-email/{id}/{hash}` `3/3`, behaviour `2/3` (uncovered: `auth` permits a signed user); Chirper held-out `63/68` (`92.6 %`), coverage `70/79`; no other route regressed. Misses: `GET /` (`0/2`), `GET /dashboard` (`0/1`), `POST /email/verification-notification` (`0/2`).
+- Checks: `chirper-next` fmt, Clippy (`-D warnings`), 179 tests on `chirper_test`. No `crates/` or `templates/` change.
