@@ -368,5 +368,9 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   `70/79`; Ping CRM `81/81`, coverage `122/139`; RealWorld `58/58`, coverage `77/79`. Chirper cost `$1.42` per route
   (RealWorld `$1.47`), 21 of 25 routes unedited, 4 small hand edits. `FINDINGS.md` "Plan 4, Step 6" has the comparison
   table, active time (not timed; about 26 h by commit spans) and the list left for a fourth app. Checks pass (205
-  workspace tests). Env is down. Next: the user decides whether to archive Plan 4 to `docs/plans/04-*.md` and write
-  Plan 5 (fourth app needs a new budget: `$4.57` left).
+  workspace tests). Env is down.
+- Decision (the user, 2026-12-16): go on with a fourth app to prove the pipeline runs unattended. Next session: archive
+  Plan 4 to `docs/plans/04-third-app.md` and write Plan 5: first close the gaps listed in `FINDINGS.md` "Plan 4, Step
+  6" (`$0`), then a fourth app (larger, 50+ routes, with features the first three lacked: uploads, queued jobs,
+  Livewire or API resources) ported with the tool frozen, measuring routes at parity and hand work. The fourth app's
+  port budget is still to be set by the user (about `$70` for 50 routes at `$1.4`).
