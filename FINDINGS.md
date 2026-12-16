@@ -787,3 +787,10 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Spend: profile group `$4.44` of the user's `$7` cap; plan total `$27.35` of `$40` (without the interrupted `POST /login` run).
 - Live (fresh `env up` after the port, `replay --split held-out --allow-writes`): `PUT /password` `2/2`, behaviour `3/3`; Chirper held-out `56/68` (`82.4 %`, was `54/68`), coverage `70/79`; no other route regressed.
 - Checks: `chirper-next` fmt, Clippy (`-D warnings`), 146 tests on `chirper_test`. No `crates/` or `templates/` change. Env is down.
+
+## Plan 4, Step 5 — Port the third app (session 22, `DELETE /profile`)
+
+- `futago port 'DELETE /profile'`: 1 attempt, `$1.51`, ready, no hand edit (report `.futago/ports/delete-profile-1797406049261864.json`): the destroy handler in `profile.rs` (legacy CSRF, `auth`, `required` password checked against the stored hash, errors in the `userDeletion` bag, logout with the remember cookie forgotten, user deleted, session invalidated and token regenerated, redirect to `/`), the route, tests.
+- Spend: profile group `$5.95` of the user's `$7` cap (group done: 4 routes, all at full held-out parity); plan total `$28.86` of `$40` (without the interrupted `POST /login` run).
+- Live (fresh `env up` after the port, `replay --split held-out --allow-writes`): `DELETE /profile` `2/2`, behaviour `3/3`; Chirper held-out `58/68` (`85.3 %`, was `56/68`), coverage `70/79`; no other route regressed. Every ported route is at full parity; the misses are the unported routes `GET /` (`0/2`), `GET /dashboard` (`0/1`), `GET /verify-email` (`0/2`), `GET /verify-email/{id}/{hash}` (`0/3`), `POST /email/verification-notification` (`0/2`) and `GET /storage/{path}` (`0/1`).
+- Checks: `chirper-next` fmt, Clippy (`-D warnings`), 155 tests on `chirper_test`. No `crates/` or `templates/` change. Env is down.

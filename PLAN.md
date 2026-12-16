@@ -310,6 +310,15 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   `futago port 'DELETE /profile'` (about `$1.1`–`1.8`, within the `$7` cap: `$2.56` left; it ends the profile group),
   then restart the env before replaying. Test DB URL: `postgres://pingcrm:pingcrm@127.0.0.1:5432/chirper_test`.
 
+- Handoff (session 22, 2026-12-16, spend `$1.51`, plan total `$28.86` of `$40`, profile group `$5.95` of `$7`):
+  `DELETE /profile` ported in 1 attempt, no hand edit, `2/2` held-out. **Profile group done** (4 routes, all at full
+  held-out parity). Chirper held-out `58/68` (`85.3 %`), coverage `70/79`. Details in `FINDINGS.md` "Plan 4, Step 5
+  (session 22, ...)". Env is down. Left: 5 routes (verify-email group: `GET /verify-email`, `GET
+  /verify-email/{id}/{hash}`, `POST /email/verification-notification`; plus `GET /`, `GET /dashboard`) and `GET
+  /storage/{path}`; at about `$1.5` per route about `$7.5`, with `$11.14` of the plan budget left. Reaching `95 %`
+  needs most of them (10 misses on 68). Next: the user picks the next group and its cap (the `$7` yes covered the
+  profile group only); then `env up` on Chirper and port it, restarting the env after each port before replaying.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least
