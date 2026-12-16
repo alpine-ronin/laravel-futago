@@ -6,10 +6,11 @@ use futago_laravel::legacy_auth;
 use futago_laravel::legacy_form;
 use futago_laravel::legacy_session::{self, LegacyConfig, LegacySession};
 use futago_laravel::php::{self, Key, Value};
+use laravel::hash;
 use laravel::http::{Redirect, Request};
 use laravel::model::update;
 use laravel::prelude::*;
-use laravel::validation::{Rule, Rules, ValidatesRequest, ValidationError};
+use laravel::validation::{InvalidInput, Rule, Rules, ValidatesRequest, ValidationError};
 use serde_json::Value as Json;
 
 use crate::models::User;
@@ -18,6 +19,8 @@ use crate::models::User;
 const LOGIN: &str = "/login";
 /// `route('profile.edit')`.
 const PROFILE: &str = "/profile";
+/// The bag of `validateWithBag`, whose errors open the deletion modal.
+const DELETION_BAG: &str = "userDeletion";
 
 /// The rules of `ProfileUpdateRequest`.
 #[laravel::input]
@@ -44,6 +47,15 @@ impl ValidatesRequest for ProfileInput {
         let unique = Rule::unique(User::email).ignore(id);
         Ok(rules.field("email", [Rule::from(unique)]))
     }
+}
+
+/// The rules of `ProfileController::destroy`, but `current_password`: laravel-rust's rule doesn't
+/// know the PHP session's user. [`refuse_deletion`] checks it.
+#[laravel::input]
+#[validate(anyone)]
+struct DeletionInput {
+    #[validate(required)]
+    password: String,
 }
 
 /// The fields read before validation, of any type: the CSRF field and the old input.
@@ -158,6 +170,117 @@ async fn update_profile(
     }
     session.flash("status", "profile-updated".into());
     Ok(redirect)
+}
+
+/// `DELETE /profile`: CSRF, `auth`, the password, `Auth::logout()`, then the account's deletion,
+/// `session()->invalidate()`, `regenerateToken()` and `Redirect::to('/')`.
+pub async fn destroy(request: Request) -> laravel::Result<Response> {
+    let config = legacy_session::require_config()?;
+    let mut session = LegacySession::start(config, &request).await;
+    let sent = request.parse::<SentFields>()?;
+    legacy_form::verify_csrf(config, &session, &request, sent.token.as_ref())?;
+
+    let Some(user) = legacy_auth::current_user(
+        config,
+        &mut session,
+        &request,
+        |id| User::find(id),
+        |user: &User| user.remember_token.as_deref(),
+    )
+    .await?
+    else {
+        let response = legacy_form::unauthenticated(&mut session, &request, LOGIN)?;
+        return refuse_write(config, session, response).await;
+    };
+    if let Some(redirect) = refuse_deletion(&mut session, &request, &sent, &user).await? {
+        return refuse_write(config, session, redirect.into_response()).await;
+    }
+
+    legacy_auth::forget_user(&mut session);
+    let forgotten = config
+        .request_cookie(&request, legacy_auth::RECALLER_COOKIE)
+        .map(|_| config.forget_cookie(legacy_auth::RECALLER_COOKIE));
+    let response = match delete_account(user).await {
+        Ok(()) => {
+            session.invalidate();
+            session.regenerate_token();
+            Redirect::to("/").into_response()
+        }
+        // The chirps' foreign key refuses to delete their creator. As in PHP, the user is already
+        // signed out then, so the session is saved with the error.
+        Err(error) => error.into_response(),
+    };
+    legacy_form::respond(config, session, response, forgotten).await
+}
+
+/// Answers a refused deletion, saving the PHP session if the browser has one.
+async fn refuse_write(
+    config: &LegacyConfig,
+    session: LegacySession,
+    response: Response,
+) -> laravel::Result<Response> {
+    if !has_php_session(&session) {
+        // As in `edit`: the next form is in a Rust session.
+        return Ok(response);
+    }
+    legacy_form::respond(config, session, response, None).await
+}
+
+/// `validateWithBag('userDeletion', ...)`: the redirect back to the form, unless the password is
+/// the user's.
+async fn refuse_deletion(
+    session: &mut LegacySession,
+    request: &Request,
+    sent: &SentFields,
+    user: &User,
+) -> laravel::Result<Option<Redirect>> {
+    let errors = match request.validate::<DeletionInput>().await {
+        Ok(input) if hash::check(&input.password, user.password.as_str()).await => return Ok(None),
+        Ok(_) => InvalidInput::new().with("password", "The password is incorrect."),
+        Err(ValidationError::Invalid(errors)) => errors,
+        Err(ValidationError::Failed(error)) => return Err(error),
+    };
+    let old_input = [
+        ("_token", sent.token.as_ref()),
+        ("_method", sent.method.as_ref()),
+    ];
+    let errors = errors.for_form(DELETION_BAG);
+    let redirect = legacy_form::back_with_errors(session, request, &old_input, errors)?;
+    name_error_bag(session);
+    Ok(Some(redirect))
+}
+
+/// `SessionGuard::logout`'s new remember token, which outlives a refused deletion, then
+/// `$user->delete()`.
+async fn delete_account(mut user: User) -> laravel::Result<()> {
+    if user
+        .remember_token
+        .as_deref()
+        .is_some_and(|token| !token.is_empty())
+    {
+        update!(user {
+            remember_token: Some(laravel::str::random(60)),
+        })
+        .await?;
+    }
+    user.delete().await?;
+    Ok(())
+}
+
+/// Moves the errors `legacy_form::back_with_errors` just flashed from the `default` bag, the only
+/// one it knows, to [`DELETION_BAG`].
+fn name_error_bag(session: &mut LegacySession) {
+    let Some(Value::Object(class, mut properties)) = session.get("errors").cloned() else {
+        return;
+    };
+    for (_, bags) in &mut properties {
+        if let Value::Array(bags) = bags {
+            for (name, _) in bags {
+                *name = Key::from(DELETION_BAG);
+            }
+        }
+    }
+    session.put("errors", Value::Object(class, properties));
 }
 
 /// Whether the browser has a PHP session, or the remember cookie just opened one.

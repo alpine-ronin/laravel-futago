@@ -55,6 +55,10 @@ pub fn routes(route: &mut Router) {
         .patch("/profile", profile::update)
         .without_middleware::<PreventRequestForgery>()
         .middleware(legacy_csrf);
+    route
+        .delete("/profile", profile::destroy)
+        .without_middleware::<PreventRequestForgery>()
+        .middleware(legacy_csrf);
 
     route.get("/chirps", chirp::index);
     route

@@ -5,6 +5,7 @@ use futago_laravel::legacy_auth::{LOGIN_KEY, RECALLER_COOKIE};
 use futago_laravel::legacy_session::{self, LegacyConfig};
 use futago_laravel::php::{self, Key, Value};
 use laravel::db;
+use laravel::hash;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::json;
@@ -809,6 +810,297 @@ async fn a_guest_cannot_update_a_profile(app: Application) {
 
     app.patch("/profile")
         .json(json!({ "name": "Test User", "email": "test@example.com" }))
+        .await
+        .assert_status(401)
+        .assert_exact_json(json!({ "message": "Unauthenticated." }));
+    assert_users_unchanged().await;
+}
+
+/// With spaces around, which must not be trimmed.
+const PASSWORD: &str = " my password ";
+
+/// The users of `create_users`, whose password is [`PASSWORD`].
+async fn create_users_with_password() {
+    create_users().await;
+    let hash = hash::make(PASSWORD).await.unwrap();
+    let hash = hash.as_str();
+    db::query!("UPDATE users SET password = {hash}")
+        .update()
+        .await
+        .unwrap();
+}
+
+fn deletion_form(password: &str) -> [(&str, &str); 3] {
+    [
+        ("_token", CSRF),
+        ("_method", "delete"),
+        ("password", password),
+    ]
+}
+
+/// Asserts that only the user with this email is left.
+async fn assert_only_user_left(email: &str) {
+    let users = stored_users().await;
+    let emails: Vec<_> = users.iter().map(|(_, email, _)| email.as_str()).collect();
+    assert_eq!(emails, [email]);
+}
+
+/// Whether the response deletes the `remember_web_*` cookie.
+fn forgets_recaller(response: &TestResponse) -> bool {
+    let cookies = response.headers().get_all("set-cookie");
+    cookies.iter().any(|line| {
+        let line = line.to_str().unwrap();
+        line.starts_with(RECALLER_COOKIE) && line.contains("Max-Age=0")
+    })
+}
+
+#[laravel::test(app = create)]
+async fn user_can_delete_their_account(app: Application) {
+    create_users_with_password().await;
+    let (id, cookie) = php_session(vec![
+        signed_in(),
+        (Key::from("cart"), Value::from("dropped")),
+    ]);
+
+    let response = app
+        .post("/profile")
+        .header("cookie", &cookie)
+        .header("referer", "http://localhost/profile")
+        .form(deletion_form(PASSWORD))
+        .await;
+
+    response
+        .assert_status(302)
+        .assert_header("location", "http://localhost");
+    assert!(!forgets_recaller(&response));
+    assert_only_user_left("two@example.com").await;
+
+    let new_id = php_session_id(&response).unwrap();
+    assert_ne!(new_id, id);
+    assert!(!php_config().sessions().join(&id).exists());
+    let session = read_php_session(&new_id);
+    for key in [LOGIN_KEY, "cart", "errors", "status"] {
+        assert_eq!(session.get(key), None, "{key}");
+    }
+    let token = session.get("_token").and_then(Value::as_str).unwrap();
+    assert_ne!(token, CSRF);
+}
+
+#[laravel::test(app = create)]
+async fn a_wrong_password_goes_back_to_the_open_modal(app: Application) {
+    const REQUIRED: &str = "The password field is required.";
+    const INCORRECT: &str = "The password is incorrect.";
+    create_users_with_password().await;
+    for (password, error) in [
+        ("wrong-password", INCORRECT),
+        (PASSWORD.trim(), INCORRECT),
+        ("", REQUIRED),
+        ("   ", REQUIRED),
+    ] {
+        let (id, cookie) = php_session(vec![signed_in()]);
+
+        let response = app
+            .post("/profile")
+            .header("cookie", &cookie)
+            .header("referer", "http://localhost/profile?tab=delete")
+            .form(deletion_form(password))
+            .await;
+
+        response
+            .assert_status(302)
+            .assert_header("location", "http://localhost/profile?tab=delete");
+        assert_eq!(php_session_id(&response), Some(id.clone()));
+        let session = read_php_session(&id);
+        assert_eq!(
+            session.get("errors"),
+            Some(&view_error_bag(&[("userDeletion", "password", error)]))
+        );
+        assert_eq!(
+            session.get("_old_input"),
+            Some(&Value::Array(vec![
+                (Key::from("_token"), Value::from(CSRF)),
+                (Key::from("_method"), Value::from("delete")),
+            ]))
+        );
+        assert_eq!(session.get(LOGIN_KEY), Some(&Value::Int(1)));
+
+        app.get("/profile")
+            .header("cookie", &cookie)
+            .await
+            .assert_ok()
+            .assert_see_in_order(&["show: true,", &format!("<li>{error}</li>")]);
+    }
+    assert_users_unchanged().await;
+}
+
+#[laravel::test(app = create)]
+async fn the_signed_identity_deletes_its_own_account(app: Application) {
+    create_users_with_password().await;
+    let (_, cookie) = php_session(vec![(Key::from(LOGIN_KEY), Value::Int(2))]);
+
+    app.delete("/profile")
+        .header("cookie", &cookie)
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .form(deletion_form(PASSWORD))
+        .await
+        .assert_status(302)
+        .assert_header("location", "http://localhost");
+
+    assert_only_user_left("two@example.com").await;
+}
+
+#[laravel::test(app = create)]
+async fn the_signed_identity_deletes_its_account_without_a_php_session(app: Application) {
+    create_users_with_password().await;
+    let delete = |password: &'static str| {
+        app.delete("/profile")
+            .header("X-Futago-Identity", SIGNED_USER_1)
+            .header("referer", "http://localhost/profile")
+            .form([("password", password)])
+    };
+
+    let refused = delete("wrong-password").await;
+    refused
+        .assert_status(302)
+        .assert_header("location", "http://localhost/profile");
+    assert_eq!(php_session_id(&refused), None);
+    assert_users_unchanged().await;
+
+    delete(PASSWORD)
+        .await
+        .assert_status(302)
+        .assert_header("location", "http://localhost");
+    assert_only_user_left("two@example.com").await;
+}
+
+#[laravel::test(app = create)]
+async fn deleting_a_remembered_users_account_forgets_the_cookie(app: Application) {
+    create_users_with_password().await;
+    let recaller = php_config().encrypt_cookie(RECALLER_COOKIE, "1|remember-token|x");
+
+    let response = app
+        .delete("/profile")
+        .header("cookie", format!("{RECALLER_COOKIE}={recaller}"))
+        .form(deletion_form(PASSWORD))
+        .await;
+
+    response
+        .assert_status(302)
+        .assert_header("location", "http://localhost");
+    assert!(forgets_recaller(&response));
+    let session = read_php_session(&php_session_id(&response).unwrap());
+    assert_eq!(session.get(LOGIN_KEY), None);
+    assert_only_user_left("two@example.com").await;
+}
+
+/// The chirps' foreign key has no cascade: PHP answers 500, after `Auth::logout()`. The failed
+/// query aborts the test's transaction, so the users can't be read afterwards.
+#[laravel::test(app = create)]
+async fn deleting_a_user_with_chirps_fails_and_signs_them_out(app: Application) {
+    create_users_with_password().await;
+    db::default_connection()
+        .unwrap()
+        .schema()
+        .create("chirps", |table| {
+            table.id();
+            table.foreign_id("creator_id").references("users");
+            table.string("message");
+            table.timestamps();
+        })
+        .await
+        .unwrap();
+    db::query!("INSERT INTO chirps (creator_id, message) VALUES (1, 'Mine')")
+        .insert()
+        .await
+        .unwrap();
+    let (id, cookie) = php_session(vec![signed_in()]);
+
+    let response = app
+        .delete("/profile")
+        .header("cookie", &cookie)
+        .form(deletion_form(PASSWORD))
+        .await;
+
+    response.assert_status(500);
+    assert_eq!(php_session_id(&response), Some(id.clone()));
+    let session = read_php_session(&id);
+    assert_eq!(session.get(LOGIN_KEY), None);
+    assert_eq!(session.get("_token").and_then(Value::as_str), Some(CSRF));
+}
+
+#[laravel::test(app = create)]
+async fn a_json_client_gets_the_deletion_errors_as_a_422(app: Application) {
+    create_users_with_password().await;
+    let (id, cookie) = php_session(vec![signed_in()]);
+
+    app.delete("/profile")
+        .header("cookie", &cookie)
+        .header("x-csrf-token", CSRF)
+        .json(json!({ "password": "wrong-password" }))
+        .await
+        .assert_status(422)
+        .assert_exact_json(json!({
+            "message": "The password is incorrect.",
+            "errors": { "password": ["The password is incorrect."] },
+        }));
+    assert_eq!(read_php_session(&id).get("errors"), None);
+    assert_users_unchanged().await;
+}
+
+#[laravel::test(app = create)]
+async fn an_account_deletion_with_a_wrong_csrf_token_is_rejected(app: Application) {
+    create_users_with_password().await;
+    let (_, cookie) = php_session(vec![signed_in()]);
+
+    app.delete("/profile")
+        .header("cookie", &cookie)
+        .form([("_token", "wrong"), ("password", PASSWORD)])
+        .await
+        .assert_status(419);
+    app.delete("/profile")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("sec-fetch-site", "cross-site")
+        .form([("password", PASSWORD)])
+        .await
+        .assert_status(419);
+    assert_users_unchanged().await;
+}
+
+#[laravel::test(app = create)]
+async fn a_guest_cannot_delete_an_account(app: Application) {
+    create_users_with_password().await;
+    let forged = SIGNED_USER_1.replacen(".23c6", ".23c7", 1);
+    let (id, cookie) = php_session(Vec::new());
+
+    // `auth` answers before the validation.
+    app.delete("/profile")
+        .header("cookie", &cookie)
+        .header("X-Futago-Identity", &forged)
+        .header("referer", "http://localhost/profile")
+        .form(deletion_form(""))
+        .await
+        .assert_status(302)
+        .assert_header("location", "http://localhost/login");
+    let session = read_php_session(&id);
+    assert_eq!(session.get("errors"), None);
+    let intended = session.get("url").and_then(|url| url.get("intended"));
+    assert_eq!(
+        intended.and_then(Value::as_str),
+        Some("http://localhost/profile")
+    );
+
+    let without_session = app
+        .delete("/profile")
+        .header("X-Futago-Identity", &forged)
+        .form(deletion_form(PASSWORD))
+        .await;
+    without_session
+        .assert_status(302)
+        .assert_header("location", "http://localhost/login");
+    assert_eq!(php_session_id(&without_session), None);
+
+    app.delete("/profile")
+        .json(json!({ "password": PASSWORD }))
         .await
         .assert_status(401)
         .assert_exact_json(json!({ "message": "Unauthenticated." }));
