@@ -4,8 +4,8 @@ use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    authenticated_session, chirp, confirmable_password, new_password, password_reset_link, profile,
-    registered_user,
+    authenticated_session, chirp, confirmable_password, new_password, password,
+    password_reset_link, profile, registered_user,
 };
 
 pub fn routes(route: &mut Router) {
@@ -42,6 +42,11 @@ pub fn routes(route: &mut Router) {
     route.get("/confirm-password", confirmable_password::show);
     route
         .post("/confirm-password", confirmable_password::store)
+        .without_middleware::<PreventRequestForgery>()
+        .middleware(legacy_csrf);
+
+    route
+        .put("/password", password::update)
         .without_middleware::<PreventRequestForgery>()
         .middleware(legacy_csrf);
 
