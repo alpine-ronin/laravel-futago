@@ -235,6 +235,8 @@ fn route_scope(
                 .map(snake_case)
                 .filter(|resource| !resource.is_empty())
         })
+        // The site root has no segment to name its handler after: Laravel's `/` page is the home page.
+        .or_else(|| (route_path.trim_matches('/').is_empty()).then(|| "home".to_owned()))
         .context("could not derive a resource name for the PHP route")?;
     let action = analysis
         .handler
@@ -1355,6 +1357,22 @@ class ExampleController
                 &"apps/next/resources/js/pages/AuthenticatedSession/Create.tsx".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn names_the_root_closure_handler_home() {
+        let mut analysis = route_analysis("GET /", "", "");
+        analysis.controller = None;
+        analysis.handler = None;
+
+        let paths = route_scope(&project_root(), &AppConfig::default(), &analysis)
+            .expect("derive scope")
+            .into_iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>();
+
+        assert!(paths.contains(&"apps/next/src/http/handlers/home.rs".to_owned()));
+        assert!(paths.contains(&"apps/next/tests/home.rs".to_owned()));
     }
 
     #[test]
