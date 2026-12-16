@@ -4,6 +4,7 @@ pub mod confirmable_password;
 pub mod dashboard;
 pub mod email_verification_notification;
 pub mod email_verification_prompt;
+pub mod home;
 pub mod new_password;
 pub mod password;
 pub mod password_reset_link;

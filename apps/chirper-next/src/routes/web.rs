@@ -5,12 +5,14 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     authenticated_session, chirp, confirmable_password, dashboard, email_verification_notification,
-    email_verification_prompt, new_password, password, password_reset_link, profile,
+    email_verification_prompt, home, new_password, password, password_reset_link, profile,
     registered_user, verify_email,
 };
 
 pub fn routes(route: &mut Router) {
     futago_laravel::routes(route);
+
+    route.get("/", home::show);
 
     route.get("/dashboard", dashboard::show);
 
