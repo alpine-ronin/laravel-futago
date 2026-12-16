@@ -817,3 +817,10 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Spend: last-routes group `$4.05` of the user's `$9` cap; plan total `$32.91` of `$40`.
 - Live (fresh `env up` after the port, `replay --split held-out --allow-writes`, `futago score`): `POST /email/verification-notification` `2/2`, behaviour `3/3`; Chirper held-out `65/68` (`95.6 %`, above the `95 %` target), coverage `70/79`; no other route regressed. Misses: `GET /` (`0/2`), `GET /dashboard` (`0/1`).
 - Checks: `chirper-next` fmt, Clippy (`-D warnings`), 187 tests on `chirper_test`. No `crates/` or `templates/` change.
+
+## Plan 4, Step 5 — Port the third app (session 26, `GET /dashboard`)
+
+- `futago port 'GET /dashboard'`: 1 attempt, `$0.90`, ready, no hand edit (report `.futago/ports/get-dashboard-1797423787009471.json`): the `/dashboard` closure as `dashboard::show` in `dashboard.rs` (`auth` on the PHP session through `futago_laravel::legacy_auth::current_user`, `verified` sending to `route('verification.notice')`, then the page), the `dashboard.html` MiniJinja view, the route, 9 tests.
+- Spend: last-routes group `$4.95` of the user's `$9` cap; plan total `$33.81` of `$40`.
+- Live (fresh `env up` after the port, `replay --split held-out --allow-writes`, `futago score`): `GET /dashboard` `1/1`, behaviour `1/1`; Chirper held-out `66/68` (`97.1 %`), coverage `70/79`; no other route regressed. Miss left: `GET /` (`0/2`).
+- Checks: `chirper-next` fmt, Clippy (`-D warnings`), 196 tests on `chirper_test` (`DATABASE_URL` and `FUTAGO_TEST_DATABASE_URL` set to it; without them the tests fail on "database connection `pgsql` isn't defined"). No `crates/` or `templates/` change.

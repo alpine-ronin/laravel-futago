@@ -342,6 +342,13 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   until all portable routes are ported. Next: `env up` on Chirper and `futago port 'GET /dashboard'`, then `GET /`
   (about `$1`–`2` each, `$4.95` left in the `$9` cap). Restart the env after each port before replaying.
 
+- Handoff (session 26, 2026-12-16, spend `$0.90`, plan total `$33.81` of `$40`, last-routes group `$4.95` of `$9`):
+  `GET /dashboard` ported in 1 attempt, no hand edit, `1/1` held-out. Chirper held-out `66/68` (`97.1 %`), coverage
+  `70/79`. Details in `FINDINGS.md` "Plan 4, Step 5 (session 26, ...)". Env is down. Next: ask the user's yes, then
+  `env up` on Chirper and `futago port 'GET /'` (about `$1`–`2`, `$4.05` left in the `$9` cap), the last portable
+  route; restart the env after the port before replaying. App tests need `DATABASE_URL` and
+  `FUTAGO_TEST_DATABASE_URL` on `chirper_test`.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least
