@@ -363,4 +363,10 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   `95 %`; Ping CRM `81/81` and RealWorld routes `56/56` still hold; `FINDINGS.md` records parity, coverage, spend per
   route against RealWorld's `$1.47`, the number and kind of hand fixes against RealWorld's, active time, and what is
   left for a fourth app.
-- Handoff:
+- Handoff (session 28, 2026-12-16, spend `$0`, plan total `$35.43` of `$40`): **Step 6 done, Plan 4 done.** Fresh
+  `env up` and held-out `replay --allow-writes` + `score`: Chirper `68/68` (`100 %`), Chirper routes `67/67`, coverage
+  `70/79`; Ping CRM `81/81`, coverage `122/139`; RealWorld `58/58`, coverage `77/79`. Chirper cost `$1.42` per route
+  (RealWorld `$1.47`), 21 of 25 routes unedited, 4 small hand edits. `FINDINGS.md` "Plan 4, Step 6" has the comparison
+  table, active time (not timed; about 26 h by commit spans) and the list left for a fourth app. Checks pass (205
+  workspace tests). Env is down. Next: the user decides whether to archive Plan 4 to `docs/plans/04-*.md` and write
+  Plan 5 (fourth app needs a new budget: `$4.57` left).
