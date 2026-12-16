@@ -349,6 +349,14 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   route; restart the env after the port before replaying. App tests need `DATABASE_URL` and
   `FUTAGO_TEST_DATABASE_URL` on `chirper_test`.
 
+- Handoff (session 27, 2026-12-16, spend `$1.62`, plan total `$35.43` of `$40`, last-routes group `$6.57` of `$9`):
+  `futago port` now names the site root's handler `home` (tool gap, `$0`, `crates/futago-cli/src/port.rs`). `GET /`
+  ported in 1 attempt with one hand edit (dark SVG `<path>` tags end with `/>` in PHP; generator cause). **Step 5
+  done**: every portable Chirper route ported, held-out `68/68` (`100 %`), coverage `70/79`; Ping CRM `81/81` and
+  RealWorld `58/58` still hold. Details in `FINDINGS.md` "Plan 4, Step 5 (session 27, ...)". Env is down. Next: Step
+  6, starting with a fresh `env up` on Chirper, replay and score, then the comparison with RealWorld in `FINDINGS.md`
+  (`$0`, no port run). Never pipe `replay --allow-writes` into `head`: write it to a file.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least
