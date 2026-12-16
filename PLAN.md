@@ -319,6 +319,15 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   needs most of them (10 misses on 68). Next: the user picks the next group and its cap (the `$7` yes covered the
   profile group only); then `env up` on Chirper and port it, restarting the env after each port before replaying.
 
+- Handoff (session 23, 2026-12-16, spend `$0.93`, plan total `$29.79` of `$40`, last-routes group `$0.93` of `$9`):
+  **the user chose (2026-12-16) the last five routes with a `$9` cap** (`GET /verify-email`, `GET
+  /verify-email/{id}/{hash}`, `POST /email/verification-notification`, `GET /`, `GET /dashboard`; stop and ask past
+  `$9`). `GET /verify-email` ported in 1 attempt, no hand edit, `2/2` held-out. Chirper held-out `60/68` (`88.2 %`),
+  coverage `70/79`. Details in `FINDINGS.md` "Plan 4, Step 5 (session 23, ...)". Env is down. Next: `env up` on
+  Chirper and `futago port 'GET /verify-email/{id}/{hash}'`, then `POST /email/verification-notification`, `GET /`,
+  `GET /dashboard` (about `$1`–`1.8` each, within the `$9` cap). Restart the env after each port before replaying;
+  the totals come from `futago score`.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least

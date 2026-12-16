@@ -794,3 +794,11 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Spend: profile group `$5.95` of the user's `$7` cap (group done: 4 routes, all at full held-out parity); plan total `$28.86` of `$40` (without the interrupted `POST /login` run).
 - Live (fresh `env up` after the port, `replay --split held-out --allow-writes`): `DELETE /profile` `2/2`, behaviour `3/3`; Chirper held-out `58/68` (`85.3 %`, was `56/68`), coverage `70/79`; no other route regressed. Every ported route is at full parity; the misses are the unported routes `GET /` (`0/2`), `GET /dashboard` (`0/1`), `GET /verify-email` (`0/2`), `GET /verify-email/{id}/{hash}` (`0/3`), `POST /email/verification-notification` (`0/2`) and `GET /storage/{path}` (`0/1`).
 - Checks: `chirper-next` fmt, Clippy (`-D warnings`), 155 tests on `chirper_test`. No `crates/` or `templates/` change. Env is down.
+
+## Plan 4, Step 5 — Port the third app (session 23, `GET /verify-email`)
+
+- The user chose (2026-12-16) the last five routes next (verify-email group, `GET /`, `GET /dashboard`) with a `$9` cap.
+- `futago port 'GET /verify-email'`: 1 attempt, `$0.93`, ready, no hand edit (report `.futago/ports/get-verify-email-1797410362404186.json`): the `EmailVerificationPromptController` handler in `email_verification_prompt.rs` (`auth` on the PHP session, a guest redirected to `/login` with the intended URL, a verified user sent to `redirect()->intended(route('dashboard'))`, else the screen with the PHP session's CSRF token and flashed status), the `auth/verify_email.html` view, the route, tests.
+- Spend: last-routes group `$0.93` of the user's `$9` cap; plan total `$29.79` of `$40`.
+- Live (fresh `env up` after the port, `replay --split held-out --allow-writes`, `futago score`): `GET /verify-email` `2/2`, behaviour `3/3`; Chirper held-out `60/68` (`88.2 %`; `GET /storage/{path}` kept on PHP and out of parity), coverage `70/79`; no other route regressed. Misses: `GET /` (`0/2`), `GET /dashboard` (`0/1`), `GET /verify-email/{id}/{hash}` (`0/3`), `POST /email/verification-notification` (`0/2`).
+- Checks: `chirper-next` fmt, Clippy (`-D warnings`), 166 tests on `chirper_test`. No `crates/` or `templates/` change.
