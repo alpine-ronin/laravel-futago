@@ -4,8 +4,9 @@ use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    authenticated_session, chirp, confirmable_password, email_verification_prompt, new_password,
-    password, password_reset_link, profile, registered_user, verify_email,
+    authenticated_session, chirp, confirmable_password, email_verification_notification,
+    email_verification_prompt, new_password, password, password_reset_link, profile,
+    registered_user, verify_email,
 };
 
 pub fn routes(route: &mut Router) {
@@ -41,6 +42,13 @@ pub fn routes(route: &mut Router) {
 
     route.get("/verify-email", email_verification_prompt::show);
     route.get("/verify-email/{id}/{hash}", verify_email::update);
+    route
+        .post(
+            "/email/verification-notification",
+            email_verification_notification::store,
+        )
+        .without_middleware::<PreventRequestForgery>()
+        .middleware(legacy_csrf);
 
     route.get("/confirm-password", confirmable_password::show);
     route
