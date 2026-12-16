@@ -780,3 +780,10 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Spend: profile group `$2.94` of the user's `$7` cap; plan total `$25.85` of `$40` (without the interrupted `POST /login` run).
 - Live (fresh `env up` after the port, `replay --split held-out --allow-writes`): `PATCH /profile` `4/4`, behaviour `4/4`; Chirper held-out `54/68` (`79.4 %`, was `50/68`), coverage `70/79`; no other route regressed.
 - Checks: `chirper-next` fmt, Clippy (`-D warnings`), 137 tests on `chirper_test`. No `crates/` or `templates/` change. Env is down.
+
+## Plan 4, Step 5 — Port the third app (session 21, `PUT /password`)
+
+- `futago port 'PUT /password'`: 1 attempt, `$1.50`, ready, no hand edit (report `.futago/ports/put-password-1797405559575306.json`): the update handler in `password.rs` (legacy CSRF, `auth`, `current_password` checked against the stored hash, `required|password|confirmed` rules, errors moved into the `updatePassword` bag of `validateWithBag`, back with `status=password-updated`), the route, tests.
+- Spend: profile group `$4.44` of the user's `$7` cap; plan total `$27.35` of `$40` (without the interrupted `POST /login` run).
+- Live (fresh `env up` after the port, `replay --split held-out --allow-writes`): `PUT /password` `2/2`, behaviour `3/3`; Chirper held-out `56/68` (`82.4 %`, was `54/68`), coverage `70/79`; no other route regressed.
+- Checks: `chirper-next` fmt, Clippy (`-D warnings`), 146 tests on `chirper_test`. No `crates/` or `templates/` change. Env is down.

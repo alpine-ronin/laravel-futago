@@ -304,6 +304,12 @@ work is left. `FINDINGS.md` "Plan 3, Step 7 — RealWorld result" is the startin
   `DATABASE_URL` and `FUTAGO_TEST_DATABASE_URL` set to the compose `chirper_test`. `futago port` replaces the
   session's kekkai scope: widen it back to `PLAN.md` and `FINDINGS.md` before writing the handoff.
 
+- Handoff (session 21, 2026-12-16, spend `$1.50`, plan total `$27.35` of `$40`, profile group `$4.44` of `$7`):
+  `PUT /password` ported in 1 attempt, no hand edit, `2/2` held-out. Chirper held-out `56/68` (`82.4 %`), coverage
+  `70/79`. Details in `FINDINGS.md` "Plan 4, Step 5 (session 21, ...)". Env is down. Next: `env up` on Chirper and
+  `futago port 'DELETE /profile'` (about `$1.1`–`1.8`, within the `$7` cap: `$2.56` left; it ends the profile group),
+  then restart the env before replaying. Test DB URL: `postgres://pingcrm:pingcrm@127.0.0.1:5432/chirper_test`.
+
 ## Step 6: Result
 - Goal: measure and record the third app and compare it with RealWorld.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` give the third app at least
