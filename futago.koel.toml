@@ -992,62 +992,77 @@ mode = "legacy"
 [[routes]]
 pattern = "POST /log-viewer/api/clear-cache-all"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "POST /log-viewer/api/delete-multiple-files"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "GET|HEAD /log-viewer/api/files"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "DELETE /log-viewer/api/files/{fileIdentifier}"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "POST /log-viewer/api/files/{fileIdentifier}/clear-cache"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "GET|HEAD /log-viewer/api/files/{fileIdentifier}/download"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "GET|HEAD /log-viewer/api/files/{fileIdentifier}/download/request"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "GET|HEAD /log-viewer/api/folders"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "DELETE /log-viewer/api/folders/{folderIdentifier}"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "POST /log-viewer/api/folders/{folderIdentifier}/clear-cache"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "GET|HEAD /log-viewer/api/folders/{folderIdentifier}/download"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "GET|HEAD /log-viewer/api/folders/{folderIdentifier}/download/request"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "GET|HEAD /log-viewer/api/hosts"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "GET|HEAD /log-viewer/api/logs"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "GET|HEAD /log-viewer/{view?}"
 mode = "legacy"
+keep_legacy = true
 
 [[routes]]
 pattern = "GET|HEAD /manifest-remote.json"

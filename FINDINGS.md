@@ -905,3 +905,8 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Port estimate against the budget: 114 portable routes × `$1.42` ≈ **`$162`** of the `$290` budget. The 92 raw-SQL routes are blocked by assess, so `futago port` refuses them unless their decision changes.
 - Regression after the tool changes (each after the previous `env down`, corpora unchanged, held-out `replay --allow-writes`, `score`): Ping CRM `82/82`, `123/139`; RealWorld `58/58`, `77/79`; Chirper `75/76`, `84/85`. Ports `8001`/`8002` free afterwards.
 - Checks: workspace build, Clippy (`-D warnings`), fmt, tests (215 pass, 1 new: string-key SQL; the route-list test also covers the Subsonic pattern).
+
+## Plan 5, Step 4 — Port koel, unattended
+
+- Decisions (user, 2026-12-17): the 15 `/log-viewer/*` routes are `keep_legacy` (`futago.koel.toml`); the 92 raw-SQL routes stay blocked.
+- Order: `futago plan` order restricted to the 114 portable routes, reads first by coupling, then writes. Group 1 (approved, about `$23`): the 16 reads with coupling ≤ 1, from `GET /api/ping` to `GET /dropbox/authorize/{key}`.
