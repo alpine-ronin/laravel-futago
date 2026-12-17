@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8014",
+  "target": "/api/artists/99999999/albums/99999999",
+  "user_id": 1,
+  "status": 500,
+  "content_type": "application/json",
+  "body": "req-97f7853dc08901b6.json.body"
+}

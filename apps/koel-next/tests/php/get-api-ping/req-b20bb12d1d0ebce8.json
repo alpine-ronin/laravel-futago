@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8014",
+  "target": "/api/ping",
+  "user_id": 1,
+  "status": 200,
+  "content_type": "text/html; charset=utf-8",
+  "body": "req-b20bb12d1d0ebce8.html"
+}

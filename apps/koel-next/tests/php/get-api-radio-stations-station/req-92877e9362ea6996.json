@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8014",
+  "target": "/api/radio/stations/99999999",
+  "user_id": 1,
+  "status": 500,
+  "content_type": "application/json",
+  "body": "req-92877e9362ea6996.json.body"
+}

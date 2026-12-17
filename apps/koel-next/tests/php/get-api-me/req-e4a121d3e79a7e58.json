@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8014",
+  "target": "/api/me",
+  "user_id": 1,
+  "status": 200,
+  "content_type": "application/json",
+  "body": "req-e4a121d3e79a7e58.json.body"
+}

@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8014",
+  "target": "/auth/google/redirect",
+  "user_id": 1,
+  "status": 302,
+  "content_type": "text/html; charset=utf-8",
+  "body": "req-a8b4e52fb948a718.html"
+}

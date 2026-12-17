@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8014",
+  "target": "/api/playlist-folders/1/playlists",
+  "user_id": null,
+  "status": 401,
+  "content_type": "application/json",
+  "body": "req-1e50eb91f4a8129a.json.body"
+}
