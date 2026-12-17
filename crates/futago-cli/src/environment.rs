@@ -920,7 +920,8 @@ pub(crate) fn database_exists(root: &Path, database: &str) -> anyhow::Result<boo
 }
 
 /// `table.column` of the seeded rows with the given ids, read from the source database. The caller
-/// validates the names (`[app] route_keys`); ids are numbers.
+/// validates the names (`[app] route_keys`); ids are numbers. A table keyed by a UUID or ULID has
+/// no row `1`: there an id is the row's rank in primary-key order (`1` is the first row).
 pub(crate) fn seeded_column(
     root: &Path,
     app: &AppConfig,
@@ -933,10 +934,18 @@ pub(crate) fn seeded_column(
         .map(u64::to_string)
         .collect::<Vec<_>>()
         .join(", ");
+    let key_type = psql(
+        root,
+        &app.database,
+        &format!(
+            "SELECT data_type FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = '{table}' AND column_name = 'id'"
+        ),
+    )?;
     let output = psql(
         root,
         &app.database,
-        &format!("SELECT id, {column} FROM {table} WHERE id IN ({ids})"),
+        &seeded_column_sql(table, column, &ids, &key_type),
     )?;
     Ok(output
         .lines()
@@ -945,6 +954,17 @@ pub(crate) fn seeded_column(
             Some((id.parse().ok()?, value.to_owned()))
         })
         .collect())
+}
+
+fn seeded_column_sql(table: &str, column: &str, ids: &str, key_type: &str) -> String {
+    if matches!(key_type, "integer" | "bigint" | "smallint") {
+        format!("SELECT id, {column} FROM {table} WHERE id IN ({ids})")
+    } else {
+        format!(
+            "SELECT seeded_rank, {column} FROM (SELECT row_number() OVER (ORDER BY id) AS seeded_rank, {column} \
+             FROM {table}) ranked WHERE seeded_rank IN ({ids})"
+        )
+    }
 }
 
 /// Lowest id of a `table` row whose `parent_column` holds `parent_id`.
@@ -1024,7 +1044,24 @@ fn flag_env(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_schema_dump, find_cargo, legacy_env, process_group_of, set_env_line};
+    use super::{
+        clean_schema_dump, find_cargo, legacy_env, process_group_of, seeded_column_sql,
+        set_env_line,
+    };
+
+    #[test]
+    fn seeded_rows_of_a_string_keyed_table_are_ranked_by_primary_key() {
+        assert_eq!(
+            seeded_column_sql("articles", "slug", "1, 2", "bigint"),
+            "SELECT id, slug FROM articles WHERE id IN (1, 2)"
+        );
+        let sql = seeded_column_sql("songs", "id", "1, 2", "character varying");
+        assert!(
+            sql.contains("row_number() OVER (ORDER BY id) AS seeded_rank"),
+            "{sql}"
+        );
+        assert!(sql.ends_with("WHERE seeded_rank IN (1, 2)"), "{sql}");
+    }
 
     #[test]
     fn finds_cargo_off_path_or_names_it_when_missing() {

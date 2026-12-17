@@ -89,6 +89,20 @@ and measures how many routes reach parity with no hand edit.
 - Done when: the user's choice and budget are recorded in `FINDINGS.md`; the PHP side answers its corpus under `env
   up`; baseline held-out and coverage recorded with the port estimate against the budget; the `plan5-freeze` tag
   exists and `git diff plan5-freeze -- crates templates scripts` is empty. Spend `$0`.
+- Handoff (2026-12-17): done, spend `$0` (plan total `$0`). Fourth app **koel** (MIT, Laravel 13, Vue SPA over a
+  JSON API, Sanctum), user's choice after solidtime was dropped (UUID users; the tool keys users by `u64`); **budget
+  `$290`**; Chirper `caller()` gap left open (baseline `75/76`). Before the freeze: `seeded_column` ranks rows of
+  UUID/ULID tables, `routes sync` leaves out the 51 Subsonic `/rest/x{format?}` routes (PHP serves them). Setup:
+  `scripts/setup-koel.sh` (`:8014`, image `futago-koel`, seed patch with one Sanctum token per user),
+  `futago.koel.toml` (38 packages `port`), `apps/koel-next` scaffolded. Env commands need
+  `FUTAGO_CONFIG=futago.koel.toml FUTAGO_ENV_LEGACY_IMAGE=futago-koel`, and `FUTAGO_ENV_REFRESH_TEMPLATE=1` after any
+  reseed (the corpus binds the seeded UUIDs). Assess `114/207` portable (92 blocked by `DB::raw` in koel's builders,
+  `GET /` unresolved); estimate `114 × $1.42 ≈ $162`. Baseline held-out `32/664` (`4.8 %`), coverage `590/784`
+  (`75.3 %`); 15 requests fail on both upstreams (to explain in Step 4). Ping CRM `82/82`, RealWorld `58/58`, Chirper
+  `75/76` held. Details in `FINDINGS.md` "Plan 5, Step 3". Tagged `plan5-freeze`. Next: Step 4, first action: `futago
+  plan` on koel to order the 114 portable routes into groups, then `futago port <route> --dry-run` on the first group
+  and ask the user's yes on its estimate. Open for the user in Step 4: `keep_legacy` for the `/log-viewer/*` routes
+  `score` proposes, and whether the 92 raw-SQL routes stay blocked.
 
 ## Step 4: Port the fourth app, unattended
 - Goal: measure how far the frozen pipeline gets with no help.

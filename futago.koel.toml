@@ -1,0 +1,1078 @@
+# Fourth app of Plan 5 Step 3: koel (Laravel 13, Vue SPA over a JSON API), set up by scripts/setup-koel.sh.
+# Use with FUTAGO_CONFIG=futago.koel.toml: every futago command then reads the [app] below.
+
+[app]
+name = "koel"
+legacy = "apps/koel-legacy"
+next = "apps/koel-next"
+database = "koel"
+test_database = "koel_test"
+ready_path = "/api/ping"
+check_tables = ["users", "artists", "albums", "songs", "playlists", "radio_stations"]
+# Sanctum tokens in a header, no Laravel session: the proxy identity secret does not apply.
+identity = false
+# HOME=/tmp: tinker (replay tokens) needs a writable psysh config directory.
+php_command = ["docker", "exec", "-e", "HOME=/tmp", "futago-koel-legacy", "php"]
+corpus = ".futago/koel/corpus"
+frontend = "json"
+routes_file = "src/routes/api.rs"
+auth = "bearer"
+# Sanctum token the seeder gives each user (`futago-<id>`, in the env's copies too): read, not created.
+token_command = 'App\Models\User::findOrFail({user_id})->tokens()->where("name", "futago")->value("id")."|futago-{user_id}"'
+token_header = "Authorization: Bearer {token}"
+# UUID/ULID-keyed models: probes use the 1st (train) and 2nd (held-out) seeded row in key order.
+route_keys = { album = "albums.id", artist = "artists.id", song = "songs.id", playlist = "playlists.id", radioStation = "radio_stations.id" }
+# Writes the policies guard run as the record's owner, and as another user to probe the `403`.
+owner_keys = { album = "albums.user_id", artist = "artists.user_id", song = "songs.owner_id", radioStation = "radio_stations.user_id" }
+# UserFactory sets `password = secret` for every seeded user (hashed cast).
+seeded_login = { email = "users.email", password = "secret" }
+
+[upstreams]
+legacy = "http://127.0.0.1:8014"
+next = "http://127.0.0.1:8015"
+
+# Decision per non-portable package (user, 2026-12-17): assess links none of them to a route; `port`
+# unblocks every route, and a route that needs one is recorded as failed in Step 4.
+[[packages]]
+name = "algolia/algoliasearch-client-php"
+decision = "port"
+
+[[packages]]
+name = "enshrined/svg-sanitize"
+decision = "port"
+
+[[packages]]
+name = "ezyang/htmlpurifier"
+decision = "port"
+
+[[packages]]
+name = "fileeye/mimemap"
+decision = "port"
+
+[[packages]]
+name = "http-interop/http-factory-guzzle"
+decision = "port"
+
+[[packages]]
+name = "intervention/image"
+decision = "port"
+
+[[packages]]
+name = "james-heinrich/getid3"
+decision = "port"
+
+[[packages]]
+name = "jaybizzle/crawler-detect"
+decision = "port"
+
+[[packages]]
+name = "jwilsson/spotify-web-api-php"
+decision = "port"
+
+[[packages]]
+name = "laravel/ai"
+decision = "port"
+
+[[packages]]
+name = "laravel/helpers"
+decision = "port"
+
+[[packages]]
+name = "laravel/nightwatch"
+decision = "port"
+
+[[packages]]
+name = "laravel/passkeys"
+decision = "port"
+
+[[packages]]
+name = "laravel/prompts"
+decision = "port"
+
+[[packages]]
+name = "laravel/reverb"
+decision = "port"
+
+[[packages]]
+name = "laravel/scout"
+decision = "port"
+
+[[packages]]
+name = "laravel/socialite"
+decision = "port"
+
+[[packages]]
+name = "laravel/ui"
+decision = "port"
+
+[[packages]]
+name = "league/flysystem-aws-s3-v3"
+decision = "port"
+
+[[packages]]
+name = "league/flysystem-sftp-v3"
+decision = "port"
+
+[[packages]]
+name = "league/flysystem-webdav"
+decision = "port"
+
+[[packages]]
+name = "meilisearch/meilisearch-php"
+decision = "port"
+
+[[packages]]
+name = "mlocati/ip-lib"
+decision = "port"
+
+[[packages]]
+name = "nunomaduro/collision"
+decision = "port"
+
+[[packages]]
+name = "owen-it/laravel-auditing"
+decision = "port"
+
+[[packages]]
+name = "phanan/poddle"
+decision = "port"
+
+[[packages]]
+name = "predis/predis"
+decision = "port"
+
+[[packages]]
+name = "pusher/pusher-php-server"
+decision = "port"
+
+[[packages]]
+name = "robthree/twofactorauth"
+decision = "port"
+
+[[packages]]
+name = "saloonphp/laravel-plugin"
+decision = "port"
+
+[[packages]]
+name = "saloonphp/saloon"
+decision = "port"
+
+[[packages]]
+name = "sentry/sentry-laravel"
+decision = "port"
+
+[[packages]]
+name = "spatie/flysystem-dropbox"
+decision = "port"
+
+[[packages]]
+name = "spatie/laravel-permission"
+decision = "port"
+
+[[packages]]
+name = "spatie/laravel-ray"
+decision = "port"
+
+[[packages]]
+name = "teamtnt/laravel-scout-tntsearch-driver"
+decision = "port"
+
+[[packages]]
+name = "tiben/crontab-manager"
+decision = "port"
+
+[[packages]]
+name = "webmozart/assert"
+decision = "port"
+
+[[routes]]
+pattern = "GET|HEAD /"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/ai/prompt"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/album/{album}/thumbnail"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/albums"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/albums"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/albums/random"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/albums/{album}"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT|PATCH /api/albums/{album}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/albums/{album}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/albums/{album}/information"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/albums/{album}/rating"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/albums/{album}/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/albums/{album}/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/albums/{album}/songs/{song}"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT|PATCH /api/albums/{album}/songs/{song}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/albums/{album}/songs/{song}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/albums/{album}/thumbnail"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/artists"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/artists"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/artists/random"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/artists/{artist}"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT|PATCH /api/artists/{artist}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/artists/{artist}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/artists/{artist}/albums"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/artists/{artist}/albums"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/artists/{artist}/albums/{album}"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT|PATCH /api/artists/{artist}/albums/{album}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/artists/{artist}/albums/{album}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/artists/{artist}/events"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/artists/{artist}/information"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/artists/{artist}/rating"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/artists/{artist}/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/artists/{artist}/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/artists/{artist}/songs/{song}"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT|PATCH /api/artists/{artist}/songs/{song}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/artists/{artist}/songs/{song}"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/broadcasting/auth"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/browse/folders"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/browse/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/data"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/demo/credits"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/duplicate-uploads"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/duplicate-uploads"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/duplicate-uploads"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/duplicate-uploads/{duplicateUpload}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/duplicate-uploads/{duplicateUpload}"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/email-change/confirm/{user}"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/embed-options"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/embeds/resolve"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/embeds/{embed}/{options}"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/favorites"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/favorites"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/favorites/move"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/favorites/toggle"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/forgot-password"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/genres"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/genres/{genre?}/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/genres/{genre?}/songs/queue"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/genres/{genre}"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/interaction/batch/like"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/interaction/batch/unlike"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/interaction/like"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/interaction/play"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/invitations"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/invitations"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/invitations"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/invitations/accept"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/lastfm/authorization-url"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/lastfm/disconnect"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/lastfm/session-key"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/licenses/activate"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/listenbrainz/token"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/listenbrainz/token"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/me"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/me"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/me"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/me"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/me/equalizer-presets"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/me/equalizer-presets/{id}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/me/library-statistics"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/me/listening-statistics"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/me/otp"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/me/passkey-login"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/me/passkey-login-options"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/me/passkeys"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/me/passkeys"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/me/passkeys/confirmation-options"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/me/passkeys/registration-options"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/me/passkeys/{passkey}"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/me/password"
+mode = "legacy"
+
+[[routes]]
+pattern = "PATCH /api/me/preferences"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/me/sessions/others"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/me/subsonic-api-key/regenerate"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/me/two-factor"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/me/two-factor"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/me/two-factor-challenge"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/me/two-factor/confirm"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/me/two-factor/recovery-codes"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/one-time-token"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/os/s3/song"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/os/s3/song"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/overview"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/ping"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/playlist-folders"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/playlist-folders"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/playlist-folders/{playlistFolder}/playlists"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/playlist-folders/{playlist_folder}"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT|PATCH /api/playlist-folders/{playlist_folder}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/playlist-folders/{playlist_folder}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/playlist-folders/{playlist_folder}/playlists"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/playlist-folders/{playlist_folder}/playlists"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/playlist-folders/{playlist_folder}/playlists/{playlist}"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT|PATCH /api/playlist-folders/{playlist_folder}/playlists/{playlist}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/playlists"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/playlists"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/playlists/collaborators/accept"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/playlists/{playlist}"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT|PATCH /api/playlists/{playlist}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/playlists/{playlist}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/playlists/{playlist}/collaborators"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/playlists/{playlist}/collaborators"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/playlists/{playlist}/collaborators/invite"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/playlists/{playlist}/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/playlists/{playlist}/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/playlists/{playlist}/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/playlists/{playlist}/songs/move"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/playlists/{playlist}/songs/{song}"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT|PATCH /api/playlists/{playlist}/songs/{song}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/podcasts"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/podcasts"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/podcasts/{podcast}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/podcasts/{podcast}/episodes"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/podcasts/{podcast}/rating"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/podcasts/{podcast}/subscriptions"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/queue/fetch"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/queue/playback-status"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/queue/state"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/queue/state"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/radio/stations"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/radio/stations"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/radio/stations/{radioStation}/now-playing"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/radio/stations/{radioStation}/stream-url"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/radio/stations/{station}"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT|PATCH /api/radio/stations/{station}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/radio/stations/{station}"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/reset-password"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/search"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/search/albums"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/search/artists"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/search/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/settings/ai"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/settings/branding"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/settings/media-path"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/settings/youtube"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/songs/by-folders"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/songs/by-ids"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/songs/favorite"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/songs/favorites"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/songs/hidden"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/songs/hide"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/songs/in-folder"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/songs/privatize"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/songs/publicize"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/songs/recently-played"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/songs/unhide"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/songs/{song}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/songs/{song}/download-url"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/songs/{song}/play-url"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT /api/songs/{song}/rating"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/songs/{song}/scrobble"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/songs/{song}/waveform"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/themes"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/themes"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/themes/{theme}"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/upload"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/upload/complete"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/upload/presign"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/user"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/user"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT|PATCH /api/user/{user}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/user/{user}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/users"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /api/users"
+mode = "legacy"
+
+[[routes]]
+pattern = "PUT|PATCH /api/users/{user}"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /api/users/{user}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /api/youtube/search/song/{song}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /auth/google/callback"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /auth/google/redirect"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /auth/oidc/callback"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /auth/oidc/redirect"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|POST|HEAD /broadcasting/auth"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /demo/new-session"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /download/songs"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /dropbox/authorize/{key}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /embeds/{embed}/stream/{song}/{options}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /itunes/song/{album}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /lastfm/callback"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /log-viewer/api/clear-cache-all"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /log-viewer/api/delete-multiple-files"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /log-viewer/api/files"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /log-viewer/api/files/{fileIdentifier}"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /log-viewer/api/files/{fileIdentifier}/clear-cache"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /log-viewer/api/files/{fileIdentifier}/download"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /log-viewer/api/files/{fileIdentifier}/download/request"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /log-viewer/api/folders"
+mode = "legacy"
+
+[[routes]]
+pattern = "DELETE /log-viewer/api/folders/{folderIdentifier}"
+mode = "legacy"
+
+[[routes]]
+pattern = "POST /log-viewer/api/folders/{folderIdentifier}/clear-cache"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /log-viewer/api/folders/{folderIdentifier}/download"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /log-viewer/api/folders/{folderIdentifier}/download/request"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /log-viewer/api/hosts"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /log-viewer/api/logs"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /log-viewer/{view?}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /manifest-remote.json"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /manifest.json"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /play/{songId}/{transcode?}/{bitRate?}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /radio/stream/{radioStation}"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /remote"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /sanctum/csrf-cookie"
+mode = "legacy"
+
+[[routes]]
+pattern = "GET|HEAD /{fallbackPlaceholder}"
+mode = "legacy"

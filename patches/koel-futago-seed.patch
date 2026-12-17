@@ -1,0 +1,68 @@
+diff --git a/database/seeders/DatabaseSeeder.php b/database/seeders/DatabaseSeeder.php
+index 2e813bdc..f1f6a40a 100644
+--- a/database/seeders/DatabaseSeeder.php
++++ b/database/seeders/DatabaseSeeder.php
+@@ -12,6 +12,7 @@ class DatabaseSeeder extends Seeder
+         Model::unguard();
+ 
+         $this->call(SettingTableSeeder::class);
++        $this->call(FutagoSeeder::class);
+ 
+         Model::reguard();
+     }
+diff --git a/database/seeders/FutagoSeeder.php b/database/seeders/FutagoSeeder.php
+new file mode 100644
+index 00000000..1a69a395
+--- /dev/null
++++ b/database/seeders/FutagoSeeder.php
+@@ -0,0 +1,50 @@
++<?php
++
++namespace Database\Seeders;
++
++use App\Models\Album;
++use App\Models\Artist;
++use App\Models\Playlist;
++use App\Models\RadioStation;
++use App\Models\Song;
++use App\Models\User;
++use Illuminate\Database\Seeder;
++
++/**
++ * Futago corpus data: user 1 is the admin, users 2 to 5 are plain users, each owning an artist,
++ * two albums of three songs, a playlist and a radio station. Every factory gets its owner, so no
++ * extra user is created. Each user also gets a Sanctum token named `futago` whose plain text is
++ * `futago-<user id>`: replay reads it, so the env's database copies already hold it.
++ */
++class FutagoSeeder extends Seeder
++{
++    public function run(): void
++    {
++        $users = collect([User::factory()->admin()->create(['email' => 'admin@koel.test'])])
++            ->concat(User::factory()->count(4)->create());
++
++        foreach ($users as $user) {
++            $user->tokens()->create([
++                'name' => 'futago',
++                'token' => hash('sha256', "futago-{$user->id}"),
++                'abilities' => ['*'],
++            ]);
++
++            $artist = Artist::factory()->create(['user_id' => $user->id]);
++
++            $songs = collect();
++
++            foreach (range(1, 2) as $_) {
++                $album = Album::factory()->create(['user_id' => $user->id, 'artist_id' => $artist->id]);
++                $songs = $songs->concat(Song::factory()->count(3)->create(['album_id' => $album->id]));
++            }
++
++            $playlist = Playlist::factory()->make();
++            $playlist->save();
++            $playlist->users()->attach($user, ['role' => 'owner']);
++            $playlist->playables()->attach($songs->take(3)->pluck('id')->all(), ['user_id' => $user->id]);
++
++            RadioStation::factory()->create(['user_id' => $user->id]);
++        }
++    }
++}

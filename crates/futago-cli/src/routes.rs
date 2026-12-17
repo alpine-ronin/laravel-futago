@@ -1,7 +1,7 @@
 use std::{collections::HashSet, fs, path::Path};
 
 use anyhow::{Context, ensure};
-use futago_proxy::{ProxyConfig, RouteMode, RoutePattern};
+use futago_proxy::{ProxyConfig, RouteMode, RoutePattern, RoutePatternError};
 use serde::Deserialize;
 use toml_edit::{ArrayOfTables, DocumentMut, Table, value};
 
@@ -27,7 +27,18 @@ impl LaravelRoute {
 
 pub(crate) fn run_sync(config_path: &Path, root: &Path) -> anyhow::Result<()> {
     let json = laravel_route_list(root)?;
-    let patterns = patterns_from_route_list(&json)?;
+    let RouteList {
+        patterns,
+        unsupported,
+    } = patterns_from_route_list(&json)?;
+    if !unsupported.is_empty() {
+        println!(
+            "Left out {} route(s) whose parameter shares its path segment with text; undeclared, \
+             PHP serves them: {}",
+            unsupported.len(),
+            unsupported.join(", ")
+        );
+    }
     let input = fs::read_to_string(config_path)
         .with_context(|| format!("could not read config at {}", config_path.display()))?;
     let updated = sync_toml(&input, &patterns)?;
@@ -54,12 +65,20 @@ pub(crate) fn run_sync(config_path: &Path, root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn patterns_from_route_list(json: &str) -> anyhow::Result<Vec<String>> {
+/// Laravel's routes as proxy patterns, and those the proxy cannot express.
+struct RouteList {
+    patterns: Vec<String>,
+    /// A parameter inside a path segment, such as Subsonic's `/rest/ping{format?}`: left out.
+    unsupported: Vec<String>,
+}
+
+fn patterns_from_route_list(json: &str) -> anyhow::Result<RouteList> {
     let routes: Vec<LaravelRoute> =
         serde_json::from_str(json).context("invalid `route:list --json` output")?;
     ensure!(!routes.is_empty(), "`route:list --json` returned no routes");
 
     let mut patterns = Vec::with_capacity(routes.len());
+    let mut unsupported = Vec::new();
     let mut seen = HashSet::new();
     for route in routes {
         ensure!(
@@ -69,13 +88,22 @@ fn patterns_from_route_list(json: &str) -> anyhow::Result<Vec<String>> {
             route.uri
         );
         let pattern = route.pattern();
-        RoutePattern::parse(&pattern)
-            .with_context(|| format!("Laravel reported an unsupported route `{pattern}`"))?;
-        if seen.insert(pattern.clone()) {
-            patterns.push(pattern);
+        match RoutePattern::parse(&pattern) {
+            Err(RoutePatternError::InvalidParameter(_)) => unsupported.push(pattern),
+            parsed => {
+                parsed.with_context(|| {
+                    format!("Laravel reported an unsupported route `{pattern}`")
+                })?;
+                if seen.insert(pattern.clone()) {
+                    patterns.push(pattern);
+                }
+            }
         }
     }
-    Ok(patterns)
+    Ok(RouteList {
+        patterns,
+        unsupported,
+    })
 }
 
 fn sync_toml(input: &str, patterns: &[String]) -> anyhow::Result<String> {
@@ -175,7 +203,9 @@ mode = "rust"
 
     #[test]
     fn builds_laravel_patterns_with_method_lists_and_bindings() {
-        let patterns = patterns_from_route_list(ROUTE_LIST).expect("valid route list");
+        let patterns = patterns_from_route_list(ROUTE_LIST)
+            .expect("valid route list")
+            .patterns;
 
         assert_eq!(
             patterns,
@@ -192,7 +222,9 @@ mode = "rust"
 
     #[test]
     fn sync_keeps_modes_for_equivalent_patterns_and_drops_stale_routes() {
-        let patterns = patterns_from_route_list(ROUTE_LIST).expect("valid route list");
+        let patterns = patterns_from_route_list(ROUTE_LIST)
+            .expect("valid route list")
+            .patterns;
         let updated = sync_toml(CONFIG, &patterns).expect("valid sync");
         let config = futago_proxy::ProxyConfig::from_toml(&updated).expect("updated config");
 
@@ -222,7 +254,9 @@ mode = "rust"
         let input = format!(
             "{CONFIG}\n[[routes]]\npattern = \"POST /login\"\nmode = \"legacy\"\nkeep_legacy = true\n"
         );
-        let patterns = patterns_from_route_list(ROUTE_LIST).expect("valid route list");
+        let patterns = patterns_from_route_list(ROUTE_LIST)
+            .expect("valid route list")
+            .patterns;
         let updated = sync_toml(&input, &patterns).expect("valid sync");
         let config = futago_proxy::ProxyConfig::from_toml(&updated).expect("updated config");
         let keep = |pattern: &str| {
@@ -242,6 +276,12 @@ mode = "rust"
         assert!(patterns_from_route_list("[]").is_err());
         assert!(patterns_from_route_list("{}").is_err());
         assert!(patterns_from_route_list(r#"[{"method": "GET", "uri": "x?y"}]"#).is_err());
+        let subsonic = patterns_from_route_list(
+            r#"[{"method": "GET|HEAD", "uri": "rest/ping{format?}"}, {"method": "GET|HEAD", "uri": "api/ping"}]"#,
+        )
+        .expect("a segment parameter is left out, not an error");
+        assert_eq!(subsonic.patterns, ["GET|HEAD /api/ping"]);
+        assert_eq!(subsonic.unsupported, ["GET|HEAD /rest/ping{format?}"]);
         assert!(
             patterns_from_route_list(r#"[{"method": "GET", "uri": "x", "domain": "example.com"}]"#)
                 .is_err()

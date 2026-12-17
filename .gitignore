@@ -10,3 +10,4 @@ graph.json
 /apps/*/target/
 /apps/chirper-legacy/
 .env.testing
+/apps/koel-legacy/
