@@ -630,7 +630,7 @@ fn behavior_is_covered(behavior: &Behavior, record: &CorpusRecord, result: &Repl
             record.user_id.is_none()
                 && (status == 403 || status == 401 || (300..400).contains(&status))
         }
-        Probe::GuestRequestAllowed => record.user_id.is_none() && (200..300).contains(&status),
+        Probe::GuestRequestAllowed => record.user_id.is_none() && is_allowed(record, status),
         Probe::AuthenticatedGuestRedirect => {
             record.user_id.is_some() && (300..400).contains(&status)
         }
@@ -680,10 +680,20 @@ fn behavior_is_covered(behavior: &Behavior, record: &CorpusRecord, result: &Repl
         }
         Probe::MissingImage404 => record.target.starts_with("/img/") && status == 404,
         Probe::PolicyAllowsOwner => {
-            has_real_id_kind(record, &["valid", "plain"]) && (200..300).contains(&status)
+            has_real_id_kind(record, &["valid", "plain"]) && is_allowed(record, status)
         }
         Probe::PolicyDenied403 => has_real_id_kind(record, &["forbidden"]) && status == 403,
         Probe::RepeatedWrite => has_real_id_kind(record, &["repeat"]) && is_success,
+    }
+}
+
+/// Whether the route answered as when it lets the request through: a page `2xx`; a write `2xx`, or
+/// the redirect a form post answers whether it succeeds or fails validation.
+fn is_allowed(record: &CorpusRecord, status: u16) -> bool {
+    if record.route.starts_with("GET") {
+        (200..300).contains(&status)
+    } else {
+        (200..400).contains(&status)
     }
 }
 
@@ -1182,6 +1192,26 @@ mod tests {
             "uncovered behaviors: {:?}",
             route.uncovered_behaviors
         );
+    }
+
+    #[test]
+    fn a_guest_form_post_is_allowed_on_a_redirect_and_a_guest_page_only_on_2xx() {
+        let allowed = super::Behavior {
+            description: "guest middleware permits an anonymous request".to_owned(),
+            probe: super::Probe::GuestRequestAllowed,
+        };
+        let covered = |route: &str, user_id: Option<u64>, status: u16| {
+            super::behavior_is_covered(
+                &allowed,
+                &corpus_record("guest", route, "/register", user_id),
+                &replay_result("guest", route, Some(true), Some(status), None),
+            )
+        };
+        assert!(covered("POST /register", None, 302));
+        assert!(covered("GET|HEAD /register", None, 200));
+        assert!(!covered("GET|HEAD /register", None, 302));
+        assert!(!covered("POST /register", Some(1), 302));
+        assert!(!covered("POST /register", None, 419));
     }
 
     #[test]

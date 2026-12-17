@@ -40,6 +40,15 @@ and measures how many routes reach parity with no hand edit.
   /verify-email/{id}/{hash}` are covered; new Chirper coverage and held-out recorded (target: held-out at least `95
   %`, any mismatch explained); Ping CRM `81/81` and RealWorld `58/58` with their coverage unchanged or the change
   recorded and explained. Spend `$0`.
+- Handoff (2026-12-17): done, spend `$0` (plan total `$0`). Chirper held-out `75/76` (`98.7 %`), coverage `84/85`
+  (was `70/79`), 3 routes authorizing; the mismatch is a Chirper whitespace gap the new owner probe exposed (Blade trims
+  `$slot`, the Rust `dropdown_link` macro does not trim `caller()`), not fixed. Ping CRM `82/82`, coverage `123/139`;
+  RealWorld `58/58`, `77/79`; both explained in `FINDINGS.md` "Plan 5, Step 1". Decision taken: a write counts as
+  allowed on `2xx` or `3xx`. Pending for the user: fix the Chirper `caller()` trim now (a counted hand edit) or leave
+  it. Files: `crates/futago-cli/{Cargo.toml,src/corpus.rs,src/score.rs}`, `Cargo.lock`, `futago.chirper.toml`,
+  `README.md`, `FINDINGS.md`. Step 2's done-when keeps "Chirper held-out as Step 1 recorded" (`75/76`). Next: Step 2,
+  first action `grep -rn 'fn sha1_hex\|fn too_many_attempts\|fn add_limit_headers' apps/chirper-next/src`; export
+  `PATH="$HOME/.cargo/bin:$PATH"` first in this shell.
 
 ## Step 2: Shared layer, generator tests and setup
 - Goal: the generator's own tests catch what replay caught in Chirper, and the setup stops failing silently.

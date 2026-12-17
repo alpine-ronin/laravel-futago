@@ -11,12 +11,15 @@ use futago_graph::{GraphNode, PhpGraph};
 use futago_proxy::{
     ComparisonStore, IDENTITY_HEADER, IdentitySigner, ProxyConfig, RequestCoverage,
 };
+use hmac::{Hmac, KeyInit, Mac};
 use reqwest::{
     Client, Method, Url,
     header::{HeaderMap, HeaderName, HeaderValue, SET_COOKIE},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha1::{Digest, Sha1};
+use sha2::Sha256;
 
 use crate::app::{AppConfig, AuthMode, Frontend};
 
@@ -172,7 +175,8 @@ pub(crate) fn run_corpus(options: CorpusOptions) -> anyhow::Result<()> {
         app: &app,
     };
     add_real_id_write_probes(&mut builder, &legacy, &graph, &routes, &seeds)?;
-    add_behavior_probes(&mut builder, &legacy, &graph, &routes)?;
+    add_authorized_read_probes(&mut builder, &legacy, &graph, &routes, &seeds)?;
+    add_behavior_probes(&mut builder, &legacy, &graph, &routes, &seeds)?;
     for har_file in &options.har_files {
         let path = resolve_path(&root, har_file);
         add_har_requests(&mut builder, &path, &routes)?;
@@ -320,6 +324,21 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
     let mut legacy_cookies = prime_cookies(&client, legacy_url, &public_host).await;
     let mut next_cookies = prime_cookies(&client, next_url, &public_host).await;
     let authenticator = authenticator(&root, &app, &records)?;
+    let signed = |record: &CorpusRecord| {
+        record
+            .sources
+            .iter()
+            .any(|source| source.starts_with(SIGNED_URL_SOURCE))
+    };
+    let app_key = if records.iter().any(signed) {
+        Some(legacy_app_key(&root.join(&app.legacy))?)
+    } else {
+        None
+    };
+    let host = public_host
+        .to_str()
+        .context("the legacy upstream host is not text")?
+        .to_owned();
     let differ = Differ::new(config.diff).context("invalid diff configuration")?;
 
     fs::create_dir_all(root.join(".futago")).context("could not create .futago data directory")?;
@@ -333,6 +352,17 @@ pub(crate) async fn run_replay(options: ReplayOptions) -> anyhow::Result<()> {
     let mut failed_requests = 0usize;
     let mut writes_replayed = 0usize;
     for record in &records {
+        let signed_record;
+        let record = match &app_key {
+            Some(key) if signed(record) => {
+                signed_record = CorpusRecord {
+                    target: signed_target(&record.target, &host, key),
+                    ..record.clone()
+                };
+                &signed_record
+            }
+            _ => record,
+        };
         let checks_rows = environment_ports.is_some() && !is_read(&record.method);
         if checks_rows {
             crate::environment::reset_for_replay(&root)
@@ -748,7 +778,7 @@ impl Seeds<'_> {
 
 /// Writes on seeded records: the generator learns from id 1, held-out probes id 2. A write whose
 /// handler validates a FormRequest also gets an invalid and a valid body from its `rules()`; one
-/// guarded by `$this->authorize(...)` runs as the record's owner, and as another user (`403`).
+/// guarded by a policy ([`authorizes`]) runs as the record's owner, and as another user (`403`).
 fn add_real_id_write_probes(
     builder: &mut CorpusBuilder,
     legacy: &Path,
@@ -775,9 +805,11 @@ fn add_real_id_write_probes(
             Vec::new()
         };
         let handlers = handler_method_sources(legacy, graph, route)?;
-        let authorized = handlers
-            .iter()
-            .any(|source| source.contains("$this->authorize("));
+        let middleware = match graph_route_node(graph, route) {
+            Some(node) => route_middleware(legacy, node)?,
+            None => BTreeSet::new(),
+        };
+        let authorized = authorizes(legacy, graph, route, &middleware, &handlers)?;
         if fields.is_empty() && !authorized {
             if dynamic {
                 add_inline_write_probes(builder, route, method, &inline);
@@ -830,7 +862,7 @@ pub(crate) fn route_facts(
                 auth: middleware.contains("auth"),
                 guest: middleware.contains("guest"),
                 validated,
-                authorized: calls("$this->authorize("),
+                authorized: authorizes(legacy, graph, route, &middleware, &handlers)?,
                 finds_or_fails: dynamic_segment_count(&route.path) > 0
                     && (calls("firstOrFail(") || calls("findOrFail(")),
                 idempotent: write && handlers.iter().any(|source| is_idempotent_write(source)),
@@ -838,6 +870,118 @@ pub(crate) fn route_facts(
         );
     }
     Ok(facts)
+}
+
+/// Whether a policy guards the route: `$this->authorize(...)` or `Gate::authorize(...)` in its
+/// handler, the `can:` middleware, or `$this->authorizeResource(...)` in its controller's
+/// constructor for a resource method that takes the record (`show`, `edit`, `update`, `destroy`;
+/// `index`, `create` and `store` check an ability without one).
+fn authorizes(
+    legacy: &Path,
+    graph: &PhpGraph,
+    route: &RouteSpec,
+    middleware: &BTreeSet<String>,
+    handlers: &[String],
+) -> anyhow::Result<bool> {
+    if middleware.contains("can")
+        || handlers.iter().any(|source| {
+            source.contains("$this->authorize(") || source.contains("Gate::authorize(")
+        })
+    {
+        return Ok(true);
+    }
+    for handler in &route.handlers {
+        let Some((_, method)) = handler.rsplit_once("::") else {
+            continue;
+        };
+        if !matches!(method, "show" | "edit" | "update" | "destroy") {
+            continue;
+        }
+        let Some(file) = graph
+            .nodes
+            .iter()
+            .find(|node| node.kind == "method" && normalize_handler(&node.id) == *handler)
+            .and_then(|node| node.file.as_deref())
+        else {
+            continue;
+        };
+        let path = legacy.join(file);
+        let source = fs::read_to_string(&path)
+            .with_context(|| format!("could not read handler {}", path.display()))?;
+        if constructor_source(&source).is_some_and(|body| body.contains("authorizeResource(")) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The class's `__construct`, up to where the next method starts.
+fn constructor_source(source: &str) -> Option<&str> {
+    let start = source.find("function __construct(")?;
+    let constructor = &source[start + "function ".len()..];
+    Some(
+        constructor
+            .find("function ")
+            .map_or(constructor, |end| &constructor[..end]),
+    )
+}
+
+/// Reads of a record behind a policy, such as an edit form: as the record's owner (`plain`) and
+/// as another user (`forbidden`), train on seeded record 1, held-out on 2.
+fn add_authorized_read_probes(
+    builder: &mut CorpusBuilder,
+    legacy: &Path,
+    graph: &PhpGraph,
+    routes: &[RouteSpec],
+    seeds: &Seeds<'_>,
+) -> anyhow::Result<()> {
+    for route in routes {
+        let Some(param) = route_params(&route.path).last().copied() else {
+            continue;
+        };
+        if !route.methods.iter().any(|method| method == "GET") || is_blocked_route(&route.pattern) {
+            continue;
+        }
+        let middleware = match graph_route_node(graph, route) {
+            Some(node) => route_middleware(legacy, node)?,
+            None => BTreeSet::new(),
+        };
+        let handlers = handler_method_sources(legacy, graph, route)?;
+        if !authorizes(legacy, graph, route, &middleware, &handlers)? {
+            continue;
+        }
+        for (split, seeded_id) in [
+            (StoredSplit::Train, TRAIN_SEEDED_ID),
+            (StoredSplit::HeldOut, HELD_OUT_SEEDED_ID),
+        ] {
+            let record_id = seeded_id
+                .parse::<u64>()
+                .context("seeded ids are integers")?;
+            let Some(owner) = seeds.owner(param, record_id)? else {
+                continue;
+            };
+            let target = seeded_path(&route.path, seeded_id);
+            let label = split_label(split);
+            let other = if owner == record_id {
+                other_seeded_user(record_id)
+            } else {
+                record_id
+            };
+            for (kind, user) in [("plain", owner), ("forbidden", other)] {
+                add_real_id_probe(
+                    builder,
+                    route,
+                    "GET",
+                    &target,
+                    label,
+                    kind,
+                    None,
+                    Some(user),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A handler that only adds a row when it is missing: sent twice, it must still store one.
@@ -1196,6 +1340,7 @@ fn add_behavior_probes(
     legacy: &Path,
     graph: &PhpGraph,
     routes: &[RouteSpec],
+    seeds: &Seeds<'_>,
 ) -> anyhow::Result<()> {
     for node in graph.nodes.iter().filter(|node| node.kind == "route") {
         let Some((methods, path)) = route_method_path(node) else {
@@ -1265,16 +1410,19 @@ fn add_behavior_probes(
                 }
             };
 
+            // A static path has no id to tell the splits apart.
+            let anonymous_target = if dynamic || split == StoredSplit::Train {
+                seeded_target.clone()
+            } else {
+                append_query(&seeded_target, "futago_probe=anonymous")
+            };
             if middleware.contains("auth") {
-                // A static path has no id to tell the splits apart.
-                let target = if dynamic || split == StoredSplit::Train {
-                    seeded_target.clone()
-                } else {
-                    append_query(&seeded_target, "futago_probe=anonymous")
-                };
-                add("anonymous", &target, None, None, None);
+                add("anonymous", &anonymous_target, None, None, None);
             }
             if middleware.contains("guest") {
+                if read {
+                    add("anonymous", &anonymous_target, None, None, None);
+                }
                 add("authenticated", &seeded_target, Some(user), None, None);
                 if !read {
                     let body = encode_owned_form(&[
@@ -1289,6 +1437,10 @@ fn add_behavior_probes(
                         Some(INVALID_CREDENTIALS_SOURCE),
                     );
                 }
+            }
+            if read && middleware.contains("signed") {
+                let target = signed_route_target(&route.path, user, seeds)?;
+                add("signed", &target, Some(user), None, Some(SIGNED_URL_SOURCE));
             }
             if read && dynamic {
                 add(
@@ -1327,6 +1479,70 @@ fn add_behavior_probes(
 const BEHAVIOR_SOURCE: &str = "behavior-probe:";
 const VALIDATION_CASE_SOURCE: &str = "validation-case:";
 const INVALID_CREDENTIALS_SOURCE: &str = "invalid-credentials:";
+/// A request replay signs as the PHP app's `URL::signedRoute` does, for the `signed` middleware.
+const SIGNED_URL_SOURCE: &str = "signed-url:";
+/// Expiry of every signed probe (2100-01-01), so the corpus stays valid and stable.
+const SIGNED_URL_EXPIRES: u64 = 4_102_444_800;
+
+/// The path of a `signed` route for `user`, with its `expires`: a `{hash}` segment is the sha1 of
+/// the user's email (Laravel's email verification link), any other segment the user's id. Replay
+/// adds the `signature`, which covers the host it sends.
+fn signed_route_target(pattern: &str, user: u64, seeds: &Seeds<'_>) -> anyhow::Result<String> {
+    let mut segments = Vec::new();
+    for segment in pattern.split('/') {
+        let segment = match segment
+            .strip_prefix('{')
+            .and_then(|rest| rest.strip_suffix('}'))
+        {
+            Some("hash") => {
+                let emails = crate::environment::seeded_column(
+                    seeds.root,
+                    seeds.app,
+                    "users",
+                    "email",
+                    &[user],
+                )
+                .context("a signed `{hash}` route needs the seeded users' emails")?;
+                let email = emails.get(&user).with_context(|| {
+                    format!("a signed `{{hash}}` route needs a users row {user}")
+                })?;
+                hex::encode(Sha1::digest(email.as_bytes()))
+            }
+            Some(_) => user.to_string(),
+            None => segment.to_owned(),
+        };
+        segments.push(segment);
+    }
+    Ok(format!(
+        "{}?expires={SIGNED_URL_EXPIRES}",
+        segments.join("/")
+    ))
+}
+
+/// `UrlGenerator::signedRoute`'s signature of `http://{host}{target}`: HMAC-SHA256 of the absolute
+/// URL with the PHP app's `APP_KEY` string, as config holds it (a `base64:` prefix included).
+fn signed_target(target: &str, host: &str, app_key: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(app_key.as_bytes()).expect("HMAC accepts any key");
+    mac.update(format!("http://{host}{target}").as_bytes());
+    format!(
+        "{target}&signature={}",
+        hex::encode(mac.finalize().into_bytes())
+    )
+}
+
+/// The PHP app's `APP_KEY` from its `.env`, which signs its URLs.
+fn legacy_app_key(legacy: &Path) -> anyhow::Result<String> {
+    let path = legacy.join(".env");
+    let env = fs::read_to_string(&path)
+        .with_context(|| format!("signed probes need the PHP app's key in {}", path.display()))?;
+    env.lines()
+        .find_map(|line| {
+            let value = line.trim().strip_prefix("APP_KEY=")?;
+            let value = value.trim().trim_matches('"');
+            (!value.is_empty()).then(|| value.to_owned())
+        })
+        .with_context(|| format!("{} has no APP_KEY", path.display()))
+}
 
 fn request_headers(form_body: bool) -> BTreeMap<String, String> {
     let mut headers = BTreeMap::from([("accept".to_owned(), "text/html".to_owned())]);
@@ -1498,6 +1714,7 @@ fn seeded_split(sources: &BTreeSet<String>) -> Option<StoredSplit> {
             BEHAVIOR_SOURCE,
             VALIDATION_CASE_SOURCE,
             INVALID_CREDENTIALS_SOURCE,
+            SIGNED_URL_SOURCE,
         ]
         .iter()
         .any(|prefix| source.starts_with(prefix))
@@ -3097,26 +3314,116 @@ fn is_blocked_route(route: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        env, fs,
+        path::Path,
+    };
 
     use futago_diff::{BodyKind, DiffOutcome};
 
     use super::{
         BEHAVIOR_SOURCE, CorpusBuilder, PhpGraph, ProxyConfig, REAL_ID_SOURCE, RequestMetadata,
-        RouteSpec, StoredSplit, VALIDATION_CASE_SOURCE, Value, add_configured_routes,
-        add_inline_write_probes, add_repeated_writes, add_route_probes, add_row_differences,
-        as_json_api, contains_required_rule, form_request_rules, invalid_form_request_body,
-        is_blocked_route, is_idempotent_write, is_repeated_write, method_source,
-        middleware_in_definition, nested_path, parse_tokens, php_http_calls, public_host,
-        query_shape, quoted_strings, request_headers, required_form_fields, route_for, route_specs,
-        sanitize_har_body, seeded_path, split_requests, token_script, valid_form_request_body,
-        valid_value, validation_data_key, validation_fields,
+        RouteSpec, SIGNED_URL_SOURCE, StoredSplit, VALIDATION_CASE_SOURCE, Value,
+        add_configured_routes, add_inline_write_probes, add_repeated_writes, add_route_probes,
+        add_row_differences, as_json_api, authorizes, contains_required_rule, form_request_rules,
+        invalid_form_request_body, is_blocked_route, is_idempotent_write, is_repeated_write,
+        method_source, middleware_in_definition, nested_path, parse_tokens, php_http_calls,
+        public_host, query_shape, quoted_strings, request_headers, required_form_fields, route_for,
+        route_specs, sanitize_har_body, seeded_path, seeded_split, signed_target, split_requests,
+        token_script, valid_form_request_body, valid_value, validation_data_key, validation_fields,
     };
     use crate::rows::RowDifference;
 
     const GRAPH: &str =
         include_str!("../../futago-graph/tests/fixtures/pingcrm-minimal-graph.json");
     const CONFIG: &str = include_str!("../../../futago.toml");
+
+    #[test]
+    fn a_resource_constructor_authorizes_only_the_methods_that_take_the_record() {
+        let legacy = env::temp_dir().join(format!("futago-authorize-{}", std::process::id()));
+        fs::create_dir_all(&legacy).expect("temp legacy dir");
+        fs::write(
+            legacy.join("ChirpController.php"),
+            "<?php\nclass ChirpController\n{\n    public function __construct()\n    {\n        $this->authorizeResource(Chirp::class, 'chirp');\n    }\n\n    public function index() {}\n\n    public function edit(Chirp $chirp) {}\n}\n",
+        )
+        .expect("controller written");
+        let node = |method: &str, line: u64| {
+            serde_json::json!({
+                "id": format!("App\\ChirpController::{method}"),
+                "label": format!("ChirpController::{method}()"),
+                "kind": "method",
+                "file": "ChirpController.php",
+                "line": line,
+            })
+        };
+        let graph = PhpGraph::from_json(
+            &serde_json::json!({
+                "version": 2,
+                "meta": {"root": "/", "generatedAt": "", "fingerprint": "", "phpgraph": {"version": "2.5.0", "builder": ""}, "summary": {}},
+                "nodes": [node("index", 9), node("edit", 11)],
+                "edges": [],
+            })
+            .to_string(),
+        )
+        .expect("graph parses");
+        let route = |method: &str| RouteSpec {
+            pattern: format!("GET|HEAD /chirps/{method}"),
+            path: "/chirps/{chirp}".to_owned(),
+            methods: vec!["GET".to_owned()],
+            handlers: BTreeSet::from([format!("App\\ChirpController::{method}")]),
+            inventory_source: "phpgraph-route",
+        };
+        let none = BTreeSet::new();
+        let authorized = |method: &str| {
+            authorizes(&legacy, &graph, &route(method), &none, &[]).expect("handler readable")
+        };
+        assert!(authorized("edit"));
+        assert!(!authorized("index"));
+        fs::remove_dir_all(&legacy).expect("temp legacy dir removed");
+
+        let unguarded = RouteSpec {
+            handlers: BTreeSet::new(),
+            ..route("show")
+        };
+        let check = |middleware: &[&str], handler: &str| {
+            let middleware = middleware.iter().map(|name| (*name).to_owned()).collect();
+            authorizes(
+                Path::new("/"),
+                &graph,
+                &unguarded,
+                &middleware,
+                &[handler.to_owned()],
+            )
+            .expect("no file read")
+        };
+        assert!(check(&["can"], ""));
+        assert!(check(&[], "Gate::authorize('update', $chirp);"));
+        assert!(check(&[], "$this->authorize('update', $chirp);"));
+        assert!(!check(&["auth"], "return view('chirps.edit');"));
+    }
+
+    #[test]
+    fn signs_a_probe_as_laravel_php_does() {
+        // The vector `futago_laravel::verify_email` checks, printed by PHP's `hash_hmac`.
+        let target = "/verify-email/7/3ca93ad87e0bb737e653b66ad67731e86bbc050f?expires=1797242837";
+        assert_eq!(
+            signed_target(
+                target,
+                "localhost:8002",
+                "base64:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+            ),
+            format!(
+                "{target}&signature=15000a9f34e5027ddd534f13f46d9816181cb4f5a35a5521a7a0d184efa5b8e0"
+            )
+        );
+        assert!(
+            seeded_split(&BTreeSet::from([
+                format!("{BEHAVIOR_SOURCE}held-out:signed"),
+                format!("{SIGNED_URL_SOURCE}held-out"),
+            ])) == Some(StoredSplit::HeldOut)
+        );
+    }
 
     #[test]
     fn idempotent_writes_get_a_repeated_probe() {

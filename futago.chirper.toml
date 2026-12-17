@@ -17,6 +17,9 @@ corpus = ".futago/chirper/corpus"
 frontend = "blade"
 routes_file = "src/routes/web.rs"
 auth = "identity"
+# `ChirpController` authorizes edit, update and destroy with `authorizeResource` (ChirpPolicy): the
+# corpus sends them as the chirp's creator and probes the 403 as another user.
+owner_keys = { chirp = "chirps.creator_id" }
 
 [upstreams]
 legacy = "http://127.0.0.1:8012"
