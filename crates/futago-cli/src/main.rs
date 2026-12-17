@@ -49,7 +49,7 @@ async fn run() -> anyhow::Result<()> {
         commands::Command::Replay(options) => corpus::run_replay(options).await,
         commands::Command::Score => score::run_score(),
         commands::Command::Assess(path) => assess::run_assess(&path),
-        commands::Command::Port(route) => port::run_port(&route),
+        commands::Command::Port { route, dry_run } => port::run_port(&route, dry_run).await,
         commands::Command::Scaffold(name) => scaffold::run(&name),
     }
 }

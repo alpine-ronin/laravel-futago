@@ -73,6 +73,14 @@ const TEMPLATE_FILES: &[(&str, &str)] = &[
         "src/routes/web.rs",
         include_str!("../../../templates/laravel-rust-app/src/routes/web.rs"),
     ),
+    (
+        "src/testing.rs",
+        include_str!("../../../templates/laravel-rust-app/src/testing.rs"),
+    ),
+    (
+        "tests/php/schema.sql",
+        include_str!("../../../templates/laravel-rust-app/tests/php/schema.sql"),
+    ),
 ];
 
 pub(crate) fn run(name: &str) -> anyhow::Result<()> {
@@ -179,6 +187,9 @@ mod tests {
         assert!(http.contains("pub mod requests;") && http.contains("pub mod resources;"));
         assert!(requests.contains("futago_laravel::form_request::wrapped_input"));
         assert!(error_view.contains("Forbidden"));
+        let testing = fs::read_to_string(app.join("src/testing.rs")).expect("read testing");
+        assert!(testing.contains("futago_laravel::legacy_schema::create"));
+        assert!(app.join("tests/php/schema.sql").is_file());
 
         fs::remove_dir_all(root).expect("remove test scaffold");
     }

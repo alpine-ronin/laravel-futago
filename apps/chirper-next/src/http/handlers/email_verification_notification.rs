@@ -3,7 +3,7 @@
 
 use futago_laravel::legacy_auth;
 use futago_laravel::legacy_form;
-use futago_laravel::legacy_rate_limiter::RateLimiter;
+use futago_laravel::legacy_rate_limiter::{self, RateLimiter};
 use futago_laravel::legacy_session::{self, LegacyConfig, LegacySession};
 use futago_laravel::verify_email;
 use laravel::http::{Redirect, Request};
@@ -62,16 +62,23 @@ async fn throttled_send(
 ) -> laravel::Result<Response> {
     let limiter = RateLimiter::new(config);
     // Laravel's key for a signed-in user, shared by every `throttle:<max>,<minutes>` route.
-    let key = sha1_hex(config, &user.id.to_string());
+    let key = legacy_rate_limiter::sha1_hex(&user.id.to_string());
     if limiter.too_many_attempts(&key, MAX_ATTEMPTS)? {
-        return Ok(too_many_attempts(limiter.available_in(&key)?));
+        return Ok(legacy_rate_limiter::too_many_attempts(
+            MAX_ATTEMPTS,
+            limiter.available_in(&key)?,
+        ));
     }
     let attempts = limiter.hit(&key, DECAY_SECONDS)?;
     // As in PHP, the error page of a failed send has the limit's headers and the session too.
     let mut response = send(config, session, request, user)
         .await
         .map_or_else(IntoResponse::into_response, IntoResponse::into_response);
-    add_limit_headers(&mut response, (MAX_ATTEMPTS - attempts).max(0));
+    legacy_rate_limiter::add_limit_headers(
+        &mut response,
+        MAX_ATTEMPTS,
+        (MAX_ATTEMPTS - attempts).max(0),
+    );
     Ok(response)
 }
 
@@ -96,32 +103,6 @@ async fn send(
     }
     session.flash("status", "verification-link-sent".into());
     Ok(Redirect::to(legacy_form::previous_url(session, request)))
-}
-
-/// PHP's `sha1($text)`, read from the `{hash}` `verification_url` gives an address: the shared
-/// code has no other access to it.
-fn sha1_hex(config: &LegacyConfig, text: &str) -> String {
-    let url = verify_email::verification_url(config, 0, text);
-    let path = url.split('?').next().unwrap_or_default();
-    path.rsplit('/').next().unwrap_or_default().to_owned()
-}
-
-/// `ThrottleRequestsException`, with its headers.
-fn too_many_attempts(retry_after: u64) -> Response {
-    let mut response = laravel::abort_with(429, "Too Many Attempts.").into_response();
-    add_limit_headers(&mut response, 0);
-    let headers = response.headers_mut();
-    headers.insert("retry-after", retry_after.into());
-    let now = laravel::now().timestamp().as_second();
-    let reset = now.saturating_add_unsigned(retry_after);
-    headers.insert("x-ratelimit-reset", reset.into());
-    response
-}
-
-fn add_limit_headers(response: &mut Response, remaining: i64) {
-    let headers = response.headers_mut();
-    headers.insert("x-ratelimit-limit", MAX_ATTEMPTS.into());
-    headers.insert("x-ratelimit-remaining", remaining.into());
 }
 
 /// Whether the browser has a PHP session, or the remember cookie just opened one.

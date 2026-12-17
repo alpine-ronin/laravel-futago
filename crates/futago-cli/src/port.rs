@@ -24,16 +24,44 @@ const RUNNER_PATHS: [&str; 3] = [
     "crates/futago-cli/src/port.rs",
 ];
 
-pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
+pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
     let root = env::current_dir().context("could not determine the current directory")?;
     let app = AppConfig::load()?;
     // Both stop a port before any LLM spend: the agent and the checks run `cargo` and the tests.
-    ensure_cargo_on_path(env::var_os("PATH").as_deref())?;
+    let cargo = crate::environment::cargo_program()?;
     let test_database_url = test_database_url(&root, &app)?;
     let analysis = load_route(&root, &app, route)?;
     crate::assess::ensure_route_decided(&root, route)?;
     let targets = route_scope(&root, &app, &analysis)?;
-    ensure_clean_working_tree(&root)?;
+    if !dry_run {
+        ensure_clean_working_tree(&root)?;
+    }
+    crate::environment::write_testing_setup(&root, &app)?;
+    let answers_directory = app.next.join("tests/php").join(route_slug(route));
+    let answers =
+        crate::corpus::store_php_answers(&root, &app, route, &root.join(&answers_directory))
+            .await?;
+    if dry_run {
+        let inline = analysis
+            .handler
+            .is_none()
+            .then(|| InlineRoute::read(&root.join(&app.legacy), &analysis.route))
+            .flatten();
+        println!(
+            "{answers} PHP answer(s) stored in {}\n\n{}",
+            answers_directory.display(),
+            agent_prompt(
+                &app,
+                route,
+                &analysis,
+                inline.as_ref(),
+                (answers > 0).then_some(answers_directory.as_path()),
+                1,
+                None,
+            )
+        );
+        return Ok(());
+    }
     declare_scope(&root, &app, route, &targets)?;
 
     let artifact_directory = root.join(PORT_ARTIFACTS);
@@ -75,10 +103,11 @@ pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
             route,
             &analysis,
             inline.as_ref(),
+            (answers > 0).then_some(answers_directory.as_path()),
             attempt,
             previous_feedback.as_deref(),
         );
-        let invocation = invoke_agent(&root, &mcp_config, &prompt, &test_database_url);
+        let invocation = invoke_agent(&root, &mcp_config, &prompt, &test_database_url, &cargo);
         let (mut attempt_report, agent_ready) = match invocation {
             Ok((process_succeeded, response)) => {
                 let ready = process_succeeded && !response.is_error && is_ready(&response.result);
@@ -112,7 +141,7 @@ pub(crate) fn run_port(route: &str) -> anyhow::Result<()> {
             ),
         };
         let ready = if agent_ready {
-            match verify_candidate(&root, &app, &test_database_url) {
+            match verify_candidate(&root, &app, &test_database_url, &cargo) {
                 Ok(()) => {
                     attempt_report.response.push_str(&format!(
                         "\nExternal validation passed: {} cargo test and Laravel Rust conventions.",
@@ -524,6 +553,7 @@ fn invoke_agent(
     mcp_config: &Path,
     prompt: &str,
     test_database_url: &str,
+    cargo: &Path,
 ) -> anyhow::Result<(bool, ClaudeResponse)> {
     let output = Command::new("claude")
         .current_dir(root)
@@ -557,6 +587,7 @@ fn invoke_agent(
         ])
         .env("DATABASE_URL", test_database_url)
         .env("FUTAGO_TEST_DATABASE_URL", test_database_url)
+        .env("PATH", path_with_cargo(cargo)?)
         .output()
         .context("could not run Claude Code; install `claude` and authenticate it")?;
     let response = parse_agent_response(&String::from_utf8_lossy(&output.stdout))?;
@@ -606,10 +637,15 @@ fn mcp_config_for_app(
     Ok(config)
 }
 
-fn verify_candidate(root: &Path, app: &AppConfig, test_database_url: &str) -> anyhow::Result<()> {
+fn verify_candidate(
+    root: &Path,
+    app: &AppConfig,
+    test_database_url: &str,
+    cargo: &Path,
+) -> anyhow::Result<()> {
     let app_directory = root.join(&app.next);
     let changed = changed_rust_files(root, &app.next)?;
-    let unformatted = unformatted_files(&app_directory, &changed)?;
+    let unformatted = unformatted_files(cargo, &app_directory, &changed)?;
     ensure!(
         unformatted.is_empty(),
         "cargo fmt --check failed on the port's files (run `cargo fmt` in {}): {}",
@@ -620,7 +656,7 @@ fn verify_candidate(root: &Path, app: &AppConfig, test_database_url: &str) -> an
             .collect::<Vec<_>>()
             .join(", ")
     );
-    let test_output = Command::new("cargo")
+    let test_output = Command::new(cargo)
         .current_dir(&app_directory)
         .arg("test")
         .env("DATABASE_URL", test_database_url)
@@ -656,7 +692,7 @@ fn verify_candidate(root: &Path, app: &AppConfig, test_database_url: &str) -> an
 }
 
 /// The `[app]` test database on the compose PostgreSQL, unless `FUTAGO_TEST_DATABASE_URL` names one.
-fn test_database_url(root: &Path, app: &AppConfig) -> anyhow::Result<String> {
+pub(crate) fn test_database_url(root: &Path, app: &AppConfig) -> anyhow::Result<String> {
     let url = match env::var("FUTAGO_TEST_DATABASE_URL") {
         Ok(url) => url,
         Err(_) => {
@@ -675,15 +711,12 @@ fn test_database_url(root: &Path, app: &AppConfig) -> anyhow::Result<String> {
     Ok(url)
 }
 
-fn ensure_cargo_on_path(path: Option<&std::ffi::OsStr>) -> anyhow::Result<()> {
-    let found = path.is_some_and(|path| {
-        env::split_paths(path).any(|directory| directory.join("cargo").is_file())
-    });
-    ensure!(
-        found,
-        "`cargo` is not on PATH: the port agent and its checks run it; add rustup's `~/.cargo/bin` to PATH"
-    );
-    Ok(())
+/// `PATH` with `cargo`'s directory first, so the agent's `cargo` is the one the checks run.
+fn path_with_cargo(cargo: &Path) -> anyhow::Result<std::ffi::OsString> {
+    let directory = cargo.parent().unwrap_or_else(|| Path::new(""));
+    let rest = env::var_os("PATH").unwrap_or_default();
+    env::join_paths(std::iter::once(directory.to_path_buf()).chain(env::split_paths(&rest)))
+        .context("could not add cargo's directory to PATH")
 }
 
 /// The Rust files under `next` the port added or changed: the tree was clean when it started.
@@ -711,8 +744,12 @@ fn changed_rust_files(root: &Path, next: &Path) -> anyhow::Result<Vec<PathBuf>> 
 
 /// The files of `changed` that `cargo fmt --check` would rewrite. Files the port did not touch
 /// are left out: a scaffold file that is not `rustfmt`-clean must not fail every port.
-fn unformatted_files(app_directory: &Path, changed: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
-    let output = Command::new(crate::environment::cargo_program())
+fn unformatted_files(
+    cargo: &Path,
+    app_directory: &Path,
+    changed: &[PathBuf],
+) -> anyhow::Result<Vec<PathBuf>> {
+    let output = Command::new(cargo)
         .current_dir(app_directory)
         .args(["fmt", "--check", "--", "--files-with-diff"])
         .output()
@@ -758,6 +795,7 @@ fn agent_prompt(
     route: &str,
     analysis: &RouteAnalysis,
     inline: Option<&InlineRoute>,
+    php_answers: Option<&Path>,
     attempt: usize,
     previous_feedback: Option<&str>,
 ) -> String {
@@ -791,11 +829,17 @@ fn agent_prompt(
         )
         }
     };
+    let answers_rule = php_answers.map_or_else(String::new, |directory| {
+        format!(
+            " The PHP app's answers to this route's probes are stored in `{}`: each `<id>.json` gives the request (`method`, `host`, which PHP's absolute URLs use, so send it as the `Host` header, `target`, `user_id` signed in through the identity header) and the `status`, and `body` names the file with PHP's exact bytes. For each `2xx` answer, add a test that sends the same request with the rows the page shows and compares the whole body with `futago_laravel::php_page::assert_same(&response.text(), include_str!(...))`, not only some elements: it compares as replay does (CSRF tags and whitespace between tags ignored), so one byte of other difference fails replay too.",
+            directory.display()
+        )
+    });
     format!(
         "Port `{route}` from `{legacy}` to `{next}`. This is attempt {attempt}/{ATTEMPT_CAP}.\n\
-         Before editing, inspect this route and its source/tests with the phpgraph MCP tools, then use bento MCP tools for the exact `laravel-rust` version in `{next}/Cargo.lock`. Read `{next}/AGENTS.md` when it exists and follow the existing conventions: handlers in `src/http/handlers/<resource>.rs`, models in `src/models/<model>.rs`, each declared in its folder's `mod.rs`. `DATABASE_URL` and `FUTAGO_TEST_DATABASE_URL` name the PostgreSQL test database; when `{next}` has no migrations, it already holds the PHP app's schema and seed. Read, list and search files with the Read, Glob and Grep tools: Bash allows only `cargo`, `kekkai`, `phpgraph`, `npm`, `git diff` and `git status`.\n\
+         Before editing, inspect this route and its source/tests with the phpgraph MCP tools, then use bento MCP tools for the exact `laravel-rust` version in `{next}/Cargo.lock`. Read `{next}/AGENTS.md` when it exists and follow the existing conventions: handlers in `src/http/handlers/<resource>.rs`, models in `src/models/<model>.rs`, each declared in its folder's `mod.rs`. `DATABASE_URL` and `FUTAGO_TEST_DATABASE_URL` name the PostgreSQL test database (`{next}/.env.testing`). When `{next}` has no migrations, its tests build the PHP app's tables from `{next}/tests/php/schema.sql` with `.refresh_database().seed_once(app::testing::legacy_schema)`: never create a table in a test, so a column the PHP table lacks fails the test. Read, list and search files with the Read, Glob and Grep tools: Bash allows only `cargo`, `kekkai`, `phpgraph`, `npm`, `git diff` and `git status`.\n\
          phpgraph handler: {}; models: {}; reachable methods: {}.\n\
-         Implement only this route inside the Kekkai-declared scope. Do not edit `crates/futago-cli/`; those paths are temporarily included only because this step is modifying the generator itself. Add or extend focused feature tests, preserve signed identity behavior, and do not add dependencies, migrations, or unrelated routes. {response_rule} Run the relevant tests and review your diff. Do not commit.\n\
+         Implement only this route inside the Kekkai-declared scope. Do not edit `crates/futago-cli/`; those paths are temporarily included only because this step is modifying the generator itself. Add or extend focused feature tests{answers_rule} Preserve signed identity behavior, and do not add dependencies, migrations, or unrelated routes. {response_rule} Run the relevant tests and review your diff. Do not commit.\n\
          If the route is implemented, reviewed, and its relevant tests pass, end your response with the exact line `FUTAGO_PORT_READY`. If tool permissions or Kekkai scope prevent progress, stop immediately and end with `FUTAGO_PORT_BLOCKED`. Otherwise end with `FUTAGO_PORT_NEEDS_WORK` and state the remaining blockers.\n\
          {feedback}",
         handler,
@@ -997,10 +1041,9 @@ mod tests {
     use futago_graph::{GraphNode, RouteAnalysis};
 
     use super::{
-        AppConfig, agent_prompt, blocking_changes, ensure_cargo_on_path,
-        inertia_component_for_action, inertia_page_path, is_blocked, is_ready,
-        is_test_database_url, mcp_config_for_app, parse_agent_response, route_scope, route_slug,
-        unformatted_files,
+        AppConfig, agent_prompt, blocking_changes, inertia_component_for_action, inertia_page_path,
+        is_blocked, is_ready, is_test_database_url, mcp_config_for_app, parse_agent_response,
+        route_scope, route_slug, unformatted_files,
     };
 
     fn route_analysis(route: &str, controller: &str, handler: &str) -> RouteAnalysis {
@@ -1048,12 +1091,26 @@ mod tests {
             source: "Route::get('/', function () { return view('welcome'); });".to_owned(),
         };
 
-        let prompt = agent_prompt(&app, "GET /", &analysis, Some(&inline), 1, None);
+        let answers = Path::new("apps/next/tests/php/get-head");
+        let prompt = agent_prompt(
+            &app,
+            "GET /",
+            &analysis,
+            Some(&inline),
+            Some(answers),
+            1,
+            None,
+        );
 
         assert!(prompt.contains("MiniJinja templates under `apps/next/resources/views/`"));
         assert!(prompt.contains("closure at routes/web.php:7"));
         assert!(prompt.contains("return view('welcome');"));
         assert!(!prompt.contains("vp check"));
+        // The page is compared whole with PHP's stored answer, the tables come from PHP's schema.
+        assert!(prompt.contains("stored in `apps/next/tests/php/get-head`"));
+        assert!(prompt.contains("futago_laravel::php_page::assert_same"));
+        assert!(prompt.contains("seed_once(app::testing::legacy_schema)"));
+        assert!(prompt.contains("never create a table in a test"));
     }
 
     #[test]
@@ -1068,6 +1125,7 @@ mod tests {
             &AppConfig::default(),
             "GET /login",
             &analysis,
+            None,
             None,
             1,
             None,
@@ -1121,17 +1179,6 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_path_without_cargo() {
-        let directory = scratch_directory("no-cargo");
-        let error = ensure_cargo_on_path(Some(directory.as_os_str())).unwrap_err();
-        assert!(error.to_string().contains("`cargo` is not on PATH"));
-        assert!(ensure_cargo_on_path(None).is_err());
-        fs::write(directory.join("cargo"), "").unwrap();
-        ensure_cargo_on_path(Some(directory.as_os_str())).unwrap();
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
     fn fails_a_changed_file_that_is_not_rustfmt_clean() {
         let directory = scratch_directory("fmt");
         fs::create_dir_all(directory.join("src")).unwrap();
@@ -1150,16 +1197,21 @@ mod tests {
         fs::write(&generated, "pub fn  answer( )->u8{42}\n").unwrap();
         fs::write(&scaffold, "pub fn  scaffold( ){}\n").unwrap();
 
-        let unformatted = unformatted_files(&directory, std::slice::from_ref(&generated)).unwrap();
+        let unformatted =
+            unformatted_files(&cargo(), &directory, std::slice::from_ref(&generated)).unwrap();
         assert_eq!(unformatted, vec![generated.clone()]);
 
         fs::write(&generated, "pub fn answer() -> u8 {\n    42\n}\n").unwrap();
         assert!(
-            unformatted_files(&directory, &[generated])
+            unformatted_files(&cargo(), &directory, &[generated])
                 .unwrap()
                 .is_empty()
         );
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn cargo() -> PathBuf {
+        crate::environment::cargo_program().unwrap()
     }
 
     fn scratch_directory(name: &str) -> PathBuf {
@@ -1328,12 +1380,28 @@ class ExampleController
             ]
         );
         assert!(
-            agent_prompt(&app, "GET /api/articles/feed", &analysis, None, 1, None)
-                .contains("JSON API with no frontend")
+            agent_prompt(
+                &app,
+                "GET /api/articles/feed",
+                &analysis,
+                None,
+                None,
+                1,
+                None
+            )
+            .contains("JSON API with no frontend")
         );
         assert!(
-            agent_prompt(&app, "GET /api/articles/feed", &analysis, None, 1, None)
-                .contains("`json_api::{json_date, model_not_found}`")
+            agent_prompt(
+                &app,
+                "GET /api/articles/feed",
+                &analysis,
+                None,
+                None,
+                1,
+                None
+            )
+            .contains("`json_api::{json_date, model_not_found}`")
         );
     }
 

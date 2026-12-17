@@ -2,10 +2,9 @@
 
 use futago_laravel::legacy_auth;
 use futago_laravel::legacy_form;
-use futago_laravel::legacy_rate_limiter::RateLimiter;
+use futago_laravel::legacy_rate_limiter::{self, RateLimiter};
 use futago_laravel::legacy_session::{self, LegacyConfig, LegacySession};
 use futago_laravel::php::{Key, Value};
-use futago_laravel::verify_email::verification_url;
 use laravel::http::{Redirect, Request};
 use laravel::model::update;
 use laravel::prelude::*;
@@ -42,16 +41,20 @@ pub async fn update(request: Request) -> laravel::Result<Response> {
 
     let limiter = RateLimiter::new(config);
     // Laravel's key for a signed-in user, shared by every `throttle:<max>,<minutes>` route.
-    let throttle_key = sha1_hex(config, &user.id.to_string());
+    let throttle_key = legacy_rate_limiter::sha1_hex(&user.id.to_string());
     let response = if limiter.too_many_attempts(&throttle_key, MAX_ATTEMPTS)? {
-        too_many_attempts(limiter.available_in(&throttle_key)?)
+        legacy_rate_limiter::too_many_attempts(MAX_ATTEMPTS, limiter.available_in(&throttle_key)?)
     } else {
         let attempts = limiter.hit(&throttle_key, DECAY_SECONDS)?;
         // As in PHP, a refused link's error page has the limit's headers and the session too.
         let mut response = verify_user(config, &mut session, &request, user)
             .await
             .map_or_else(IntoResponse::into_response, IntoResponse::into_response);
-        add_limit_headers(&mut response, (MAX_ATTEMPTS - attempts).max(0));
+        legacy_rate_limiter::add_limit_headers(
+            &mut response,
+            MAX_ATTEMPTS,
+            (MAX_ATTEMPTS - attempts).max(0),
+        );
         response
     };
     if !has_php_session(&session) {
@@ -74,7 +77,7 @@ async fn verify_user(
         laravel::abort!(403, "Invalid signature.");
     }
     let is_users_link = request.route("id") == Some(user.id.to_string().as_str())
-        && request.route("hash") == Some(sha1_hex(config, &user.email).as_str());
+        && request.route("hash") == Some(legacy_rate_limiter::sha1_hex(&user.email).as_str());
     if !is_users_link {
         laravel::abort!(403, "This action is unauthorized.");
     }
@@ -119,32 +122,6 @@ fn has_valid_signature(config: &LegacyConfig, request: &Request) -> bool {
 
     let now = laravel::now().timestamp().as_second();
     is_correct && expires.is_none_or(|expires| expires.parse().is_ok_and(|at: i64| now <= at))
-}
-
-/// PHP's `sha1($text)`, read from the `{hash}` `verification_url` gives an address: the shared
-/// code has no other access to it.
-fn sha1_hex(config: &LegacyConfig, text: &str) -> String {
-    let url = verification_url(config, 0, text);
-    let path = url.split('?').next().unwrap_or_default();
-    path.rsplit('/').next().unwrap_or_default().to_owned()
-}
-
-/// `ThrottleRequestsException`, with its headers.
-fn too_many_attempts(retry_after: u64) -> Response {
-    let mut response = laravel::abort_with(429, "Too Many Attempts.").into_response();
-    add_limit_headers(&mut response, 0);
-    let headers = response.headers_mut();
-    headers.insert("retry-after", retry_after.into());
-    let now = laravel::now().timestamp().as_second();
-    let reset = now.saturating_add_unsigned(retry_after);
-    headers.insert("x-ratelimit-reset", reset.into());
-    response
-}
-
-fn add_limit_headers(response: &mut Response, remaining: i64) {
-    let headers = response.headers_mut();
-    headers.insert("x-ratelimit-limit", MAX_ATTEMPTS.into());
-    headers.insert("x-ratelimit-remaining", remaining.into());
 }
 
 /// Whether the browser has a PHP session, or the remember cookie just opened one.

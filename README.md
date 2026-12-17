@@ -154,11 +154,16 @@ In this installation, `kekkai check_changes` does not exist; `kekkai check` is t
 
 The command can trigger paid LLM calls: ask for permission before running it. Its cost and the last diff are kept per run under `.futago/ports/` in timestamped `.json` and `.diff` files; a failure at the cap leaves these artefacts available.
 
-The `apps/next` tests refresh their database. `futago port` uses the `[app]` `test_database` on the compose PostgreSQL (`futago_test` for Ping CRM, `realworld_test` for RealWorld), or `FUTAGO_TEST_DATABASE_URL` when it is set; the name must contain `test`, never the shared `pingcrm` database. Before any LLM call, the command stops and names what is missing: `cargo` not on `PATH` (the agent and the checks run it; add rustup's `~/.cargo/bin`), or a test database that does not exist. After a ready attempt it also runs `cargo fmt --check` on the Rust files the port added or changed (scaffold files it did not touch are left out):
+The `apps/next` tests refresh their database. `futago port` uses the `[app]` `test_database` on the compose PostgreSQL (`futago_test` for Ping CRM, `realworld_test` for RealWorld), or `FUTAGO_TEST_DATABASE_URL` when it is set; the name must contain `test`, never the shared `pingcrm` database. Before any LLM call, the command stops and names what is missing: `cargo` found nowhere (rustup's `$CARGO_HOME/bin` or `~/.cargo/bin` first, even off `PATH`, then `$CARGO`, then `PATH`; the agent gets its directory first on `PATH`), or a test database that does not exist. After a ready attempt it also runs `cargo fmt --check` on the Rust files the port added or changed (scaffold files it did not touch are left out):
 
 ```sh
 cargo run -p futago-cli -- port 'GET /contacts'
+cargo run -p futago-cli -- port 'GET /contacts' --dry-run   # preflight, answers, prompt; no agent, $0
 ```
+
+Before the agent, `futago port` runs `env testing` (below) and stores the PHP app's answers to the route's train `GET` probes under `<next>/tests/php/<route-slug>/` (the PHP upstream of the config, or the `env up` one when it runs): `<id>.json` gives `method`, `host`, `target`, `user_id` and `status`, and names the body file. The prompt asks for a test per `2xx` answer that compares the whole page with `futago_laravel::php_page::assert_same`, which compares as replay does (`futago_diff::normalize_html`: CSRF tags dropped, whitespace between tags removed), and for tables built from the PHP schema, never by the test. Held-out answers are never stored.
+
+`cargo run -p futago-cli -- env testing` writes, from the config, `<next>/.env.testing` (`DATABASE_URL` and `FUTAGO_TEST_DATABASE_URL` on `[app] test_database`; git-ignored) and `<next>/tests/php/schema.sql`, the `pg_dump --schema-only` of the seeded `[app] database` without `SET` lines and the `migrations` table. Plain `cargo test` in the app then finds its database, and its tests build the PHP tables with `.refresh_database().seed_once(app::testing::legacy_schema)` (`futago_laravel::legacy_schema::create`, in the scaffold's `src/testing.rs`), so a column the PHP table lacks fails the test.
 
 The command's name check does not by itself guarantee isolation: the URL must really point to a separate disposable database. The `GET /contacts` route stays in `legacy` mode in `futago.toml` until a later parity validation.
 
@@ -205,7 +210,10 @@ FUTAGO_CONFIG=.futago/env/futago.toml cargo run -p futago-proxy
 cargo run -p futago-cli -- env check   # identical copies + write isolation
 cargo run -p futago-cli -- env reset   # recreate the copies and restart the apps
 cargo run -p futago-cli -- env down    # stop the PHP container and the Rust process group
+cargo run -p futago-cli -- env testing # the Rust app's .env.testing and tests/php/schema.sql
 ```
+
+`env up` and `futago port` find rustup's `cargo` even when `~/.cargo/bin` is not on `PATH` (a background or non-login shell), and stop with `` `cargo` not found `` when there is none. A shell command of your own still needs it on `PATH`: `cargo build | grep …` in such a shell prints nothing, as if it passed; use `set -o pipefail` or export `PATH="$HOME/.cargo/bin:$PATH"` first.
 
 `env up` starts the compose `postgres` service and waits for its health check. Before starting either app it refuses a PHP or Rust port that already answers, naming the port, so a stale server cannot pass the readiness probe. The Rust app runs under `setsid`, in its own session and process group: it survives the caller's terminal or a piped output, and `env down` or `env reset` kill the whole group (`cargo run` and its `serve` child), only when a process of the group is still the Rust app's. When the Rust app fails its readiness wait, `env up` stops that group before it reports the error, so the port is free for the next try. The Rust app gets `FUTAGO_LEGACY_ENV` and `FUTAGO_LEGACY_STORAGE` from `[app] legacy`, so it reads that app's PHP session, not Ping CRM's `../legacy` default; a scaffolded app registers `futago_laravel::FutagoServiceProvider` (the signed identity's config) and prepends `legacy_cookies`.
 

@@ -3088,6 +3088,137 @@ async fn capture_request(
     }
 }
 
+/// The PHP answers to the train probes that read `route`, stored in `directory` for the port's
+/// tests to compare with byte for byte: `<id>.json` (request, with the `Host` that PHP built its
+/// absolute URLs from, and status) and the body, as
+/// `<id>.html`, `<id>.json.body` or `<id>.txt`. Held-out probes stay unseen. Returns how many
+/// were stored.
+pub(crate) async fn store_php_answers(
+    root: &Path,
+    app: &AppConfig,
+    route: &str,
+    directory: &Path,
+) -> anyhow::Result<usize> {
+    let corpus_directory = resolve_path(root, &app.corpus);
+    let train_path = corpus_directory.join("train.jsonl");
+    if !train_path.is_file() {
+        return Ok(0);
+    }
+    let records: Vec<CorpusRecord> = read_records(&train_path, StoredSplit::Train)?
+        .into_iter()
+        .filter(|record| same_route(&record.route, route) && is_read(&record.method))
+        .collect();
+    if records.is_empty() {
+        return Ok(0);
+    }
+
+    let config_path = crate::commands::config_path();
+    let config_text = fs::read_to_string(&config_path)
+        .with_context(|| format!("could not read config at {}", config_path.display()))?;
+    let config: ReplayConfig = toml::from_str(&config_text)
+        .with_context(|| format!("invalid replay config at {}", config_path.display()))?;
+    let legacy_url = crate::environment::running_ports(root).map_or_else(
+        || config.upstreams.legacy.clone(),
+        |(legacy_port, _)| format!("http://127.0.0.1:{legacy_port}"),
+    );
+    validate_base_url(&legacy_url, "legacy")?;
+    let public_host = public_host(&legacy_url)?;
+    let host = public_host
+        .to_str()
+        .context("the legacy upstream host is not text")?
+        .to_owned();
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .context("could not create the HTTP client")?;
+    let mut cookies = prime_cookies(&client, &legacy_url, &public_host).await;
+    let authenticator = authenticator(root, app, &records)?;
+    let signed = |record: &CorpusRecord| {
+        record
+            .sources
+            .iter()
+            .any(|source| source.starts_with(SIGNED_URL_SOURCE))
+    };
+    let app_key = if records.iter().any(signed) {
+        Some(legacy_app_key(&root.join(&app.legacy))?)
+    } else {
+        None
+    };
+
+    fs::create_dir_all(directory)
+        .with_context(|| format!("could not create {}", directory.display()))?;
+    for record in &records {
+        let mut request = record.clone();
+        if let Some(key) = app_key.as_deref().filter(|_| signed(record)) {
+            request.target = signed_target(&record.target, &host, key);
+        }
+        let answer = capture_request(
+            &client,
+            &legacy_url,
+            &public_host,
+            &request,
+            &authenticator,
+            &mut cookies,
+        )
+        .await;
+        ensure!(
+            !answer.failed,
+            "the PHP app at {legacy_url} did not answer {} {}: {}; start it (its setup script or `futago env up`) before porting",
+            request.method,
+            request.target,
+            String::from_utf8_lossy(&answer.response.body)
+        );
+        let content_type = answer
+            .response
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        let extension = if content_type.contains("html") {
+            "html"
+        } else if content_type.contains("json") {
+            "json.body"
+        } else {
+            "txt"
+        };
+        let metadata = serde_json::json!({
+            "method": request.method,
+            "host": host,
+            "target": request.target,
+            "user_id": request.user_id,
+            "status": answer.response.status,
+            "content_type": content_type,
+            "body": format!("{}.{extension}", record.id),
+        });
+        let metadata_path = directory.join(format!("{}.json", record.id));
+        fs::write(
+            &metadata_path,
+            serde_json::to_string_pretty(&metadata)? + "\n",
+        )
+        .with_context(|| format!("could not write {}", metadata_path.display()))?;
+        let body_path = directory.join(format!("{}.{extension}", record.id));
+        fs::write(&body_path, &answer.response.body)
+            .with_context(|| format!("could not write {}", body_path.display()))?;
+    }
+    Ok(records.len())
+}
+
+/// Whether the corpus route `GET|HEAD /chirps` is phpgraph's `GET /chirps`: the same path, and
+/// every method of the label among the record's.
+fn same_route(record_route: &str, label: &str) -> bool {
+    let (Some((record_methods, record_path)), Some((methods, path))) =
+        (record_route.split_once(' '), label.split_once(' '))
+    else {
+        return record_route == label;
+    };
+    record_path == path
+        && methods
+            .split('|')
+            .all(|method| record_methods.split('|').any(|other| other == method))
+}
+
 /// How replay authenticates a record that carries a `user_id`.
 enum Authenticator {
     /// No record is authenticated.
@@ -3314,6 +3445,17 @@ fn is_blocked_route(route: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn matches_a_corpus_route_to_the_phpgraph_label() {
+        assert!(super::same_route("GET|HEAD /chirps", "GET /chirps"));
+        assert!(super::same_route("GET|HEAD /chirps", "GET|HEAD /chirps"));
+        assert!(!super::same_route("GET|HEAD /chirps", "POST /chirps"));
+        assert!(!super::same_route(
+            "GET|HEAD /chirps/{chirp}/edit",
+            "GET /chirps"
+        ));
+    }
+
     use std::{
         collections::{BTreeMap, BTreeSet},
         env, fs,

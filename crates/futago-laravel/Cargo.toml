@@ -12,6 +12,7 @@ aes = "0.9"
 base64 = "0.22"
 cbc = { version = "0.2", features = ["alloc"] }
 form_urlencoded = "1"
+futago-diff = { path = "../futago-diff" }
 hex = "0.4"
 hmac = "0.13"
 httpdate = "1"

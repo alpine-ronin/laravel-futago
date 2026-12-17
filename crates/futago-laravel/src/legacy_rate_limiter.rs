@@ -9,6 +9,8 @@ use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use laravel::http::Response;
+use laravel::prelude::*;
 use sha1::{Digest as _, Sha1};
 
 use crate::legacy_session::{LegacyConfig, write_locked};
@@ -154,6 +156,33 @@ impl RateLimiter {
     }
 }
 
+/// PHP's `sha1($text)`, the key `ThrottleRequests` gives a signed-in user (`sha1($user->id)`).
+#[must_use]
+pub fn sha1_hex(text: &str) -> String {
+    hex::encode(Sha1::digest(text.as_bytes()))
+}
+
+/// `ThrottleRequestsException`, with its headers.
+pub fn too_many_attempts(max_attempts: i64, retry_after: u64) -> Response {
+    let mut response = laravel::abort_with(429, "Too Many Attempts.").into_response();
+    add_limit_headers(&mut response, max_attempts, 0);
+    let headers = response.headers_mut();
+    headers.insert("retry-after", retry_after.into());
+    let reset = laravel::now()
+        .timestamp()
+        .as_second()
+        .saturating_add_unsigned(retry_after);
+    headers.insert("x-ratelimit-reset", reset.into());
+    response
+}
+
+/// The `X-RateLimit-*` headers `ThrottleRequests` adds to a response it lets through.
+pub fn add_limit_headers(response: &mut Response, max_attempts: i64, remaining: i64) {
+    let headers = response.headers_mut();
+    headers.insert("x-ratelimit-limit", max_attempts.into());
+    headers.insert("x-ratelimit-remaining", remaining.into());
+}
+
 /// `RateLimiter::cleanRateLimiterKey` for ASCII keys: `htmlentities` escapes `&<>"'` and the
 /// entity folding leaves them escaped. PHP also folds accented letters (`é` to `e`); those stay
 /// as they are here, so a non-ASCII key counts separately from PHP's.
@@ -213,7 +242,13 @@ fn now() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::RateLimiter;
+    use super::{RateLimiter, sha1_hex};
+
+    #[test]
+    fn hashes_like_php_sha1() {
+        // php -r 'echo sha1("1");'
+        assert_eq!(sha1_hex("1"), "356a192b7913b04c54574d18c28d46e6395428ab");
+    }
 
     #[test]
     fn locks_out_after_the_maximum_and_clears() {

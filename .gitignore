@@ -9,3 +9,4 @@ graph.json
 /apps/realworld-legacy/
 /apps/*/target/
 /apps/chirper-legacy/
+.env.testing

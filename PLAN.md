@@ -65,6 +65,18 @@ and measures how many routes reach parity with no hand edit.
   (the `updated_at` case); `cargo test` in `apps/chirper-next` passes from a plain shell; a shell without `cargo` on
   `PATH` gets an error naming `cargo`; Ping CRM `81/81`, RealWorld `58/58`, Chirper held-out as Step 1 recorded.
   Spend `$0`.
+- Handoff (2026-12-17): done, spend `$0` (plan total `$0`). Helpers in `futago_laravel::legacy_rate_limiter`
+  (Chirper count `6` → `0`); `futago env testing` writes `.env.testing` and `tests/php/schema.sql`, plain `cargo
+  test` in `chirper-next` passes (206); `futago port` stores the PHP answers of the route's train reads under
+  `tests/php/<route>/` and has `--dry-run` ($0: preflight, answers, prompt); `php_page::assert_same` compares as
+  replay does (decision: not raw bytes, Blade indentation would fail it; the `/>` case is still caught, shown on the
+  real `GET /`); `tests/legacy_schema.rs` shows the `updated_at` case; missing `cargo` is named by `env up` and
+  `port`. Ping CRM `82/82`, RealWorld `58/58`, Chirper `75/76`, coverage unchanged. Details in `FINDINGS.md` "Plan 5,
+  Step 2". Still pending for the user: fix the Chirper `caller()` trim (a counted hand edit) or leave it. Files:
+  `crates/futago-{laravel,cli,diff}`, `templates/laravel-rust-app/{src/lib.rs,src/testing.rs,tests/php/schema.sql}`,
+  `apps/chirper-next/{src,tests}`, the apps' `Cargo.lock`, `.gitignore`, `README.md`, `FINDINGS.md`. Next: Step 3,
+  first action: shortlist the candidate apps (it needs the user's choice and budget); `futago port <route>
+  --dry-run` is the $0 check of a route before a paid run.
 
 ## Step 3: Choose the fourth app and freeze the tool
 - Goal: a larger app with features the first three lacked, and a tool that will not change while it is ported.

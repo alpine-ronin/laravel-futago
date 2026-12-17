@@ -34,6 +34,8 @@ pub(crate) enum EnvAction {
     Down,
     /// Verify that the copies are identical and that a write stays in its own copy.
     Check,
+    /// Write the Rust app's `.env.testing` and `tests/php/schema.sql` from the config.
+    Testing,
 }
 
 /// Runs one `futago env` action from the repository root.
@@ -44,7 +46,87 @@ pub(crate) fn run(action: EnvAction, root: &Path) -> anyhow::Result<()> {
         EnvAction::Reset => reset(root, &app),
         EnvAction::Down => down(root, &app),
         EnvAction::Check => check(root, &app),
+        EnvAction::Testing => write_testing_setup(root, &app),
     }
+}
+
+/// What `cargo test` in the Rust app needs without `futago port`: `.env.testing` naming the test
+/// database (laravel-rust reads it under `for_testing`), and the PHP database's schema, which
+/// the tests load with `futago_laravel::legacy_schema` instead of creating their own tables.
+pub(crate) fn write_testing_setup(root: &Path, app: &AppConfig) -> anyhow::Result<()> {
+    let url = crate::port::test_database_url(root, app)?;
+    let next = root.join(&app.next);
+    let env_path = next.join(".env.testing");
+    fs::write(
+        &env_path,
+        format!("DATABASE_URL={url}\nFUTAGO_TEST_DATABASE_URL={url}\n"),
+    )
+    .with_context(|| format!("could not write {}", env_path.display()))?;
+
+    let user = env::var("POSTGRES_USER").unwrap_or_else(|_| "pingcrm".to_owned());
+    let mut command = Command::new("docker");
+    command.current_dir(root).args([
+        "compose",
+        "exec",
+        "-T",
+        "postgres",
+        "pg_dump",
+        "-U",
+        &user,
+        "--no-owner",
+        "--no-privileges",
+        "--schema-only",
+        // laravel-rust keeps its own `migrations` table in the test database.
+        "--exclude-table=public.migrations",
+        "--exclude-table=public.migrations_id_seq",
+        &app.database,
+    ]);
+    let output = run_output(&mut command, &format!("pg_dump of `{}`", app.database))?;
+    let schema_path = next.join("tests/php/schema.sql");
+    if let Some(parent) = schema_path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("could not create {}", parent.display()))?;
+    }
+    fs::write(
+        &schema_path,
+        clean_schema_dump(&String::from_utf8_lossy(&output.stdout)),
+    )
+    .with_context(|| format!("could not write {}", schema_path.display()))?;
+    println!(
+        "Wrote {} (test database) and {} (schema of `{}`)",
+        env_path.display(),
+        schema_path.display(),
+        app.database
+    );
+    Ok(())
+}
+
+/// The statements of a `pg_dump --schema-only`, without what would outlive the load on the
+/// test's connection: `SET`, the empty `search_path` and psql's `\restrict` lines. Every name
+/// in the dump is qualified with its schema.
+fn clean_schema_dump(dump: &str) -> String {
+    let mut cleaned = String::new();
+    let mut blank = true;
+    for line in dump.lines() {
+        let skipped = line.starts_with("--")
+            || line.starts_with('\\')
+            || line.starts_with("SET ")
+            || line.starts_with("SELECT pg_catalog.set_config(");
+        if skipped {
+            continue;
+        }
+        if line.trim().is_empty() {
+            if !blank {
+                cleaned.push('\n');
+            }
+            blank = true;
+            continue;
+        }
+        cleaned.push_str(line);
+        cleaned.push('\n');
+        blank = false;
+    }
+    cleaned.trim_end().to_owned() + "\n"
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -55,6 +137,8 @@ struct EnvState {
 }
 
 fn up(root: &Path, app: &AppConfig) -> anyhow::Result<()> {
+    // Before anything stops or copies: the Rust app starts with `cargo run`.
+    cargo_program()?;
     fs::create_dir_all(root.join(".futago/env"))
         .context("could not create the .futago environment directory")?;
 
@@ -465,7 +549,7 @@ fn start_next(root: &Path, app: &AppConfig, port: u16) -> anyhow::Result<(Child,
     let mut command = Command::new("setsid");
     command
         .current_dir(root.join(&app.next))
-        .arg(cargo_program())
+        .arg(cargo_program()?)
         .args([
             "run",
             "--",
@@ -672,17 +756,39 @@ fn load_state(root: &Path) -> Option<EnvState> {
     serde_json::from_slice(&contents).ok()
 }
 
-/// The cargo to start the Rust app with: rustup's proxy, which reads the toolchain file, even when
-/// `~/.cargo/bin` is not on `PATH`; then the cargo running Futago; then `cargo` from `PATH`.
-pub(crate) fn cargo_program() -> PathBuf {
+/// The cargo to run the Rust app and its checks with: rustup's proxy, which reads the toolchain
+/// file, even when `~/.cargo/bin` is not on `PATH` (a background or non-login shell); then the
+/// cargo running Futago; then `cargo` from `PATH`. Fails naming `cargo` when there is none, rather
+/// than leaving a later command to fail with a bare "No such file".
+pub(crate) fn cargo_program() -> anyhow::Result<PathBuf> {
     let cargo_home = env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
+    find_cargo(
+        cargo_home.as_deref(),
+        env::var_os("CARGO").as_deref(),
+        env::var_os("PATH").as_deref(),
+    )
+}
+
+fn find_cargo(
+    cargo_home: Option<&Path>,
+    cargo: Option<&std::ffi::OsStr>,
+    path: Option<&std::ffi::OsStr>,
+) -> anyhow::Result<PathBuf> {
     cargo_home
         .map(|home| home.join("bin/cargo"))
-        .filter(|cargo| cargo.is_file())
-        .or_else(|| env::var_os("CARGO").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("cargo"))
+        .into_iter()
+        .chain(cargo.map(PathBuf::from))
+        .chain(path.into_iter().flat_map(|path| {
+            env::split_paths(path)
+                .map(|directory| directory.join("cargo"))
+                .collect::<Vec<_>>()
+        }))
+        .find(|candidate| candidate.is_file())
+        .context(
+            "`cargo` not found: not in $CARGO_HOME/bin or ~/.cargo/bin, not in $CARGO, not on PATH; install Rust with rustup or add `~/.cargo/bin` to PATH",
+        )
 }
 
 /// Runs `php artisan <arguments>` in the environment's PHP container when it serves this app, so
@@ -918,7 +1024,43 @@ fn flag_env(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{legacy_env, process_group_of, set_env_line};
+    use super::{clean_schema_dump, find_cargo, legacy_env, process_group_of, set_env_line};
+
+    #[test]
+    fn finds_cargo_off_path_or_names_it_when_missing() {
+        let directory = std::env::temp_dir().join(format!("futago-cargo-{}", std::process::id()));
+        let bin = directory.join("home/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let empty_path = std::ffi::OsString::from(directory.as_os_str());
+
+        let error = find_cargo(Some(&directory.join("home")), None, Some(&empty_path)).unwrap_err();
+        assert!(
+            error.to_string().starts_with("`cargo` not found"),
+            "{error}"
+        );
+        assert!(find_cargo(None, None, None).is_err());
+
+        std::fs::write(bin.join("cargo"), "").unwrap();
+        assert_eq!(
+            find_cargo(Some(&directory.join("home")), None, None).unwrap(),
+            bin.join("cargo")
+        );
+        let on_path = std::ffi::OsString::from(bin.as_os_str());
+        assert_eq!(
+            find_cargo(None, None, Some(&on_path)).unwrap(),
+            bin.join("cargo")
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn keeps_only_the_statements_of_a_schema_dump() {
+        let dump = "--\n-- PostgreSQL database dump\n--\n\n\\restrict abc\n\nSET statement_timeout = 0;\nSELECT pg_catalog.set_config('search_path', '', false);\n\nCREATE TABLE public.users (\n    id bigint NOT NULL\n);\n\n\n-- Name: users_id_seq\nCREATE SEQUENCE public.users_id_seq;\n\n\\unrestrict abc\n\n";
+        assert_eq!(
+            clean_schema_dump(dump),
+            "CREATE TABLE public.users (\n    id bigint NOT NULL\n);\n\nCREATE SEQUENCE public.users_id_seq;\n"
+        );
+    }
 
     #[test]
     fn reads_the_state_and_group_of_a_proc_stat_line() {

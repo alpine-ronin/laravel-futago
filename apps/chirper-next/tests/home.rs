@@ -238,3 +238,21 @@ async fn a_remembered_user_is_signed_into_a_php_session(app: Application) {
     let session = read_php_session(&php_session_id(&response).unwrap());
     assert_eq!(session.get(LOGIN_KEY), Some(&Value::Int(1)));
 }
+
+/// The whole page against PHP's answer to the same request, stored by `futago port`.
+#[laravel::test(app = create)]
+async fn the_signed_identity_gets_the_php_page_byte_for_byte(app: Application) {
+    create_users().await;
+
+    let response = app
+        .get("/")
+        .header("host", "127.0.0.1:8012")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .await;
+
+    response.assert_status(200);
+    futago_laravel::php_page::assert_same(
+        &response.text(),
+        include_str!("php/get/req-0fc4dba7dbb3629b.html"),
+    );
+}

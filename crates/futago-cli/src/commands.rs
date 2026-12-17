@@ -37,7 +37,10 @@ pub(crate) enum Command {
     Replay(ReplayOptions),
     Score,
     Assess(PathBuf),
-    Port(String),
+    Port {
+        route: String,
+        dry_run: bool,
+    },
     Scaffold(String),
 }
 
@@ -112,7 +115,7 @@ fn parse_assess_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<
 }
 
 fn parse_port_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
-    const USAGE: &str = "Usage: futago port <route> [--help]";
+    const USAGE: &str = "Usage: futago port <route> [--dry-run] [--help]";
     let Some(route) = args.next() else {
         bail!("missing route\n\n{USAGE}");
     };
@@ -120,11 +123,16 @@ fn parse_port_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Co
         ensure!(args.next().is_none(), "unexpected argument after help");
         return Ok(Command::Help(Some("port".to_owned())));
     }
+    let dry_run = match args.next() {
+        None => false,
+        Some(flag) if flag == "--dry-run" => true,
+        Some(other) => bail!("unexpected argument `{other}`\n\n{USAGE}"),
+    };
     ensure!(
         args.next().is_none(),
         "unexpected extra argument\n\n{USAGE}"
     );
-    Ok(Command::Port(route))
+    Ok(Command::Port { route, dry_run })
 }
 
 fn parse_scaffold_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
@@ -221,7 +229,7 @@ fn parse_replay_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<
 }
 
 fn parse_env_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Command> {
-    const USAGE: &str = "Usage: futago env <up|reset|down|check> [--help]";
+    const USAGE: &str = "Usage: futago env <up|reset|down|check|testing> [--help]";
     let Some(action) = args.next() else {
         bail!("missing action\n\n{USAGE}");
     };
@@ -234,6 +242,7 @@ fn parse_env_args(args: &mut impl Iterator<Item = String>) -> anyhow::Result<Com
         "reset" => EnvAction::Reset,
         "down" => EnvAction::Down,
         "check" => EnvAction::Check,
+        "testing" => EnvAction::Testing,
         other => bail!("unknown env action `{other}`\n\n{USAGE}"),
     };
     ensure!(
@@ -353,7 +362,7 @@ pub(crate) fn print_help(command: Option<&str>) {
             "Usage: futago routes sync [--help]\n\nRebuilds the [[routes]] table from `php artisan route:list --json`, keeping the mode of equivalent existing patterns."
         ),
         Some("env") => println!(
-            "Usage: futago env <up|reset|down|check> [--help]\n\nManages two disposable Postgres copies of the seeded database. `up` creates the template if needed, recreates both copies, starts PHP and Laravel Rust on them, and writes a proxy config under .futago/env. `reset` recreates the copies. `down` stops both applications. `check` verifies the copies are identical and that writes stay isolated."
+            "Usage: futago env <up|reset|down|check|testing> [--help]\n\nManages two disposable Postgres copies of the seeded database. `up` creates the template if needed, recreates both copies, starts PHP and Laravel Rust on them, and writes a proxy config under .futago/env. `reset` recreates the copies. `down` stops both applications. `check` verifies the copies are identical and that writes stay isolated. `testing` writes the Rust app's `.env.testing` (the `[app] test_database`) and `tests/php/schema.sql` (the seeded database's schema, for `futago_laravel::legacy_schema`), so `cargo test` runs in the app without `futago port`."
         ),
         Some("corpus") => println!(
             "Usage: futago corpus [--har FILE]... [--output-dir DIR]\n\nCollects phpgraph routes, literal requests from PHP feature tests and scripts/traffic.sh, FormRequest validation cases, and matching HAR entries. Writes separate train.jsonl and held-out.jsonl files plus a manifest; request credentials are omitted."
@@ -368,7 +377,7 @@ pub(crate) fn print_help(command: Option<&str>) {
             "Usage: futago assess <php-path> [--help]\n\nBuilds or refreshes phpgraph output and estimates route portability from the PHP application, composer.json, and the local Laravel Rust capability baseline."
         ),
         Some("port") => println!(
-            "Usage: futago port <route> [--help]\n\nRuns Claude Code with phpgraph and bento context, declares the route's Kekkai scope, and retries up to three times. Results and cost are saved under .futago/ports/ for human review."
+            "Usage: futago port <route> [--dry-run] [--help]\n\nRuns Claude Code with phpgraph and bento context, declares the route's Kekkai scope, and retries up to three times. Results and cost are saved under .futago/ports/ for human review. Before the agent, it writes the app's test setup (`env testing`) and stores the PHP app's answers to the route's train probes under `<next>/tests/php/<route>/`. `--dry-run` stops there and prints the prompt: no agent, no spend, no clean-tree check."
         ),
         Some("scaffold") => println!(
             "Usage: futago scaffold <name> [--help]\n\nCreates a new Laravel Rust app under apps/<name>, wired to futago-laravel for redirects, Inertia compatibility, and Sanctum's csrf-cookie route."
@@ -751,7 +760,12 @@ mod tests {
         assert!(matches!(
             parse_command(args(&["port", "GET /contacts"]))
                 .expect("parse port"),
-            Command::Port(route) if route == "GET /contacts"
+            Command::Port { route, dry_run: false } if route == "GET /contacts"
+        ));
+        assert!(matches!(
+            parse_command(args(&["port", "GET /contacts", "--dry-run"]))
+                .expect("parse port dry run"),
+            Command::Port { route, dry_run: true } if route == "GET /contacts"
         ));
         assert!(matches!(
             parse_command(args(&["port", "--help"]))
