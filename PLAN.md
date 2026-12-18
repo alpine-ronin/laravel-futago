@@ -130,6 +130,19 @@ and measures how many routes reach parity with no hand edit.
   15/16 at parity (4 unedited, 11 with the guard hand edit; `/auth/google/redirect` still one header off). Details in
   `FINDINGS.md` "Plan 5, Step 4". Next action: group 2 (routes 17–37 of the portable order, the remaining reads,
   about `$30`): `futago port <route> --dry-run` on it, then the user's yes on the estimate.
+- Handoff (2026-12-18, group 2 paused by the user, resume next week): spend `$20.42` logged (plan total about
+  `$43.2` of `$290`; `/api/search` was killed mid-attempt, its part unlogged). Group 2: 12 ready and committed
+  unedited (last commit `1430c4b`, `GET /api/users`), 2 failed (`/api/me/passkey-login-options` blocked on
+  `cargo fmt`, `/api/one-time-token` attempt cap on the plain-string convention check), tool gaps 4 and 5 recorded
+  in `FINDINGS.md` "Plan 5, Step 4". Working tree clean; `git diff plan5-freeze -- crates templates scripts` empty.
+  Left in group 2: `GET /api/search`, `/api/playlists`, `/api/browse/folders`, `/demo/new-session`,
+  `/auth/google/callback`, `/auth/oidc/callback` (about `$10` at group 2's `$1.70` per route). Runner (rewrite it,
+  the scratchpad copy is temporary): per route `FUTAGO_CONFIG=futago.koel.toml FUTAGO_ENV_LEGACY_IMAGE=futago-koel
+  cargo run -q -p futago-cli -- port "<route>"`; exit 0 → `git add -A` and commit "Plan 5 Step 4: port koel <route>
+  (generated, unedited)"; otherwise save `git diff`, `git checkout -- .`, `git clean -fd apps/koel-next`; stop on
+  `blocked`, a usage-limit message or the spend cap. Next action: `env up` for koel, the user's yes on the remaining
+  6 routes, run them, then held-out replay with `--allow-writes` and `futago score` for groups 1–2, then group 3
+  (the writes) with `--dry-run` and an estimate first.
 
 ## Step 5: Result
 - Goal: say how unattended the pipeline is, and what Plan 6 should fix.
