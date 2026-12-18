@@ -1,0 +1,454 @@
+use std::collections::HashMap;
+
+use laravel::db;
+use laravel::time::Timestamp;
+use serde_json::{Map, Value};
+
+/// `SmartPlaylistLimitUnit` values.
+const LIMIT_UNITS: &[&str] = &["songs", "minutes", "hours"];
+
+/// `SmartPlaylistOrder` values.
+const ORDERS: &[&str] = &[
+    "random",
+    "most_played",
+    "least_played",
+    "recently_added",
+    "recently_played",
+    "least_recently_played",
+    "highest_rated",
+    "title",
+];
+
+/// `SmartPlaylistModel` values.
+const RULE_MODELS: &[&str] = &[
+    "album.name",
+    "artist.name",
+    "created_at",
+    "updated_at",
+    "favorite",
+    "genre",
+    "interactions.last_played_at",
+    "length",
+    "interactions.play_count",
+    "playlist",
+    "rating",
+    "title",
+    "interactions.user_id",
+    "year",
+];
+
+/// `SmartPlaylistOperator` values.
+const RULE_OPERATORS: &[&str] = &[
+    "is",
+    "isNot",
+    "contains",
+    "notContain",
+    "isBetween",
+    "isGreaterThan",
+    "isLessThan",
+    "beginsWith",
+    "endsWith",
+    "inLast",
+    "notInLast",
+    "isNotBetween",
+];
+
+/// The columns `PlaylistResource` reads from `playlists`.
+#[derive(db::FromRow)]
+pub struct Playlist {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub rules: Option<String>,
+    pub cover: Option<String>,
+    pub smart_limit: Option<i64>,
+    pub smart_limit_unit: Option<String>,
+    pub smart_order: Option<String>,
+    pub created_at: Option<Timestamp>,
+}
+
+impl Playlist {
+    /// The `rules` attribute through `SmartPlaylistRulesCast`, as `toArray()` gives it.
+    pub fn rule_groups(&self) -> Option<Value> {
+        let stored = self
+            .rules
+            .as_deref()
+            .filter(|rules| php_truthy_str(rules))?;
+        rule_groups(serde_json::from_str(stored).ok()?)
+    }
+
+    /// `is_smart`: `(bool) $this->rule_groups?->isNotEmpty()`.
+    pub fn is_smart(rule_groups: Option<&Value>) -> bool {
+        match rule_groups {
+            Some(Value::Array(groups)) => !groups.is_empty(),
+            Some(Value::Object(groups)) => !groups.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// `smart_playlist_limit` as `SmartPlaylistLimit::toArray()`: `null` unless both `smart_limit`
+    /// and `smart_limit_unit` are set. An unknown unit fails as the enum cast's `ValueError` does.
+    pub fn smart_playlist_limit(&self) -> laravel::Result<Value> {
+        let Some(limit) = self.smart_limit.filter(|limit| *limit != 0) else {
+            return Ok(Value::Null);
+        };
+        let Some(unit) = self.smart_limit_unit.as_deref() else {
+            return Ok(Value::Null);
+        };
+        let unit = enum_value(unit, LIMIT_UNITS, "App\\Enums\\SmartPlaylistLimitUnit")?;
+
+        let mut fields = Map::new();
+        fields.insert("value".to_owned(), Value::from(limit));
+        fields.insert("unit".to_owned(), Value::from(unit));
+        Ok(Value::Object(fields))
+    }
+
+    /// `smart_order` through its enum cast.
+    pub fn smart_order(&self) -> laravel::Result<Value> {
+        match self.smart_order.as_deref() {
+            None => Ok(Value::Null),
+            Some(order) => {
+                enum_value(order, ORDERS, "App\\Enums\\SmartPlaylistOrder").map(Value::from)
+            }
+        }
+    }
+}
+
+/// `BackedEnum::from()`.
+fn enum_value<'a>(value: &'a str, cases: &[&str], enum_class: &str) -> laravel::Result<&'a str> {
+    if cases.contains(&value) {
+        Ok(value)
+    } else {
+        Err(laravel::Error::msg(format!(
+            "\"{value}\" is not a valid backing value for enum {enum_class}"
+        )))
+    }
+}
+
+/// `rescue(fn () => SmartPlaylistRuleGroupCollection::create(json_decode($value, true)))`:
+/// `None` when any group or rule fails its assertions.
+fn rule_groups(decoded: Value) -> Option<Value> {
+    let groups = php_array_entries(decoded)?;
+    let mut normalized = Vec::with_capacity(groups.len());
+    for (key, group) in groups {
+        normalized.push((key, rule_group(group)?));
+    }
+    Some(php_array(normalized))
+}
+
+/// `SmartPlaylistRuleGroup::make($array)->toArray()`.
+fn rule_group(group: Value) -> Option<Value> {
+    let Value::Object(mut group) = group else {
+        return None;
+    };
+    let id = match group.remove("id") {
+        Some(Value::String(id)) if is_uuid(&id) => id,
+        _ => return None,
+    };
+    let rules = match group.remove("rules") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(rules) => php_array_entries(rules)?,
+    };
+
+    let mut normalized = Vec::with_capacity(rules.len());
+    for (key, rule) in rules {
+        normalized.push((key, rule_json(rule)?));
+    }
+
+    let mut fields = Map::new();
+    fields.insert("id".to_owned(), Value::from(id));
+    fields.insert("rules".to_owned(), php_array(normalized));
+    Some(Value::Object(fields))
+}
+
+/// `SmartPlaylistRule::make($config)->toArray()`, after `assertConfig()`.
+fn rule_json(rule: Value) -> Option<Value> {
+    let Value::Object(mut config) = rule else {
+        return None;
+    };
+    let id = match config.remove("id") {
+        None | Some(Value::Null) => laravel::str::uuid().to_string(),
+        Some(Value::String(id)) if !php_truthy_str(&id) || is_uuid(&id) => id,
+        Some(Value::Bool(false)) => String::new(),
+        Some(Value::Number(number)) if number.as_f64() == Some(0.0) => "0".to_owned(),
+        Some(_) => return None,
+    };
+    let operator = config
+        .get("operator")
+        .and_then(Value::as_str)
+        .filter(|operator| RULE_OPERATORS.contains(operator))?
+        .to_owned();
+    let model = config
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|model| RULE_MODELS.contains(model))?
+        .to_owned();
+    if !supports_operator(&model, &operator) {
+        return None;
+    }
+
+    let values = php_array_entries(config.remove("value")?)?;
+    let expected = if matches!(operator.as_str(), "isBetween" | "isNotBetween") {
+        2
+    } else {
+        1
+    };
+    if values.len() != expected
+        || !values
+            .iter()
+            .all(|(_, value)| value_is_valid(&model, &operator, value))
+    {
+        return None;
+    }
+    let values = values
+        .into_iter()
+        .map(|(key, value)| (key, php_normalize(value)))
+        .collect();
+
+    let mut fields = Map::new();
+    fields.insert("id".to_owned(), Value::from(id));
+    fields.insert("model".to_owned(), Value::from(model));
+    fields.insert("operator".to_owned(), Value::from(operator));
+    fields.insert("value".to_owned(), php_array(values));
+    Some(Value::Object(fields))
+}
+
+/// `SmartPlaylistModel::supportsOperator()`.
+fn supports_operator(model: &str, operator: &str) -> bool {
+    match model {
+        "favorite" | "playlist" => matches!(operator, "is" | "isNot"),
+        "rating" => matches!(
+            operator,
+            "is" | "isNot" | "isGreaterThan" | "isLessThan" | "isBetween"
+        ),
+        _ => true,
+    }
+}
+
+/// `SmartPlaylistRule::assertValue()`.
+fn value_is_valid(model: &str, operator: &str, value: &Value) -> bool {
+    if matches!(operator, "inLast" | "notInLast") {
+        return integerish(value).is_some();
+    }
+    match model {
+        "rating" => integerish(value).is_some_and(|rating| (0.0..=5.0).contains(&rating)),
+        "favorite" => value.is_boolean(),
+        "playlist" => value.as_str().is_some_and(is_uuid),
+        "interactions.last_played_at" | "created_at" | "updated_at" => {
+            value.as_str().is_some_and(is_ymd_date)
+        }
+        "length" | "interactions.play_count" | "year" => php_numeric(value).is_some(),
+        _ => value.is_string(),
+    }
+}
+
+/// Webmozart's `Assert::integerish()`: numeric and equal to its `(int)` cast. The number, when so.
+fn integerish(value: &Value) -> Option<f64> {
+    php_numeric(value).filter(|number| number.fract() == 0.0)
+}
+
+/// PHP's `is_numeric()`, with the number it reads.
+fn php_numeric(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number.as_f64(),
+        Value::String(string) => numeric_string(string),
+        _ => None,
+    }
+}
+
+/// A PHP numeric string: optional surrounding whitespace, a sign, digits with an optional
+/// fraction, and an optional exponent.
+fn numeric_string(string: &str) -> Option<f64> {
+    const WHITESPACE: [char; 6] = [' ', '\t', '\n', '\r', '\u{b}', '\u{c}'];
+    let trimmed = string.trim_matches(WHITESPACE);
+    let bytes = trimmed.as_bytes();
+    let digits = |from: usize| {
+        bytes[from..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count()
+    };
+
+    let mut end = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    let integer_digits = digits(end);
+    end += integer_digits;
+    let mut fraction_digits = 0;
+    if bytes.get(end) == Some(&b'.') {
+        fraction_digits = digits(end + 1);
+        end += 1 + fraction_digits;
+    }
+    if integer_digits + fraction_digits == 0 {
+        return None;
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+        let exponent_digits = digits(end + 1 + sign);
+        if exponent_digits == 0 {
+            return None;
+        }
+        end += 1 + sign + exponent_digits;
+    }
+    if end != bytes.len() {
+        return None;
+    }
+    trimmed.parse().ok()
+}
+
+/// `Carbon::canBeCreatedFromFormat($value, 'Y-m-d')`: Carbon's pattern for the format.
+fn is_ymd_date(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('-').collect();
+    let [year, month, day] = parts.as_slice() else {
+        return false;
+    };
+    let all_digits = |part: &str, length: usize| {
+        part.len() == length && part.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    all_digits(year, 4)
+        && all_digits(month, 2)
+        && all_digits(day, 2)
+        && (1..=12).contains(&month.parse::<u8>().unwrap_or(0))
+        && (1..=31).contains(&day.parse::<u8>().unwrap_or(0))
+}
+
+/// Webmozart's `Assert::uuid()`.
+fn is_uuid(value: &str) -> bool {
+    let value = value
+        .replace("urn:", "")
+        .replace("uuid:", "")
+        .replace(['{', '}'], "");
+    let groups: Vec<&str> = value.split('-').collect();
+    groups.len() == 5
+        && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, length)| {
+            group.len() == length && group.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+}
+
+/// The entries of a PHP array decoded from JSON, `None` for anything else.
+fn php_array_entries(value: Value) -> Option<Vec<(String, Value)>> {
+    match value {
+        Value::Array(items) => Some(
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(index, item)| (index.to_string(), item))
+                .collect(),
+        ),
+        Value::Object(fields) => Some(fields.into_iter().collect()),
+        _ => None,
+    }
+}
+
+/// A PHP array as `json_encode` writes it: a list when its keys are `0..n` in order.
+fn php_array(entries: Vec<(String, Value)>) -> Value {
+    let is_list = entries
+        .iter()
+        .enumerate()
+        .all(|(index, (key, _))| *key == index.to_string());
+    if is_list {
+        Value::Array(entries.into_iter().map(|(_, value)| value).collect())
+    } else {
+        Value::Object(entries.into_iter().collect())
+    }
+}
+
+/// A value decoded into PHP arrays, then encoded back.
+fn php_normalize(value: Value) -> Value {
+    match php_array_entries(value.clone()) {
+        Some(entries) => php_array(
+            entries
+                .into_iter()
+                .map(|(key, item)| (key, php_normalize(item)))
+                .collect(),
+        ),
+        None => value,
+    }
+}
+
+/// PHP's `(bool)` on a string: false only for `""` and `"0"`.
+fn php_truthy_str(string: &str) -> bool {
+    !string.is_empty() && string != "0"
+}
+
+/// `Playlist::owner`: the first of the playlist's users whose pivot role is `owner`.
+pub struct Owner {
+    pub id: i64,
+    pub public_id: Option<String>,
+}
+
+#[derive(db::FromRow)]
+struct OwnerRow {
+    playlist_id: String,
+    id: i64,
+    public_id: Option<String>,
+}
+
+#[derive(db::FromRow)]
+struct FolderRow {
+    playlist_id: String,
+    folder_id: String,
+}
+
+/// `PlaylistRepository::getAllAccessibleByUser()` on the community license, where
+/// `accessibleByUser()` is `$user->ownedPlaylists()`. No `ORDER BY`, as in PHP.
+pub async fn all_owned_by(user_id: i64) -> laravel::Result<Vec<Playlist>> {
+    db::query!(
+        "SELECT id, name, description, rules, cover, smart_limit::bigint AS smart_limit, \
+         smart_limit_unit, smart_order, created_at FROM playlists \
+         WHERE playlists.id IN ( \
+             SELECT playlists.id FROM playlists \
+             JOIN playlist_user ON playlist_user.playlist_id = playlists.id \
+             WHERE playlist_user.user_id = {user_id} AND playlist_user.role = 'owner' \
+         )"
+    )
+    .select_as::<Playlist>()
+    .await
+}
+
+/// Each playlist's `owner`, from the eager-loaded `users` relation, keyed by playlist id.
+pub async fn owners(playlist_ids: &[String]) -> laravel::Result<HashMap<String, Owner>> {
+    if playlist_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = db::query!(
+        "SELECT playlist_user.playlist_id, users.id::bigint AS id, users.public_id FROM users \
+         JOIN playlist_user ON playlist_user.user_id = users.id \
+         WHERE playlist_user.playlist_id IN ({...playlist_ids}) AND playlist_user.role = 'owner'"
+    )
+    .select_as::<OwnerRow>()
+    .await?;
+
+    let mut owners = HashMap::new();
+    for row in rows {
+        owners.entry(row.playlist_id).or_insert(Owner {
+            id: row.id,
+            public_id: row.public_id,
+        });
+    }
+    Ok(owners)
+}
+
+/// `PlaylistFolderService::getFolderForPlaylist($playlist, $user)`: the first of each playlist's
+/// eager-loaded `folders` that belongs to the user, keyed by playlist id.
+pub async fn folder_ids_of_user(
+    playlist_ids: &[String],
+    user_id: i64,
+) -> laravel::Result<HashMap<String, String>> {
+    if playlist_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = db::query!(
+        "SELECT playlist_playlist_folder.playlist_id, playlist_folders.id AS folder_id \
+         FROM playlist_folders \
+         JOIN playlist_playlist_folder ON playlist_playlist_folder.folder_id = playlist_folders.id \
+         WHERE playlist_playlist_folder.playlist_id IN ({...playlist_ids}) \
+         AND playlist_folders.user_id = {user_id}"
+    )
+    .select_as::<FolderRow>()
+    .await?;
+
+    let mut folder_ids = HashMap::new();
+    for row in rows {
+        folder_ids.entry(row.playlist_id).or_insert(row.folder_id);
+    }
+    Ok(folder_ids)
+}
