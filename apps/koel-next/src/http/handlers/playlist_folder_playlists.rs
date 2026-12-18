@@ -8,6 +8,16 @@ use laravel::prelude::*;
 /// reaches `index`, a method `PlaylistFolderPlaylistController` lacks, so Laravel renders the
 /// error as its non-debug JSON, pretty-printed, whether the folder exists or not.
 pub async fn index(request: Request) -> laravel::Result<Response> {
+    missing_controller_method(request).await
+}
+
+/// Same resource route as `index`: `show` is missing from `PlaylistFolderPlaylistController`
+/// too, so neither the folder nor the playlist is ever resolved.
+pub async fn show(request: Request) -> laravel::Result<Response> {
+    missing_controller_method(request).await
+}
+
+async fn missing_controller_method(request: Request) -> laravel::Result<Response> {
     let Ok(user_id) = identity::user_id(&request) else {
         return Ok(unauthenticated());
     };

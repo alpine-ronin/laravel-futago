@@ -18,4 +18,8 @@ pub fn routes(route: &mut Router) {
         "/playlist-folders/{playlist_folder}/playlists",
         playlist_folder_playlists::index,
     );
+    route.get(
+        "/playlist-folders/{playlist_folder}/playlists/{playlist}",
+        playlist_folder_playlists::show,
+    );
 }
