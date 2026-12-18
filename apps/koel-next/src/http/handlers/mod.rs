@@ -6,6 +6,7 @@ pub mod artist_songs;
 pub mod auth;
 pub mod authorize_dropbox;
 pub mod confirmation_options;
+pub mod excerpt_search;
 pub mod fetch_demo_credits;
 pub mod fetch_duplicate_uploads;
 pub mod get_lastfm_authorization_url;

@@ -1,8 +1,8 @@
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    album_songs, api, artist_albums, artist_songs, confirmation_options, fetch_demo_credits,
-    fetch_duplicate_uploads, get_lastfm_authorization_url, passkey, playlist,
+    album_songs, api, artist_albums, artist_songs, confirmation_options, excerpt_search,
+    fetch_demo_credits, fetch_duplicate_uploads, get_lastfm_authorization_url, passkey, playlist,
     playlist_collaborator, playlist_folder, playlist_folder_playlists, playlist_songs, profile,
     radio_station, theme, user, user_invitation,
 };
@@ -41,6 +41,7 @@ pub fn routes(route: &mut Router) {
     route.get("/demo/credits", fetch_demo_credits::show);
     route.get("/duplicate-uploads", fetch_duplicate_uploads::index);
     route.get("/themes", theme::index);
+    route.get("/search", excerpt_search::index);
     route.get("/invitations", user_invitation::show);
     route.get(
         "/lastfm/authorization-url",

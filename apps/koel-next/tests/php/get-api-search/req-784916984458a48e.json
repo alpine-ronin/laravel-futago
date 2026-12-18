@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8001",
+  "target": "/api/search",
+  "user_id": null,
+  "status": 401,
+  "content_type": "application/json",
+  "body": "req-784916984458a48e.json.body"
+}
