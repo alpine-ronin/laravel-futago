@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8001",
+  "target": "/auth/google/callback",
+  "user_id": 1,
+  "status": 404,
+  "content_type": "application/json",
+  "body": "req-d989660964339728.json.body"
+}
