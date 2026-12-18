@@ -5,6 +5,7 @@ pub mod artist_albums;
 pub mod artist_songs;
 pub mod auth;
 pub mod authorize_dropbox;
+pub mod confirmation_options;
 pub mod fetch_demo_credits;
 pub mod oidc;
 pub mod passkey;
