@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8001",
+  "target": "/api/themes",
+  "user_id": null,
+  "status": 401,
+  "content_type": "application/json",
+  "body": "req-3614dde233252b92.json.body"
+}
