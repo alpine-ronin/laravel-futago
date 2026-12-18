@@ -4,7 +4,7 @@ use crate::http::handlers::{
     album_songs, api, artist_albums, artist_songs, confirmation_options, fetch_demo_credits,
     fetch_duplicate_uploads, get_lastfm_authorization_url, passkey, playlist,
     playlist_collaborator, playlist_folder, playlist_folder_playlists, playlist_songs, profile,
-    radio_station, theme, user_invitation,
+    radio_station, theme, user, user_invitation,
 };
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
@@ -14,6 +14,7 @@ pub fn routes(route: &mut Router) {
     route.get("/artists/{artist}/albums/{album}", artist_albums::show);
     route.get("/artists/{artist}/songs/{song}", artist_songs::show);
     route.get("/me", profile::show);
+    route.get("/user", user::index);
     route.get("/me/passkeys", passkey::index);
     route.get(
         "/me/passkeys/confirmation-options",

@@ -2,19 +2,13 @@ use std::fmt::Write as _;
 
 use futago_laravel::cast::{php_float_string, php_int, php_string_to_int};
 use laravel::config::Section;
-use laravel::db;
 use laravel::http::StatusCode;
 use laravel::prelude::*;
 use serde_json::{Map, Value};
 
 use super::remote::KoelGlobals;
 use crate::http::guards;
-
-/// `Relation::getMorphClass()` of `App\Models\User`, which Koel's morph map leaves out.
-const USER_MORPH_TYPE: &str = "App\\Models\\User";
-
-/// The role `HasUserAttributes::role()` falls back to.
-const DEFAULT_ROLE: &str = "user";
+use crate::models::{self, user::SignedInUser};
 
 /// The settings `UserResource` reads besides those of `window.KOEL`.
 #[derive(Clone, Section)]
@@ -42,21 +36,6 @@ impl ProfileConfig {
     }
 }
 
-#[derive(db::FromRow)]
-struct User {
-    name: String,
-    email: String,
-    avatar: Option<String>,
-    preferences: Option<String>,
-    invitation_token: Option<String>,
-    sso_provider: Option<String>,
-    sso_id: Option<String>,
-    public_id: Option<String>,
-    subsonic_api_key: Option<String>,
-    password: Option<String>,
-    two_factor: bool,
-}
-
 /// `ProfileController::show`: `UserResource::make($this->user)` for the signed-in user, behind
 /// `auth`. The resource always describes the current user, so every conditional field is present
 /// and `UserPolicy` refuses `update` and `destroy` on oneself.
@@ -68,27 +47,27 @@ pub async fn show(
     let Some(user_id) = guards::user_id(&request).await? else {
         return Ok(unauthenticated());
     };
-    let Some(user) = db::query!(
-        "SELECT name, email, avatar, preferences, invitation_token, sso_provider, sso_id, \
-         public_id, subsonic_api_key, password, two_factor_confirmed_at IS NOT NULL AS two_factor \
-         FROM users WHERE id = {user_id}"
-    )
-    .select_one_as::<User>()
-    .await?
-    else {
+    let Some(user) = models::user::signed_in(user_id).await? else {
         return Ok(unauthenticated());
     };
+    let resource = current_user_resource(user, &koel, &profile)?;
+    Ok(php_json_response(StatusCode::OK, &resource))
+}
 
+/// `UserResource::make($user)` for the signed-in user.
+pub(super) fn current_user_resource(
+    user: SignedInUser,
+    koel: &KoelGlobals,
+    profile: &ProfileConfig,
+) -> laravel::Result<Value> {
     let preferences = preferences(user.preferences.as_deref(), profile.streaming_bitrate())?;
-    let role = role(user_id).await?;
-    let abilities = abilities(user_id).await?;
     let subsonic_api_key = match &user.subsonic_api_key {
         Some(encrypted) => Some(laravel::crypt::decrypt_string(encrypted)?),
         None => None,
     };
 
     let resource = UserResource {
-        avatar: avatar(user.avatar.as_deref(), &user.email, &koel, &profile),
+        avatar: avatar(user.avatar.as_deref(), &user.email, koel, profile),
         is_prospect: user.invitation_token.as_deref().is_some_and(php_truthy_str),
         has_password: user.password.as_deref().is_some_and(php_truthy_str),
         id: user.public_id,
@@ -97,14 +76,13 @@ pub async fn show(
         preferences,
         sso_provider: user.sso_provider,
         sso_id: user.sso_id,
-        role,
-        abilities,
+        role: user.role,
+        abilities: user.abilities,
         subsonic_api_key,
         two_factor: user.two_factor,
     };
 
-    Ok((StatusCode::OK, php_json_encode(&resource.into_json()))
-        .with_header("content-type", "application/json"))
+    Ok(resource.into_json())
 }
 
 /// `UserResource::toArray()` for the signed-in user.
@@ -159,46 +137,9 @@ impl UserResource {
 }
 
 /// Koel's `Handler` answer to a guest on an `auth` route.
-fn unauthenticated() -> Response {
+pub(super) fn unauthenticated() -> Response {
     (StatusCode::UNAUTHORIZED, r#"{"error":"Unauthenticated."}"#)
         .with_header("content-type", "application/json")
-}
-
-/// `HasUserAttributes::role()`: the user's sole Spatie role as `App\Enums\Acl\Role`, `user` when it
-/// has none or an unknown one. `sole()` fails on several roles.
-async fn role(user_id: i64) -> laravel::Result<String> {
-    let names = db::query!(
-        "SELECT roles.name FROM roles \
-         JOIN model_has_roles ON model_has_roles.role_id = roles.id \
-         WHERE model_has_roles.model_type = {USER_MORPH_TYPE} AND model_has_roles.model_id = {user_id}"
-    )
-    .select_as::<String>()
-    .await?;
-
-    match names.as_slice() {
-        [name] if ["admin", "manager", DEFAULT_ROLE, "guest"].contains(&name.as_str()) => {
-            Ok(name.clone())
-        }
-        [] | [_] => Ok(DEFAULT_ROLE.to_owned()),
-        _ => Err(laravel::Error::msg(format!(
-            "{} items were found.",
-            names.len()
-        ))),
-    }
-}
-
-/// `getPermissionsViaRoles()->pluck('name')`: the permissions of the user's roles, sorted as
-/// models, which compares their attributes from `id` on.
-async fn abilities(user_id: i64) -> laravel::Result<Vec<String>> {
-    db::query!(
-        "SELECT permissions.name FROM permissions \
-         JOIN role_has_permissions ON role_has_permissions.permission_id = permissions.id \
-         JOIN model_has_roles ON model_has_roles.role_id = role_has_permissions.role_id \
-         WHERE model_has_roles.model_type = {USER_MORPH_TYPE} AND model_has_roles.model_id = {user_id} \
-         ORDER BY permissions.id"
-    )
-    .select_as::<String>()
-    .await
 }
 
 /// `avatar_or_gravatar()` as a user resource's `avatar` field.

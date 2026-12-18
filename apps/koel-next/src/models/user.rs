@@ -1,0 +1,211 @@
+use std::collections::HashMap;
+
+use laravel::db;
+
+/// `Relation::getMorphClass()` of `App\Models\User`, which Koel's morph map leaves out.
+const USER_MORPH_TYPE: &str = "App\\Models\\User";
+
+/// The role `HasUserAttributes::role()` falls back to.
+const DEFAULT_ROLE: &str = "user";
+
+/// The columns `UserResource` reads for the signed-in user.
+#[derive(db::FromRow)]
+struct SignedInUserRow {
+    name: String,
+    email: String,
+    avatar: Option<String>,
+    preferences: Option<String>,
+    invitation_token: Option<String>,
+    sso_provider: Option<String>,
+    sso_id: Option<String>,
+    public_id: Option<String>,
+    subsonic_api_key: Option<String>,
+    password: Option<String>,
+    two_factor: bool,
+}
+
+/// The signed-in user with its role and the abilities of its roles.
+pub struct SignedInUser {
+    pub name: String,
+    pub email: String,
+    pub avatar: Option<String>,
+    pub preferences: Option<String>,
+    pub invitation_token: Option<String>,
+    pub sso_provider: Option<String>,
+    pub sso_id: Option<String>,
+    pub public_id: Option<String>,
+    pub subsonic_api_key: Option<String>,
+    pub password: Option<String>,
+    pub two_factor: bool,
+    pub role: String,
+    pub abilities: Vec<String>,
+}
+
+/// A user of an organization, as `UserResource` shows it to another user.
+#[derive(db::FromRow)]
+pub struct OrganizationUser {
+    pub id: i64,
+    pub public_id: Option<String>,
+    pub name: String,
+    pub email: String,
+    pub avatar: Option<String>,
+    pub invitation_token: Option<String>,
+    pub sso_provider: Option<String>,
+    pub sso_id: Option<String>,
+}
+
+#[derive(db::FromRow)]
+struct UserRole {
+    user_id: i64,
+    name: String,
+}
+
+/// The signed-in user, `None` when it no longer exists.
+pub async fn signed_in(user_id: i64) -> laravel::Result<Option<SignedInUser>> {
+    let Some(row) = db::query!(
+        "SELECT name, email, avatar, preferences, invitation_token, sso_provider, sso_id, \
+         public_id, subsonic_api_key, password, two_factor_confirmed_at IS NOT NULL AS two_factor \
+         FROM users WHERE id = {user_id}"
+    )
+    .select_one_as::<SignedInUserRow>()
+    .await?
+    else {
+        return Ok(None);
+    };
+
+    Ok(Some(SignedInUser {
+        name: row.name,
+        email: row.email,
+        avatar: row.avatar,
+        preferences: row.preferences,
+        invitation_token: row.invitation_token,
+        sso_provider: row.sso_provider,
+        sso_id: row.sso_id,
+        public_id: row.public_id,
+        subsonic_api_key: row.subsonic_api_key,
+        password: row.password,
+        two_factor: row.two_factor,
+        role: role(user_id).await?,
+        abilities: abilities(user_id).await?,
+    }))
+}
+
+/// The user's `organization_id`, `None` when the user no longer exists.
+pub async fn organization_id(user_id: i64) -> laravel::Result<Option<String>> {
+    db::query!("SELECT organization_id FROM users WHERE id = {user_id}")
+        .select_one_as::<String>()
+        .await
+}
+
+/// `UserRepository::getAllInOrganization()`: no `ORDER BY`, as in PHP.
+pub async fn all_in_organization(organization_id: &str) -> laravel::Result<Vec<OrganizationUser>> {
+    db::query!(
+        "SELECT id, public_id, name, email, avatar, invitation_token, sso_provider, sso_id \
+         FROM users WHERE organization_id = {organization_id}"
+    )
+    .select_as::<OrganizationUser>()
+    .await
+}
+
+/// `HasUserAttributes::role()`: the user's sole Spatie role as `App\Enums\Acl\Role`.
+pub async fn role(user_id: i64) -> laravel::Result<String> {
+    let names = db::query!(
+        "SELECT roles.name FROM roles \
+         JOIN model_has_roles ON model_has_roles.role_id = roles.id \
+         WHERE model_has_roles.model_type = {USER_MORPH_TYPE} AND model_has_roles.model_id = {user_id}"
+    )
+    .select_as::<String>()
+    .await?;
+    sole_role(names)
+}
+
+/// `HasUserAttributes::role()` from the user's role names: its sole role, `user` when it has
+/// none or an unknown one. `sole()` fails on several roles.
+pub fn sole_role(names: Vec<String>) -> laravel::Result<String> {
+    match names.as_slice() {
+        [name] if ["admin", "manager", DEFAULT_ROLE, "guest"].contains(&name.as_str()) => {
+            Ok(name.clone())
+        }
+        [] | [_] => Ok(DEFAULT_ROLE.to_owned()),
+        _ => Err(laravel::Error::msg(format!(
+            "{} items were found.",
+            names.len()
+        ))),
+    }
+}
+
+/// `Role::level()`.
+pub fn role_level(role: &str) -> u8 {
+    match role {
+        "admin" => 3,
+        "manager" => 2,
+        "user" => 1,
+        _ => 0,
+    }
+}
+
+/// `getPermissionsViaRoles()->pluck('name')`: the permissions of the user's roles, sorted as
+/// models, which compares their attributes from `id` on.
+async fn abilities(user_id: i64) -> laravel::Result<Vec<String>> {
+    db::query!(
+        "SELECT permissions.name FROM permissions \
+         JOIN role_has_permissions ON role_has_permissions.permission_id = permissions.id \
+         JOIN model_has_roles ON model_has_roles.role_id = role_has_permissions.role_id \
+         WHERE model_has_roles.model_type = {USER_MORPH_TYPE} AND model_has_roles.model_id = {user_id} \
+         ORDER BY permissions.id"
+    )
+    .select_as::<String>()
+    .await
+}
+
+/// Spatie's `hasPermissionTo($name)`: the `web` permission of that name, given directly or
+/// through a role. A permission that does not exist fails as `PermissionDoesNotExist`.
+pub async fn has_permission_to(user_id: i64, name: &str) -> laravel::Result<bool> {
+    let Some(permission_id) =
+        db::query!("SELECT id FROM permissions WHERE name = {name} AND guard_name = 'web' LIMIT 1")
+            .select_one_as::<i64>()
+            .await?
+    else {
+        return Err(laravel::Error::msg(format!(
+            "There is no permission named `{name}` for guard `web`."
+        )));
+    };
+
+    let granted = db::query!(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM model_has_permissions \
+             WHERE permission_id = {permission_id} AND model_type = {USER_MORPH_TYPE} \
+             AND model_id = {user_id} \
+         ) OR EXISTS ( \
+             SELECT 1 FROM role_has_permissions \
+             JOIN model_has_roles ON model_has_roles.role_id = role_has_permissions.role_id \
+             WHERE role_has_permissions.permission_id = {permission_id} \
+             AND model_has_roles.model_type = {USER_MORPH_TYPE} \
+             AND model_has_roles.model_id = {user_id} \
+         )"
+    )
+    .select_one_as::<bool>()
+    .await?;
+    Ok(granted.unwrap_or(false))
+}
+
+/// The role names of every user of the organization, loaded at once.
+pub async fn roles_in_organization(
+    organization_id: &str,
+) -> laravel::Result<HashMap<i64, Vec<String>>> {
+    let rows = db::query!(
+        "SELECT users.id AS user_id, roles.name FROM roles \
+         JOIN model_has_roles ON model_has_roles.role_id = roles.id \
+         JOIN users ON users.id = model_has_roles.model_id \
+         WHERE model_has_roles.model_type = {USER_MORPH_TYPE} \
+         AND users.organization_id = {organization_id}"
+    )
+    .select_as::<UserRole>()
+    .await?;
+
+    let mut roles: HashMap<i64, Vec<String>> = HashMap::new();
+    for row in rows {
+        roles.entry(row.user_id).or_default().push(row.name);
+    }
+    Ok(roles)
+}
