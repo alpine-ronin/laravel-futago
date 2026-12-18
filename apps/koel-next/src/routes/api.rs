@@ -12,4 +12,5 @@ pub fn routes(route: &mut Router) {
     route.get("/artists/{artist}/songs/{song}", artist_songs::show);
     route.get("/me", profile::show);
     route.get("/playlist-folders", playlist_folder::index);
+    route.get("/playlist-folders/{playlist_folder}", playlist_folder::show);
 }

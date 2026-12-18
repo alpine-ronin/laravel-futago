@@ -42,6 +42,28 @@ pub async fn index(request: Request) -> laravel::Result<Response> {
     Ok(PhpJson(StatusCode::OK, Value::Array(resources)).into_response())
 }
 
+/// `Route::apiResource('playlist-folders', PlaylistFolderController::class)` behind `auth`: a
+/// signed-in user reaches `show`, a method `PlaylistFolderController` lacks, so Laravel renders
+/// the error as its non-debug JSON, pretty-printed, whether the folder exists or not.
+pub async fn show(request: Request) -> laravel::Result<Response> {
+    let Ok(user_id) = identity::user_id(&request) else {
+        return Ok(unauthenticated().into_response());
+    };
+    let signed_in = db::query!("SELECT id::bigint FROM users WHERE id = {user_id}")
+        .select_one_as::<i64>()
+        .await?
+        .is_some();
+    if !signed_in {
+        return Ok(unauthenticated().into_response());
+    }
+
+    Ok((
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{\n    \"message\": \"Server Error\"\n}",
+    )
+        .with_header("content-type", "application/json"))
+}
+
 /// Koel's `Handler` answer to a guest on an `auth` route.
 fn unauthenticated() -> PhpJson {
     let mut body = Map::new();
