@@ -15,6 +15,7 @@ pub fn routes(route: &mut Router) {
     route.get("/artists/{artist}/songs/{song}", artist_songs::show);
     route.get("/me", profile::show);
     route.get("/user", user::index);
+    route.get("/users", user::index);
     route.get("/me/passkeys", passkey::index);
     route.get(
         "/me/passkeys/confirmation-options",

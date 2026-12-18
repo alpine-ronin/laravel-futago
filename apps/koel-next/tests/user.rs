@@ -197,3 +197,36 @@ async fn users_list_the_organizations_users_with_phps_user_resources(app: Applic
         include_str!("php/get-api-user/req-a90cd77c0e248964.json.body"),
     );
 }
+
+#[laravel::test(app = create)]
+async fn users_index_answers_a_guest_with_koels_unauthenticated_body(app: Application) {
+    let response = app.get("/api/users").header("Host", "127.0.0.1:8001").await;
+
+    response
+        .assert_status(401)
+        .assert_header("content-type", "application/json");
+    assert_eq!(
+        response.text(),
+        include_str!("php/get-api-users/req-649cb40d52d2871e.json.body"),
+    );
+}
+
+#[laravel::test(app = create)]
+async fn users_index_lists_the_organizations_users_with_phps_user_resources(app: Application) {
+    seed_admin().await;
+    seed_other_users().await;
+
+    let response = app
+        .get("/api/users")
+        .header("Host", "127.0.0.1:8001")
+        .header("Authorization", TOKEN_USER_1)
+        .await;
+
+    response
+        .assert_ok()
+        .assert_header("content-type", "application/json");
+    futago_laravel::php_page::assert_same(
+        &response.text(),
+        include_str!("php/get-api-users/req-1010096e7f422338.json.body"),
+    );
+}
