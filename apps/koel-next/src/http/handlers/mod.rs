@@ -20,3 +20,4 @@ pub mod radio_station;
 pub mod remote;
 pub mod remote_manifest;
 pub mod theme;
+pub mod user_invitation;

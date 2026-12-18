@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8001",
+  "target": "/api/invitations",
+  "user_id": 1,
+  "status": 422,
+  "content_type": "application/json",
+  "body": "req-17d028d9d010b850.json.body"
+}

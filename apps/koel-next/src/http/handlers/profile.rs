@@ -201,6 +201,16 @@ async fn abilities(user_id: i64) -> laravel::Result<Vec<String>> {
     .await
 }
 
+/// `avatar_or_gravatar()` as a user resource's `avatar` field.
+pub(super) fn avatar_field(
+    stored: Option<&str>,
+    email: &str,
+    koel: &KoelGlobals,
+    profile: &ProfileConfig,
+) -> Value {
+    Value::from(avatar(stored, email, koel, profile))
+}
+
 /// `avatar_or_gravatar()`.
 fn avatar(
     stored: Option<&str>,
@@ -679,8 +689,13 @@ fn php_truthy(value: &Value) -> bool {
 }
 
 /// PHP's `(bool)` on a string: false only for `""` and `"0"`.
-fn php_truthy_str(string: &str) -> bool {
+pub(super) fn php_truthy_str(string: &str) -> bool {
     !string.is_empty() && string != "0"
+}
+
+/// Laravel's `JsonResponse` of `value` with `status`, encoded as `php_json_encode` does.
+pub(super) fn php_json_response(status: StatusCode, value: &Value) -> Response {
+    (status, php_json_encode(value)).with_header("content-type", "application/json")
 }
 
 /// `json_encode($data)` with Laravel's default `JsonResponse` options: slashes escaped, other
