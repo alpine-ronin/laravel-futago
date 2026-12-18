@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8001",
+  "target": "/api/duplicate-uploads",
+  "user_id": 1,
+  "status": 200,
+  "content_type": "application/json",
+  "body": "req-29b835e5c40c5cc8.json.body"
+}

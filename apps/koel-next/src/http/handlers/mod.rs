@@ -7,6 +7,7 @@ pub mod auth;
 pub mod authorize_dropbox;
 pub mod confirmation_options;
 pub mod fetch_demo_credits;
+pub mod fetch_duplicate_uploads;
 pub mod oidc;
 pub mod passkey;
 pub mod playlist;
