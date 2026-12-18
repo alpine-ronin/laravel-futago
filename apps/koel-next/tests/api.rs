@@ -293,3 +293,81 @@ async fn playlist_folder_answers_a_signed_in_user_with_phps_server_error(app: Ap
         assert_eq!(response.text(), body);
     }
 }
+
+#[laravel::test(app = create_with_legacy_schema)]
+async fn playlist_folder_playlists_answer_a_guest_with_koels_unauthenticated_body(
+    app: Application,
+) {
+    let response = app
+        .get("/api/playlist-folders/1/playlists")
+        .header("Host", "127.0.0.1:8014")
+        .await;
+
+    response
+        .assert_status(401)
+        .assert_header("content-type", "application/json");
+    assert_eq!(
+        response.text(),
+        include_str!(
+            "php/get-api-playlist-folders-playlist-folder-playlists/req-1e50eb91f4a8129a.json.body"
+        ),
+    );
+}
+
+#[laravel::test(app = create_with_legacy_schema)]
+async fn playlist_folder_playlists_answer_a_forged_identity_as_a_guest(app: Application) {
+    seed_user_1().await;
+
+    app.get("/api/playlist-folders/1/playlists")
+        .header("Host", "127.0.0.1:8014")
+        .header(
+            "X-Futago-Identity",
+            SIGNED_USER_1.replacen("v1.1.", "v1.2.", 1),
+        )
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = create_with_legacy_schema)]
+async fn playlist_folder_playlists_answer_a_signed_identity_without_a_user_as_a_guest(
+    app: Application,
+) {
+    app.get("/api/playlist-folders/1/playlists")
+        .header("Host", "127.0.0.1:8014")
+        .header("X-Futago-Identity", SIGNED_USER_1)
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = create_with_legacy_schema)]
+async fn playlist_folder_playlists_answer_a_signed_in_user_with_phps_server_error(
+    app: Application,
+) {
+    seed_user_1().await;
+
+    for (target, body) in [
+        (
+            "/api/playlist-folders/1/playlists",
+            include_str!(
+                "php/get-api-playlist-folders-playlist-folder-playlists/req-8b3effd46b752b7c.json.body"
+            ),
+        ),
+        (
+            "/api/playlist-folders/99999999/playlists",
+            include_str!(
+                "php/get-api-playlist-folders-playlist-folder-playlists/req-480a251947a6374f.json.body"
+            ),
+        ),
+    ] {
+        let response = app
+            .get(target)
+            .header("Host", "127.0.0.1:8014")
+            .header("X-Futago-Identity", SIGNED_USER_1)
+            .await;
+
+        response
+            .assert_status(500)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), body);
+    }
+}
