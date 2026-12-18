@@ -1,0 +1,9 @@
+{
+  "method": "HEAD",
+  "host": "127.0.0.1:8001",
+  "target": "/manifest.json",
+  "user_id": 1,
+  "status": 200,
+  "content_type": "application/manifest+json",
+  "body": "req-a3a4eb4ea15f2762.json.body"
+}
