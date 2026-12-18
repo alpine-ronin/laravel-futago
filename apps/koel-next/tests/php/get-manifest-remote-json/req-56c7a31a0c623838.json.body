@@ -1,0 +1,1 @@
+{"name":"Koel Remote Controller","start_url":"http:\/\/127.0.0.1:8001\/remote","display":"standalone","orientation":"portrait","icons":[{"src":"http:\/\/127.0.0.1:8001\/img\/icon.png","sizes":"192x192","type":"image\/png"}],"background_color":"#111111","description":"Personal audio streaming service that works.","theme_color":"#111111"}

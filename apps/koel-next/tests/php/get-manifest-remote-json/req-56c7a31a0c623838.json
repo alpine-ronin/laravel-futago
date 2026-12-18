@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8001",
+  "target": "/manifest-remote.json",
+  "user_id": 1,
+  "status": 200,
+  "content_type": "application/manifest+json",
+  "body": "req-56c7a31a0c623838.json.body"
+}

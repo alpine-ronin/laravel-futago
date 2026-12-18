@@ -7,7 +7,7 @@ use laravel::view::View;
 use serde_json::{Map, Value};
 
 /// `config('app.name')`, fixed in Koel's `config/app.php`.
-const APP_NAME: &str = "Koel";
+pub(crate) const APP_NAME: &str = "Koel";
 /// `config('app.tagline')`.
 const TAGLINE: &str = "Music streaming solution that works.";
 const BUILD_DIR: &str = "build";
