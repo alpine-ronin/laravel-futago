@@ -13,14 +13,33 @@ pub struct GoogleSso {
 /// `Socialite::driver('google')->redirect()`: stores a 40-character `state` in the session and
 /// redirects to Google's OAuth URL, built with `http_build_query(..., PHP_QUERY_RFC1738)`.
 pub async fn create(session: Session, google: Section<GoogleSso>, request: Request) -> Redirect {
+    let redirect_uri = format!("{}/auth/google/callback", request.origin());
+
+    socialite_redirect(
+        &session,
+        "https://accounts.google.com/o/oauth2/auth",
+        &google.client_id,
+        &redirect_uri,
+        "openid profile email",
+    )
+}
+
+/// Socialite's `AbstractProvider::redirect()`: a 40-character `state` in the session and the
+/// provider's code fields appended to `base` with `http_build_query(..., PHP_QUERY_RFC1738)`.
+pub(super) fn socialite_redirect(
+    session: &Session,
+    base: &str,
+    client_id: &str,
+    redirect_uri: &str,
+    scope: &str,
+) -> Redirect {
     let state = laravel::str::random(40);
     session.put("state", &state);
 
-    let redirect_uri = format!("{}/auth/google/callback", request.origin());
     let fields = [
-        ("client_id", google.client_id.as_str()),
-        ("redirect_uri", redirect_uri.as_str()),
-        ("scope", "openid profile email"),
+        ("client_id", client_id),
+        ("redirect_uri", redirect_uri),
+        ("scope", scope),
         ("response_type", "code"),
         ("state", state.as_str()),
     ];
@@ -30,7 +49,7 @@ pub async fn create(session: Session, google: Section<GoogleSso>, request: Reque
         .collect::<Vec<_>>()
         .join("&");
 
-    Redirect::to(format!("https://accounts.google.com/o/oauth2/auth?{query}"))
+    Redirect::to(format!("{base}?{query}"))
 }
 
 /// PHP's `urlencode()`: `A-Z a-z 0-9 - _ .` stay, a space becomes `+`, the rest is `%XX`.
