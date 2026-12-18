@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8001",
+  "target": "/api/playlists/01a284c4-b0fc-73fb-b95b-45a16e67e4a7/collaborators",
+  "user_id": null,
+  "status": 401,
+  "content_type": "application/json",
+  "body": "req-15494fcead406cbe.json.body"
+}

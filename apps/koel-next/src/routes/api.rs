@@ -2,8 +2,8 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     album_songs, api, artist_albums, artist_songs, confirmation_options, fetch_demo_credits,
-    passkey, playlist, playlist_folder, playlist_folder_playlists, playlist_songs, profile,
-    radio_station, theme,
+    passkey, playlist, playlist_collaborator, playlist_folder, playlist_folder_playlists,
+    playlist_songs, profile, radio_station, theme,
 };
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
@@ -29,6 +29,10 @@ pub fn routes(route: &mut Router) {
         playlist_folder_playlists::show,
     );
     route.get("/playlists/{playlist}", playlist::show);
+    route.get(
+        "/playlists/{playlist}/collaborators",
+        playlist_collaborator::index,
+    );
     route.get("/playlists/{playlist}/songs/{song}", playlist_songs::show);
     route.get("/radio/stations/{station}", radio_station::show);
     route.get("/demo/credits", fetch_demo_credits::show);

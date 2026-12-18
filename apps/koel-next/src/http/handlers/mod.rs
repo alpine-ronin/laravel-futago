@@ -10,6 +10,7 @@ pub mod fetch_demo_credits;
 pub mod oidc;
 pub mod passkey;
 pub mod playlist;
+pub mod playlist_collaborator;
 pub mod playlist_folder;
 pub mod playlist_folder_playlists;
 pub mod playlist_songs;
