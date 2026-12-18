@@ -209,3 +209,168 @@ pub async fn roles_in_organization(
     }
     Ok(roles)
 }
+
+/// `UserRepository::findOneByEmail()`: the id of the first user with that email.
+pub async fn find_id_by_email(email: &str) -> laravel::Result<Option<i64>> {
+    db::query!("SELECT id::bigint FROM users WHERE email = {email} LIMIT 1")
+        .select_one_as::<i64>()
+        .await
+}
+
+/// What `UserService::createUser()` stores for a user created without SSO or avatar.
+pub struct NewUser<'a> {
+    pub name: &'a str,
+    pub email: &'a str,
+    pub plain_text_password: &'a str,
+    pub organization_id: &'a str,
+}
+
+/// The request details `owen-it/laravel-auditing`'s resolvers record with an audit.
+pub struct AuditContext {
+    pub user_id: Option<i64>,
+    pub url: String,
+    pub ip_address: String,
+    pub user_agent: Option<String>,
+}
+
+/// `$organization->users()->create($data)`: the `hashed` password, `UserObserver::creating()`'s
+/// `public_id` and Subsonic API key (stored `encrypted`, with its HMAC under `APP_KEY`), then the
+/// `created` audit. Returns the new user's id.
+pub async fn create(user: &NewUser<'_>, audit: &AuditContext) -> laravel::Result<i64> {
+    let password = laravel::hash::make(user.plain_text_password)
+        .await?
+        .into_string();
+    let public_id = laravel::str::uuid().to_string();
+    let subsonic_api_key = laravel::str::uuid().to_string();
+    let subsonic_api_key_hash = subsonic_api_key_hash(&subsonic_api_key)?;
+    let encrypted_subsonic_api_key = laravel::crypt::encrypt_string(&subsonic_api_key)?;
+    let seconds = laravel::now().timestamp().as_second();
+    let (name, email, organization_id) = (user.name, user.email, user.organization_id);
+
+    let Some(id) = db::query!(
+        "INSERT INTO users (name, email, password, avatar, sso_id, sso_provider, organization_id, \
+         public_id, subsonic_api_key, subsonic_api_key_hash, updated_at, created_at) \
+         VALUES ({name}, {email}, {password}, NULL, NULL, NULL, {organization_id}, {public_id}, \
+         {encrypted_subsonic_api_key}, {subsonic_api_key_hash}, \
+         to_timestamp({seconds}) AT TIME ZONE 'UTC', to_timestamp({seconds}) AT TIME ZONE 'UTC') \
+         RETURNING id::bigint"
+    )
+    .select_one_as::<i64>()
+    .await?
+    else {
+        return Err(laravel::Error::msg("the users insert returned no id"));
+    };
+
+    let new_values = php_json_object(&[
+        ("name", serde_json::Value::from(name)),
+        ("email", serde_json::Value::from(email)),
+        ("avatar", serde_json::Value::Null),
+        ("sso_id", serde_json::Value::Null),
+        ("sso_provider", serde_json::Value::Null),
+        ("organization_id", serde_json::Value::from(organization_id)),
+        ("public_id", serde_json::Value::from(public_id)),
+        (
+            "subsonic_api_key",
+            serde_json::Value::from(encrypted_subsonic_api_key),
+        ),
+        (
+            "subsonic_api_key_hash",
+            serde_json::Value::from(subsonic_api_key_hash),
+        ),
+        ("id", serde_json::Value::from(id)),
+    ]);
+    let auditable_id = id.to_string();
+    let user_type = audit.user_id.map(|_| USER_MORPH_TYPE);
+    let (audit_user_id, url, ip_address, user_agent) = (
+        audit.user_id,
+        &audit.url,
+        &audit.ip_address,
+        &audit.user_agent,
+    );
+    db::query!(
+        "INSERT INTO audits (old_values, new_values, event, auditable_id, auditable_type, user_id, \
+         user_type, tags, ip_address, user_agent, url, updated_at, created_at) \
+         VALUES ('[]', {new_values}, 'created', {auditable_id}, {USER_MORPH_TYPE}, {audit_user_id}, \
+         {user_type}, NULL, CAST({ip_address} AS inet), {user_agent}, {url}, \
+         to_timestamp({seconds}) AT TIME ZONE 'UTC', to_timestamp({seconds}) AT TIME ZONE 'UTC')"
+    )
+    .update()
+    .await?;
+
+    Ok(id)
+}
+
+/// Spatie's `syncRoles($role)`: detaches every role, then attaches the `web` role of that name.
+/// A role that does not exist fails as `RoleDoesNotExist`.
+pub async fn sync_role(user_id: i64, name: &str) -> laravel::Result<()> {
+    let Some(role_id) =
+        db::query!("SELECT id FROM roles WHERE name = {name} AND guard_name = 'web' LIMIT 1")
+            .select_one_as::<i64>()
+            .await?
+    else {
+        return Err(laravel::Error::msg(format!(
+            "There is no role named `{name}` for guard `web`."
+        )));
+    };
+
+    db::query!(
+        "DELETE FROM model_has_roles \
+         WHERE model_type = {USER_MORPH_TYPE} AND model_id = {user_id}"
+    )
+    .update()
+    .await?;
+    db::query!(
+        "INSERT INTO model_has_roles (role_id, model_type, model_id) \
+         VALUES ({role_id}, {USER_MORPH_TYPE}, {user_id})"
+    )
+    .update()
+    .await?;
+
+    Ok(())
+}
+
+/// `ApiKeyAuthenticator::hash()`: `hash_hmac('sha256', $apiKey, config('app.key'))`.
+fn subsonic_api_key_hash(api_key: &str) -> laravel::Result<String> {
+    let Some(app_key) = laravel::config().app.key.clone() else {
+        return Err(laravel::Error::msg(
+            "No application encryption key has been specified.",
+        ));
+    };
+    Ok(hex::encode(hmac_sha256(
+        app_key.as_bytes(),
+        api_key.as_bytes(),
+    )))
+}
+
+/// RFC 2104 HMAC over SHA-256.
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+
+    const BLOCK_SIZE: usize = 64;
+    let mut block = [0_u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+
+    let inner_pad: Vec<u8> = block.iter().map(|byte| byte ^ 0x36).collect();
+    let outer_pad: Vec<u8> = block.iter().map(|byte| byte ^ 0x5c).collect();
+    let mut inner = Sha256::new();
+    inner.update(&inner_pad);
+    inner.update(message);
+    let mut outer = Sha256::new();
+    outer.update(&outer_pad);
+    outer.update(inner.finalize());
+    outer.finalize().into()
+}
+
+/// PHP's `json_encode()` of an associative array: keys in order, `/` escaped as `\/`.
+fn php_json_object(entries: &[(&str, serde_json::Value)]) -> String {
+    let body = entries
+        .iter()
+        .map(|(key, value)| format!("{}:{value}", serde_json::Value::from(*key)))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{{body}}}").replace('/', "\\/")
+}
