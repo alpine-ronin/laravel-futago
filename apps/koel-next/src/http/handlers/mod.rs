@@ -6,6 +6,7 @@ pub mod auth;
 pub mod authorize_dropbox;
 pub mod fetch_demo_credits;
 pub mod oidc;
+pub mod passkey;
 pub mod playlist;
 pub mod playlist_folder;
 pub mod playlist_folder_playlists;
