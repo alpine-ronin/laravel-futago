@@ -1,21 +1,16 @@
 use laravel::db::{self, values};
 use laravel::testing::prelude::*;
 
-/// `printf 'v1.1.1700000000' | openssl dgst -sha256 -hmac secret`, accepted with a long max age.
-const SIGNED_USER_1: &str =
-    "v1.1.1700000000.23c666bffe3fc56aa87e33775011c98f64a7c8d838292c02ad9d3c8c39852bd9";
+/// User 1's Sanctum token, as `app::testing::seed_sanctum_token(1)` stores it.
+const TOKEN_USER_1: &str = "Bearer 1|futago-1";
 
 fn create() -> Application {
     app::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([
-            (
-                "APP_KEY",
-                "base64:NObpYeJPZGYzFbO6ACVLDgnCiyMjW6xEnE2PpoezaOg=",
-            ),
-            ("FUTAGO_IDENTITY_SECRET", "secret"),
-            ("FUTAGO_IDENTITY_MAX_AGE", "4000000000"),
-        ])
+        .with_envs([(
+            "APP_KEY",
+            "base64:NObpYeJPZGYzFbO6ACVLDgnCiyMjW6xEnE2PpoezaOg=",
+        )])
         .refresh_database()
         .seed_once(app::testing::legacy_schema)
         .create()
@@ -70,6 +65,7 @@ async fn seed_admin() {
         .insert(values! { role_id: 1, model_type: "App\\Models\\User", model_id: 1 })
         .await
         .unwrap();
+    app::testing::seed_sanctum_token(1).await.unwrap();
 }
 
 #[laravel::test(app = create)]
@@ -86,24 +82,23 @@ async fn me_answers_a_guest_with_koels_unauthenticated_body(app: Application) {
 }
 
 #[laravel::test(app = create)]
-async fn me_answers_a_forged_identity_as_a_guest(app: Application) {
+async fn me_answers_a_forged_token_as_a_guest(app: Application) {
     seed_admin().await;
 
     app.get("/api/me")
         .header("Host", "127.0.0.1:8014")
-        .header(
-            "X-Futago-Identity",
-            SIGNED_USER_1.replacen("v1.1.", "v1.2.", 1),
-        )
+        .header("Authorization", "Bearer 1|futago-2")
         .await
         .assert_status(401);
 }
 
 #[laravel::test(app = create)]
-async fn me_answers_a_signed_identity_without_a_user_as_a_guest(app: Application) {
+async fn me_answers_a_token_without_a_user_as_a_guest(app: Application) {
+    app::testing::seed_sanctum_token(1).await.unwrap();
+
     app.get("/api/me")
         .header("Host", "127.0.0.1:8014")
-        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("Authorization", TOKEN_USER_1)
         .await
         .assert_status(401);
 }
@@ -115,7 +110,7 @@ async fn me_answers_the_signed_in_user_with_phps_user_resource(app: Application)
     let response = app
         .get("/api/me")
         .header("Host", "127.0.0.1:8014")
-        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("Authorization", TOKEN_USER_1)
         .await;
 
     response

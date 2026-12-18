@@ -1,12 +1,13 @@
 use std::fmt::Write as _;
 
-use futago_laravel::identity;
 use futago_laravel::json_api::json_date;
 use laravel::db;
 use laravel::http::StatusCode;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value};
+
+use crate::http::guards;
 
 #[derive(db::FromRow)]
 struct PlaylistFolder {
@@ -20,7 +21,7 @@ struct PlaylistFolder {
 /// `PlaylistFolderController::index`: `PlaylistFolderResource::collection($this->user->playlistFolders)`
 /// behind `auth`. The `hasMany` relation has no order, so rows come as the database returns them.
 pub async fn index(request: Request) -> laravel::Result<Response> {
-    let Ok(user_id) = identity::user_id(&request) else {
+    let Some(user_id) = guards::user_id(&request).await? else {
         return Ok(unauthenticated().into_response());
     };
     let signed_in = db::query!("SELECT id::bigint FROM users WHERE id = {user_id}")
@@ -46,7 +47,7 @@ pub async fn index(request: Request) -> laravel::Result<Response> {
 /// signed-in user reaches `show`, a method `PlaylistFolderController` lacks, so Laravel renders
 /// the error as its non-debug JSON, pretty-printed, whether the folder exists or not.
 pub async fn show(request: Request) -> laravel::Result<Response> {
-    let Ok(user_id) = identity::user_id(&request) else {
+    let Some(user_id) = guards::user_id(&request).await? else {
         return Ok(unauthenticated().into_response());
     };
     let signed_in = db::query!("SELECT id::bigint FROM users WHERE id = {user_id}")

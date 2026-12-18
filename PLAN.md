@@ -124,6 +124,12 @@ and measures how many routes reach parity with no hand edit.
   order in `futago plan` restricted to `PORTABLE` routes of `futago assess apps/koel-legacy`). Next action: the
   user's answer on the guard, then group 2 (routes 17–37 of that order, the remaining reads, about `$30`) with
   `--dry-run` first and the user's yes.
+- Handoff (2026-12-18, guard): spend `$0` (plan total `$22.78` of `$290`). User chose the app-only Sanctum guard:
+  `apps/koel-next/src/http/guards.rs`, swapped into the 6 handler files of the 11 routes, tests on
+  `Bearer 1|futago-1`, rule in `apps/koel-next/AGENTS.md`. Held-out `65/645` (`10.1 %`), coverage `590/784`; group 1
+  15/16 at parity (4 unedited, 11 with the guard hand edit; `/auth/google/redirect` still one header off). Details in
+  `FINDINGS.md` "Plan 5, Step 4". Next action: group 2 (routes 17–37 of the portable order, the remaining reads,
+  about `$30`): `futago port <route> --dry-run` on it, then the user's yes on the estimate.
 
 ## Step 5: Result
 - Goal: say how unattended the pipeline is, and what Plan 6 should fix.

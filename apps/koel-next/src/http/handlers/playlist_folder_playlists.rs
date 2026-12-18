@@ -1,7 +1,8 @@
-use futago_laravel::identity;
 use laravel::db;
 use laravel::http::StatusCode;
 use laravel::prelude::*;
+
+use crate::http::guards;
 
 /// `Route::apiResource('playlist-folders.playlists', PlaylistFolderPlaylistController::class)`
 /// behind `auth`: Koel's `Handler` answers a guest with its own body, and a signed-in user
@@ -18,7 +19,7 @@ pub async fn show(request: Request) -> laravel::Result<Response> {
 }
 
 async fn missing_controller_method(request: Request) -> laravel::Result<Response> {
-    let Ok(user_id) = identity::user_id(&request) else {
+    let Some(user_id) = guards::user_id(&request).await? else {
         return Ok(unauthenticated());
     };
     let signed_in = db::query!("SELECT id::bigint FROM users WHERE id = {user_id}")

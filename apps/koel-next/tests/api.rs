@@ -21,21 +21,10 @@ async fn ping_answers_an_empty_html_page_like_php(app: Application) {
     );
 }
 
-/// `printf 'v1.1.1700000000' | openssl dgst -sha256 -hmac secret`, accepted with a long max age.
-const SIGNED_USER_1: &str =
-    "v1.1.1700000000.23c666bffe3fc56aa87e33775011c98f64a7c8d838292c02ad9d3c8c39852bd9";
+/// User 1's Sanctum token, as `app::testing::seed_sanctum_token(1)` stores it.
+const TOKEN_USER_1: &str = "Bearer 1|futago-1";
 
-fn create_with_identity_secret() -> Application {
-    app::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([
-            ("FUTAGO_IDENTITY_SECRET", "secret"),
-            ("FUTAGO_IDENTITY_MAX_AGE", "4000000000"),
-        ])
-        .create()
-}
-
-#[laravel::test(app = create_with_identity_secret)]
+#[laravel::test(app = create_with_legacy_schema)]
 async fn album_song_answers_a_guest_with_koels_unauthenticated_body(app: Application) {
     let response = app
         .get("/api/albums/01ma2c9c326wr56kyr4mqh001p/songs/01a284c4-b082-7c5a-9771-f46c8e181674")
@@ -51,20 +40,21 @@ async fn album_song_answers_a_guest_with_koels_unauthenticated_body(app: Applica
     );
 }
 
-#[laravel::test(app = create_with_identity_secret)]
-async fn album_song_answers_a_forged_identity_as_a_guest(app: Application) {
+#[laravel::test(app = create_with_legacy_schema)]
+async fn album_song_answers_a_forged_token_as_a_guest(app: Application) {
+    seed_user_1().await;
+
     app.get("/api/albums/01ma2c9c326wr56kyr4mqh001p/songs/01a284c4-b082-7c5a-9771-f46c8e181674")
         .header("Host", "127.0.0.1:8014")
-        .header(
-            "X-Futago-Identity",
-            SIGNED_USER_1.replacen("v1.1.", "v1.2.", 1),
-        )
+        .header("Authorization", "Bearer 1|futago-2")
         .await
         .assert_status(401);
 }
 
-#[laravel::test(app = create_with_identity_secret)]
+#[laravel::test(app = create_with_legacy_schema)]
 async fn album_song_answers_a_signed_in_user_with_phps_server_error(app: Application) {
+    seed_user_1().await;
+
     for (target, body) in [
         (
             "/api/albums/01ma2c9c326wr56kyr4mqh001p/songs/01a284c4-b082-7c5a-9771-f46c8e181674",
@@ -78,7 +68,7 @@ async fn album_song_answers_a_signed_in_user_with_phps_server_error(app: Applica
         let response = app
             .get(target)
             .header("Host", "127.0.0.1:8014")
-            .header("X-Futago-Identity", SIGNED_USER_1)
+            .header("Authorization", TOKEN_USER_1)
             .await;
 
         response
@@ -88,7 +78,7 @@ async fn album_song_answers_a_signed_in_user_with_phps_server_error(app: Applica
     }
 }
 
-#[laravel::test(app = create_with_identity_secret)]
+#[laravel::test(app = create_with_legacy_schema)]
 async fn artist_album_answers_a_guest_with_koels_unauthenticated_body(app: Application) {
     let response = app
         .get("/api/artists/01ma2c9c2fjzjvq0nwq6xyahes/albums/01ma2c9c326wr56kyr4mqh001p")
@@ -104,20 +94,21 @@ async fn artist_album_answers_a_guest_with_koels_unauthenticated_body(app: Appli
     );
 }
 
-#[laravel::test(app = create_with_identity_secret)]
-async fn artist_album_answers_a_forged_identity_as_a_guest(app: Application) {
+#[laravel::test(app = create_with_legacy_schema)]
+async fn artist_album_answers_a_forged_token_as_a_guest(app: Application) {
+    seed_user_1().await;
+
     app.get("/api/artists/01ma2c9c2fjzjvq0nwq6xyahes/albums/01ma2c9c326wr56kyr4mqh001p")
         .header("Host", "127.0.0.1:8014")
-        .header(
-            "X-Futago-Identity",
-            SIGNED_USER_1.replacen("v1.1.", "v1.2.", 1),
-        )
+        .header("Authorization", "Bearer 1|futago-2")
         .await
         .assert_status(401);
 }
 
-#[laravel::test(app = create_with_identity_secret)]
+#[laravel::test(app = create_with_legacy_schema)]
 async fn artist_album_answers_a_signed_in_user_with_phps_server_error(app: Application) {
+    seed_user_1().await;
+
     for (target, body) in [
         (
             "/api/artists/01ma2c9c2fjzjvq0nwq6xyahes/albums/01ma2c9c326wr56kyr4mqh001p",
@@ -131,7 +122,7 @@ async fn artist_album_answers_a_signed_in_user_with_phps_server_error(app: Appli
         let response = app
             .get(target)
             .header("Host", "127.0.0.1:8014")
-            .header("X-Futago-Identity", SIGNED_USER_1)
+            .header("Authorization", TOKEN_USER_1)
             .await;
 
         response
@@ -141,7 +132,7 @@ async fn artist_album_answers_a_signed_in_user_with_phps_server_error(app: Appli
     }
 }
 
-#[laravel::test(app = create_with_identity_secret)]
+#[laravel::test(app = create_with_legacy_schema)]
 async fn artist_song_answers_a_guest_with_koels_unauthenticated_body(app: Application) {
     let response = app
         .get("/api/artists/01ma2c9c2fjzjvq0nwq6xyahes/songs/01a284c4-b082-7c5a-9771-f46c8e181674")
@@ -157,20 +148,21 @@ async fn artist_song_answers_a_guest_with_koels_unauthenticated_body(app: Applic
     );
 }
 
-#[laravel::test(app = create_with_identity_secret)]
-async fn artist_song_answers_a_forged_identity_as_a_guest(app: Application) {
+#[laravel::test(app = create_with_legacy_schema)]
+async fn artist_song_answers_a_forged_token_as_a_guest(app: Application) {
+    seed_user_1().await;
+
     app.get("/api/artists/01ma2c9c2fjzjvq0nwq6xyahes/songs/01a284c4-b082-7c5a-9771-f46c8e181674")
         .header("Host", "127.0.0.1:8014")
-        .header(
-            "X-Futago-Identity",
-            SIGNED_USER_1.replacen("v1.1.", "v1.2.", 1),
-        )
+        .header("Authorization", "Bearer 1|futago-2")
         .await
         .assert_status(401);
 }
 
-#[laravel::test(app = create_with_identity_secret)]
+#[laravel::test(app = create_with_legacy_schema)]
 async fn artist_song_answers_a_signed_in_user_with_phps_server_error(app: Application) {
+    seed_user_1().await;
+
     for (target, body) in [
         (
             "/api/artists/01ma2c9c2fjzjvq0nwq6xyahes/songs/01a284c4-b082-7c5a-9771-f46c8e181674",
@@ -184,7 +176,7 @@ async fn artist_song_answers_a_signed_in_user_with_phps_server_error(app: Applic
         let response = app
             .get(target)
             .header("Host", "127.0.0.1:8014")
-            .header("X-Futago-Identity", SIGNED_USER_1)
+            .header("Authorization", TOKEN_USER_1)
             .await;
 
         response
@@ -197,10 +189,6 @@ async fn artist_song_answers_a_signed_in_user_with_phps_server_error(app: Applic
 fn create_with_legacy_schema() -> Application {
     app::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([
-            ("FUTAGO_IDENTITY_SECRET", "secret"),
-            ("FUTAGO_IDENTITY_MAX_AGE", "4000000000"),
-        ])
         .refresh_database()
         .seed_once(app::testing::legacy_schema)
         .create()
@@ -222,6 +210,7 @@ async fn seed_user_1() {
         })
         .await
         .unwrap();
+    app::testing::seed_sanctum_token(1).await.unwrap();
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
@@ -241,24 +230,23 @@ async fn playlist_folder_answers_a_guest_with_koels_unauthenticated_body(app: Ap
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
-async fn playlist_folder_answers_a_forged_identity_as_a_guest(app: Application) {
+async fn playlist_folder_answers_a_forged_token_as_a_guest(app: Application) {
     seed_user_1().await;
 
     app.get("/api/playlist-folders/1")
         .header("Host", "127.0.0.1:8014")
-        .header(
-            "X-Futago-Identity",
-            SIGNED_USER_1.replacen("v1.1.", "v1.2.", 1),
-        )
+        .header("Authorization", "Bearer 1|futago-2")
         .await
         .assert_status(401);
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
-async fn playlist_folder_answers_a_signed_identity_without_a_user_as_a_guest(app: Application) {
+async fn playlist_folder_answers_a_token_without_a_user_as_a_guest(app: Application) {
+    app::testing::seed_sanctum_token(1).await.unwrap();
+
     app.get("/api/playlist-folders/1")
         .header("Host", "127.0.0.1:8014")
-        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("Authorization", TOKEN_USER_1)
         .await
         .assert_status(401);
 }
@@ -284,7 +272,7 @@ async fn playlist_folder_answers_a_signed_in_user_with_phps_server_error(app: Ap
         let response = app
             .get(target)
             .header("Host", "127.0.0.1:8014")
-            .header("X-Futago-Identity", SIGNED_USER_1)
+            .header("Authorization", TOKEN_USER_1)
             .await;
 
         response
@@ -315,26 +303,23 @@ async fn playlist_folder_playlists_answer_a_guest_with_koels_unauthenticated_bod
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
-async fn playlist_folder_playlists_answer_a_forged_identity_as_a_guest(app: Application) {
+async fn playlist_folder_playlists_answer_a_forged_token_as_a_guest(app: Application) {
     seed_user_1().await;
 
     app.get("/api/playlist-folders/1/playlists")
         .header("Host", "127.0.0.1:8014")
-        .header(
-            "X-Futago-Identity",
-            SIGNED_USER_1.replacen("v1.1.", "v1.2.", 1),
-        )
+        .header("Authorization", "Bearer 1|futago-2")
         .await
         .assert_status(401);
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
-async fn playlist_folder_playlists_answer_a_signed_identity_without_a_user_as_a_guest(
-    app: Application,
-) {
+async fn playlist_folder_playlists_answer_a_token_without_a_user_as_a_guest(app: Application) {
+    app::testing::seed_sanctum_token(1).await.unwrap();
+
     app.get("/api/playlist-folders/1/playlists")
         .header("Host", "127.0.0.1:8014")
-        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("Authorization", TOKEN_USER_1)
         .await
         .assert_status(401);
 }
@@ -362,7 +347,7 @@ async fn playlist_folder_playlists_answer_a_signed_in_user_with_phps_server_erro
         let response = app
             .get(target)
             .header("Host", "127.0.0.1:8014")
-            .header("X-Futago-Identity", SIGNED_USER_1)
+            .header("Authorization", TOKEN_USER_1)
             .await;
 
         response
@@ -393,26 +378,23 @@ async fn playlist_folder_playlist_answers_a_guest_with_koels_unauthenticated_bod
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
-async fn playlist_folder_playlist_answers_a_forged_identity_as_a_guest(app: Application) {
+async fn playlist_folder_playlist_answers_a_forged_token_as_a_guest(app: Application) {
     seed_user_1().await;
 
     app.get("/api/playlist-folders/1/playlists/01a284c4-b0fc-73fb-b95b-45a16e67e4a7")
         .header("Host", "127.0.0.1:8014")
-        .header(
-            "X-Futago-Identity",
-            SIGNED_USER_1.replacen("v1.1.", "v1.2.", 1),
-        )
+        .header("Authorization", "Bearer 1|futago-2")
         .await
         .assert_status(401);
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
-async fn playlist_folder_playlist_answers_a_signed_identity_without_a_user_as_a_guest(
-    app: Application,
-) {
+async fn playlist_folder_playlist_answers_a_token_without_a_user_as_a_guest(app: Application) {
+    app::testing::seed_sanctum_token(1).await.unwrap();
+
     app.get("/api/playlist-folders/1/playlists/01a284c4-b0fc-73fb-b95b-45a16e67e4a7")
         .header("Host", "127.0.0.1:8014")
-        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("Authorization", TOKEN_USER_1)
         .await
         .assert_status(401);
 }
@@ -440,7 +422,7 @@ async fn playlist_folder_playlist_answers_a_signed_in_user_with_phps_server_erro
         let response = app
             .get(target)
             .header("Host", "127.0.0.1:8014")
-            .header("X-Futago-Identity", SIGNED_USER_1)
+            .header("Authorization", TOKEN_USER_1)
             .await;
 
         response
@@ -467,24 +449,23 @@ async fn playlist_answers_a_guest_with_koels_unauthenticated_body(app: Applicati
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
-async fn playlist_answers_a_forged_identity_as_a_guest(app: Application) {
+async fn playlist_answers_a_forged_token_as_a_guest(app: Application) {
     seed_user_1().await;
 
     app.get("/api/playlists/01a284c4-b0fc-73fb-b95b-45a16e67e4a7")
         .header("Host", "127.0.0.1:8014")
-        .header(
-            "X-Futago-Identity",
-            SIGNED_USER_1.replacen("v1.1.", "v1.2.", 1),
-        )
+        .header("Authorization", "Bearer 1|futago-2")
         .await
         .assert_status(401);
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
-async fn playlist_answers_a_signed_identity_without_a_user_as_a_guest(app: Application) {
+async fn playlist_answers_a_token_without_a_user_as_a_guest(app: Application) {
+    app::testing::seed_sanctum_token(1).await.unwrap();
+
     app.get("/api/playlists/01a284c4-b0fc-73fb-b95b-45a16e67e4a7")
         .header("Host", "127.0.0.1:8014")
-        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("Authorization", TOKEN_USER_1)
         .await
         .assert_status(401);
 }
@@ -506,7 +487,7 @@ async fn playlist_answers_a_signed_in_user_with_phps_server_error(app: Applicati
         let response = app
             .get(target)
             .header("Host", "127.0.0.1:8014")
-            .header("X-Futago-Identity", SIGNED_USER_1)
+            .header("Authorization", TOKEN_USER_1)
             .await;
 
         response
@@ -535,24 +516,23 @@ async fn playlist_song_answers_a_guest_with_koels_unauthenticated_body(app: Appl
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
-async fn playlist_song_answers_a_forged_identity_as_a_guest(app: Application) {
+async fn playlist_song_answers_a_forged_token_as_a_guest(app: Application) {
     seed_user_1().await;
 
     app.get(PLAYLIST_SONG)
         .header("Host", "127.0.0.1:8014")
-        .header(
-            "X-Futago-Identity",
-            SIGNED_USER_1.replacen("v1.1.", "v1.2.", 1),
-        )
+        .header("Authorization", "Bearer 1|futago-2")
         .await
         .assert_status(401);
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
-async fn playlist_song_answers_a_signed_identity_without_a_user_as_a_guest(app: Application) {
+async fn playlist_song_answers_a_token_without_a_user_as_a_guest(app: Application) {
+    app::testing::seed_sanctum_token(1).await.unwrap();
+
     app.get(PLAYLIST_SONG)
         .header("Host", "127.0.0.1:8014")
-        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("Authorization", TOKEN_USER_1)
         .await
         .assert_status(401);
 }
@@ -578,7 +558,7 @@ async fn playlist_song_answers_a_signed_in_user_with_phps_server_error(app: Appl
         let response = app
             .get(target)
             .header("Host", "127.0.0.1:8014")
-            .header("X-Futago-Identity", SIGNED_USER_1)
+            .header("Authorization", TOKEN_USER_1)
             .await;
 
         response
@@ -605,24 +585,23 @@ async fn radio_station_answers_a_guest_with_koels_unauthenticated_body(app: Appl
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
-async fn radio_station_answers_a_forged_identity_as_a_guest(app: Application) {
+async fn radio_station_answers_a_forged_token_as_a_guest(app: Application) {
     seed_user_1().await;
 
     app.get("/api/radio/stations/1")
         .header("Host", "127.0.0.1:8014")
-        .header(
-            "X-Futago-Identity",
-            SIGNED_USER_1.replacen("v1.1.", "v1.2.", 1),
-        )
+        .header("Authorization", "Bearer 1|futago-2")
         .await
         .assert_status(401);
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
-async fn radio_station_answers_a_signed_identity_without_a_user_as_a_guest(app: Application) {
+async fn radio_station_answers_a_token_without_a_user_as_a_guest(app: Application) {
+    app::testing::seed_sanctum_token(1).await.unwrap();
+
     app.get("/api/radio/stations/1")
         .header("Host", "127.0.0.1:8014")
-        .header("X-Futago-Identity", SIGNED_USER_1)
+        .header("Authorization", TOKEN_USER_1)
         .await
         .assert_status(401);
 }
@@ -644,7 +623,7 @@ async fn radio_station_answers_a_signed_in_user_with_phps_server_error(app: Appl
         let response = app
             .get(target)
             .header("Host", "127.0.0.1:8014")
-            .header("X-Futago-Identity", SIGNED_USER_1)
+            .header("Authorization", TOKEN_USER_1)
             .await;
 
         response

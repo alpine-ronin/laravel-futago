@@ -2210,8 +2210,11 @@ name = "koel-next"
 version = "0.1.0"
 dependencies = [
  "futago-laravel",
+ "hex",
  "laravel-rust",
  "serde_json",
+ "sha2",
+ "subtle",
 ]
 
 [[package]]

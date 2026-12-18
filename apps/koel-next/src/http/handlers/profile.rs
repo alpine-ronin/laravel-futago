@@ -1,7 +1,6 @@
 use std::fmt::Write as _;
 
 use futago_laravel::cast::{php_float_string, php_int, php_string_to_int};
-use futago_laravel::identity;
 use laravel::config::Section;
 use laravel::db;
 use laravel::http::StatusCode;
@@ -9,6 +8,7 @@ use laravel::prelude::*;
 use serde_json::{Map, Value};
 
 use super::remote::KoelGlobals;
+use crate::http::guards;
 
 /// `Relation::getMorphClass()` of `App\Models\User`, which Koel's morph map leaves out.
 const USER_MORPH_TYPE: &str = "App\\Models\\User";
@@ -65,7 +65,7 @@ pub async fn show(
     profile: Section<ProfileConfig>,
     request: Request,
 ) -> laravel::Result<Response> {
-    let Ok(user_id) = identity::user_id(&request) else {
+    let Some(user_id) = guards::user_id(&request).await? else {
         return Ok(unauthenticated());
     };
     let Some(user) = db::query!(
