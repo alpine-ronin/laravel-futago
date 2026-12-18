@@ -86,3 +86,56 @@ async fn album_song_answers_a_signed_in_user_with_phps_server_error(app: Applica
         assert_eq!(response.text(), body);
     }
 }
+
+#[laravel::test(app = create_with_identity_secret)]
+async fn artist_album_answers_a_guest_with_koels_unauthenticated_body(app: Application) {
+    let response = app
+        .get("/api/artists/01ma2c9c2fjzjvq0nwq6xyahes/albums/01ma2c9c326wr56kyr4mqh001p")
+        .header("Host", "127.0.0.1:8014")
+        .await;
+
+    response
+        .assert_status(401)
+        .assert_header("content-type", "application/json");
+    assert_eq!(
+        response.text(),
+        include_str!("php/get-api-artists-artist-albums-album/req-9e7e9ad8c26665df.json.body"),
+    );
+}
+
+#[laravel::test(app = create_with_identity_secret)]
+async fn artist_album_answers_a_forged_identity_as_a_guest(app: Application) {
+    app.get("/api/artists/01ma2c9c2fjzjvq0nwq6xyahes/albums/01ma2c9c326wr56kyr4mqh001p")
+        .header("Host", "127.0.0.1:8014")
+        .header(
+            "X-Futago-Identity",
+            SIGNED_USER_1.replacen("v1.1.", "v1.2.", 1),
+        )
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = create_with_identity_secret)]
+async fn artist_album_answers_a_signed_in_user_with_phps_server_error(app: Application) {
+    for (target, body) in [
+        (
+            "/api/artists/01ma2c9c2fjzjvq0nwq6xyahes/albums/01ma2c9c326wr56kyr4mqh001p",
+            include_str!("php/get-api-artists-artist-albums-album/req-e96d8f420feb58df.json.body"),
+        ),
+        (
+            "/api/artists/99999999/albums/99999999",
+            include_str!("php/get-api-artists-artist-albums-album/req-97f7853dc08901b6.json.body"),
+        ),
+    ] {
+        let response = app
+            .get(target)
+            .header("Host", "127.0.0.1:8014")
+            .header("X-Futago-Identity", SIGNED_USER_1)
+            .await;
+
+        response
+            .assert_status(500)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), body);
+    }
+}
