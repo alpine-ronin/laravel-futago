@@ -114,6 +114,17 @@ and measures how many routes reach parity with no hand edit.
   crates templates scripts` is empty; held-out replay with `--allow-writes` and score recorded; spend recorded within
   the budget (stop and ask the user before going past it).
 
+- Handoff (2026-12-18, group 1 of the 114 portable routes): spend `$22.78` (plan total `$22.78` of `$290`). 16/16
+  routes ready, one commit each; 4/16 at held-out parity with no hand edit; held-out `45/645` (`7.0 %`), coverage
+  `590/784`. Decisions: `/log-viewer/*` `keep_legacy`, raw-SQL routes stay blocked. Tool gap 1 (bearer auth: the
+  prompt sends the agent to the identity header, so signed-user probes get `401`) costs 11 of the 16 and will cost
+  every authenticated route; details in `FINDINGS.md` "Plan 5, Step 4". Pending for the user: whether to add the
+  app-only Sanctum guard (`apps/koel-next`, counted hand edits on 11 routes, plus an `AGENTS.md` rule) before group
+  2. Runner: `futago port` per route, commit if ready, reset otherwise, stop on `blocked` or a spend cap (portable
+  order in `futago plan` restricted to `PORTABLE` routes of `futago assess apps/koel-legacy`). Next action: the
+  user's answer on the guard, then group 2 (routes 17–37 of that order, the remaining reads, about `$30`) with
+  `--dry-run` first and the user's yes.
+
 ## Step 5: Result
 - Goal: say how unattended the pipeline is, and what Plan 6 should fix.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` on the fourth app; Ping CRM
