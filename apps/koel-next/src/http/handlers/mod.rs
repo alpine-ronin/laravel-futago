@@ -9,6 +9,7 @@ pub mod confirmation_options;
 pub mod excerpt_search;
 pub mod fetch_demo_credits;
 pub mod fetch_duplicate_uploads;
+pub mod fetch_subfolders;
 pub mod get_lastfm_authorization_url;
 pub mod oidc;
 pub mod passkey;
