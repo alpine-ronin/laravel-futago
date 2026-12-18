@@ -2,8 +2,9 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     album_songs, api, artist_albums, artist_songs, confirmation_options, fetch_demo_credits,
-    fetch_duplicate_uploads, passkey, playlist, playlist_collaborator, playlist_folder,
-    playlist_folder_playlists, playlist_songs, profile, radio_station, theme, user_invitation,
+    fetch_duplicate_uploads, get_lastfm_authorization_url, passkey, playlist,
+    playlist_collaborator, playlist_folder, playlist_folder_playlists, playlist_songs, profile,
+    radio_station, theme, user_invitation,
 };
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
@@ -39,4 +40,8 @@ pub fn routes(route: &mut Router) {
     route.get("/duplicate-uploads", fetch_duplicate_uploads::index);
     route.get("/themes", theme::index);
     route.get("/invitations", user_invitation::show);
+    route.get(
+        "/lastfm/authorization-url",
+        get_lastfm_authorization_url::show,
+    );
 }
