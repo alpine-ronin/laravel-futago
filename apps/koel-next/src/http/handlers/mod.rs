@@ -7,5 +7,6 @@ pub mod oidc;
 pub mod playlist;
 pub mod playlist_folder;
 pub mod playlist_folder_playlists;
+pub mod playlist_songs;
 pub mod profile;
 pub mod remote;
