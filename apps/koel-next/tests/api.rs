@@ -730,6 +730,62 @@ async fn album_song_delete_answers_a_signed_in_user_with_phps_server_error(app: 
     }
 }
 
+const ARTIST_ALBUM: &str =
+    "/api/artists/01ma2c9c326wr56kyr4mqh001p/albums/01ma2c9c326wr56kyr4mqh001q";
+
+#[laravel::test(app = create_with_legacy_schema)]
+async fn artist_album_delete_answers_a_guest_with_koels_unauthenticated_body(app: Application) {
+    let response = app
+        .delete(ARTIST_ALBUM)
+        .header("Host", "127.0.0.1:8014")
+        .await;
+
+    response
+        .assert_status(401)
+        .assert_header("content-type", "application/json");
+    assert_eq!(response.text(), r#"{"error":"Unauthenticated."}"#);
+}
+
+#[laravel::test(app = create_with_legacy_schema)]
+async fn artist_album_delete_answers_a_forged_token_as_a_guest(app: Application) {
+    seed_user_1().await;
+
+    app.delete(ARTIST_ALBUM)
+        .header("Host", "127.0.0.1:8014")
+        .header("Authorization", "Bearer 1|futago-2")
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = create_with_legacy_schema)]
+async fn artist_album_delete_answers_a_token_without_a_user_as_a_guest(app: Application) {
+    app::testing::seed_sanctum_token(1).await.unwrap();
+
+    app.delete(ARTIST_ALBUM)
+        .header("Host", "127.0.0.1:8014")
+        .header("Authorization", TOKEN_USER_1)
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = create_with_legacy_schema)]
+async fn artist_album_delete_answers_a_signed_in_user_with_phps_server_error(app: Application) {
+    seed_user_1().await;
+
+    for target in [ARTIST_ALBUM, "/api/artists/99999999/albums/99999999"] {
+        let response = app
+            .delete(target)
+            .header("Host", "127.0.0.1:8014")
+            .header("Authorization", TOKEN_USER_1)
+            .await;
+
+        response
+            .assert_status(500)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), "{\n    \"message\": \"Server Error\"\n}");
+    }
+}
+
 #[laravel::test(app = create_with_legacy_schema)]
 async fn radio_station_answers_a_guest_with_koels_unauthenticated_body(app: Application) {
     let response = app
