@@ -1,3 +1,4 @@
+pub mod album;
 pub mod album_songs;
 pub mod api;
 pub mod app_manifest;
