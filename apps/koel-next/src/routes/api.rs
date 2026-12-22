@@ -64,6 +64,13 @@ pub fn routes(route: &mut Router) {
         "/playlist-folders/{playlist_folder}/playlists/{playlist}",
         playlist_folder_playlists::show,
     );
+    // `PlaylistFolderPlaylistController` lacks `update` just as it lacks `show`: both answer the
+    // same.
+    route.on(
+        &[Method::PUT, Method::PATCH],
+        "/playlist-folders/{playlist_folder}/playlists/{playlist}",
+        playlist_folder_playlists::show,
+    );
     route.get("/playlists", playlist::index);
     route.get("/playlists/{playlist}", playlist::show);
     route.get(
