@@ -185,6 +185,16 @@ and measures how many routes reach parity with no hand edit.
   route), proposed cap `$20`. Left after it: 36 group 3 routes. Next action: the user's yes on batch 2 and its cap,
   then run it (release binary, `LC_ALL=C` cap shim), replay and score.
 
+- Handoff (2026-12-22, group 3 batch 2): spend `$20.25` (cap `$20`, `$0.25` overrun; plan total about `$92.99` of
+  `$290`). 10 of the batch's 20 routes run: 6 ready and committed unedited (last commit `458df4a`), 4 failed (gaps 5,
+  6, 8, the flaky `tests/user.rs`, one cut by the cap), 10 not run. Counted hand edit on `GET /api/invitations`
+  (3-line clippy fix, `6030b2d`). New tool gap 8 (`blocked` read from the agent's prose). Held-out `158/645`
+  (`24.5 %`), coverage `590/784`. Details in `FINDINGS.md` "Plan 5, Step 4". Freeze held, tree clean. Runner change
+  (scratchpad): continue past `blocked`; `CARGO_BUILD_JOBS=4`. Cost per route rose to `$2.02` (batch 1 `$0.90`):
+  the 46 group 3 routes left (the 10 not run, from `POST /api/me/two-factor`, then the 36 after) would cost about
+  `$90`, plus optional retries of the 4 failed routes. Next action: the user's choice of the next batch's size and
+  cap (and whether to retry the 4), then run it, replay (about 50 minutes) and score.
+
 ## Step 5: Result
 - Goal: say how unattended the pipeline is, and what Plan 6 should fix.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` on the fourth app; Ping CRM
