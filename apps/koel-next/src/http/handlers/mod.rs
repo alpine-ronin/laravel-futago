@@ -2,6 +2,7 @@ pub mod album;
 pub mod album_songs;
 pub mod api;
 pub mod app_manifest;
+pub mod artist;
 pub mod artist_albums;
 pub mod artist_songs;
 pub mod auth;

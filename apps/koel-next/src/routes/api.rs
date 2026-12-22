@@ -1,10 +1,11 @@
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    album, album_songs, api, artist_albums, artist_songs, confirmation_options, excerpt_search,
-    fetch_demo_credits, fetch_duplicate_uploads, fetch_subfolders, get_lastfm_authorization_url,
-    passkey, playlist, playlist_collaborator, playlist_folder, playlist_folder_playlists,
-    playlist_songs, profile, radio_station, theme, user, user_invitation,
+    album, album_songs, api, artist, artist_albums, artist_songs, confirmation_options,
+    excerpt_search, fetch_demo_credits, fetch_duplicate_uploads, fetch_subfolders,
+    get_lastfm_authorization_url, passkey, playlist, playlist_collaborator, playlist_folder,
+    playlist_folder_playlists, playlist_songs, profile, radio_station, theme, user,
+    user_invitation,
 };
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
@@ -13,6 +14,7 @@ pub fn routes(route: &mut Router) {
     route.delete("/albums/{album}", album::destroy);
     route.get("/albums/{album}/songs/{song}", album_songs::show);
     route.delete("/albums/{album}/songs/{song}", album_songs::destroy);
+    route.delete("/artists/{artist}", artist::destroy);
     route.get("/artists/{artist}/albums/{album}", artist_albums::show);
     route.get("/artists/{artist}/songs/{song}", artist_songs::show);
     route.get("/me", profile::show);
