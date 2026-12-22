@@ -8,6 +8,7 @@ pub mod artist_songs;
 pub mod auth;
 pub mod authorize_dropbox;
 pub mod confirmation_options;
+pub mod disconnect_from_lastfm;
 pub mod excerpt_search;
 pub mod fetch_demo_credits;
 pub mod fetch_duplicate_uploads;

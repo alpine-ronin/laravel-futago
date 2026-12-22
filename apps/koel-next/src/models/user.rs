@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use laravel::db;
+use serde_json::{Map, Value};
 
 /// `Relation::getMorphClass()` of `App\Models\User`, which Koel's morph map leaves out.
 const USER_MORPH_TYPE: &str = "App\\Models\\User";
@@ -298,6 +299,118 @@ pub async fn create(user: &NewUser<'_>, audit: &AuditContext) -> laravel::Result
     .await?;
 
     Ok(id)
+}
+
+/// The preferences `UserPreferencesCast` encrypts.
+const ENCRYPTED_PREFERENCES: &[&str] = &["lastfm_session_key", "listenbrainz_token"];
+
+/// `$user->save()` after a change to `$user->preferences`: `UserPreferencesCast::set()`, then the
+/// `updated` audit. Nothing is written when the encoded preferences equal the `stored` ones.
+pub async fn save_preferences(
+    user_id: i64,
+    stored: Option<&str>,
+    mut preferences: Map<String, Value>,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    for key in ENCRYPTED_PREFERENCES {
+        if let Some(Value::String(secret)) = preferences.get_mut(*key) {
+            *secret = laravel::crypt::encrypt_string(secret)?;
+        }
+    }
+    let encoded = php_json_encode(&Value::Object(preferences));
+    if stored == Some(encoded.as_str()) {
+        return Ok(());
+    }
+
+    let seconds = laravel::now().timestamp().as_second();
+    db::query!(
+        "UPDATE users SET preferences = {encoded}, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {user_id}"
+    )
+    .update()
+    .await?;
+
+    let old_values = audited_preferences(Value::from(stored));
+    let new_values = audited_preferences(Value::from(encoded));
+    let auditable_id = user_id.to_string();
+    let user_type = audit.user_id.map(|_| USER_MORPH_TYPE);
+    let (audit_user_id, url, ip_address, user_agent) = (
+        audit.user_id,
+        &audit.url,
+        &audit.ip_address,
+        &audit.user_agent,
+    );
+    db::query!(
+        "INSERT INTO audits (old_values, new_values, event, auditable_id, auditable_type, user_id, \
+         user_type, tags, ip_address, user_agent, url, updated_at, created_at) \
+         VALUES ({old_values}, {new_values}, 'updated', {auditable_id}, {USER_MORPH_TYPE}, \
+         {audit_user_id}, {user_type}, NULL, CAST({ip_address} AS inet), {user_agent}, {url}, \
+         to_timestamp({seconds}) AT TIME ZONE 'UTC', to_timestamp({seconds}) AT TIME ZONE 'UTC')"
+    )
+    .update()
+    .await?;
+
+    Ok(())
+}
+
+/// An audit's values when only the raw `preferences` attribute changed.
+fn audited_preferences(raw: Value) -> String {
+    php_json_encode(&Value::Object(Map::from_iter([(
+        "preferences".to_owned(),
+        raw,
+    )])))
+}
+
+/// `json_encode()` with its default flags: `/` and everything but ASCII escaped, floats without a
+/// zero fraction.
+fn php_json_encode(value: &Value) -> String {
+    match value {
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(php_json_encode).collect();
+            format!("[{}]", items.join(","))
+        }
+        Value::Object(fields) => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(key, value)| format!("{}:{}", php_json_string(key), php_json_encode(value)))
+                .collect();
+            format!("{{{}}}", fields.join(","))
+        }
+        Value::String(string) => php_json_string(string),
+        Value::Number(number) if number.is_f64() => {
+            php_json_float(number.as_f64().unwrap_or_default())
+        }
+        scalar => scalar.to_string(),
+    }
+}
+
+fn php_json_string(string: &str) -> String {
+    let mut encoded = String::new();
+    for character in Value::from(string).to_string().chars() {
+        match character {
+            '/' => encoded.push_str("\\/"),
+            character if character.is_ascii() => encoded.push(character),
+            character => {
+                for unit in character.encode_utf16(&mut [0; 2]) {
+                    encoded.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    encoded
+}
+
+/// A float with `serialize_precision = -1`: the shortest digits that read back, in exponent form
+/// below `1.0e-4` or from `1.0e+17`.
+fn php_json_float(value: f64) -> String {
+    let scientific = format!("{value:e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or_default();
+    if (-4..17).contains(&exponent) {
+        return value.to_string();
+    }
+    let fraction = if mantissa.contains('.') { "" } else { ".0" };
+    format!("{mantissa}{fraction}e{exponent:+}")
 }
 
 /// Spatie's `syncRoles($role)`: detaches every role, then attaches the `web` role of that name.
