@@ -1116,6 +1116,59 @@ async fn artist_song_store_answers_a_signed_in_user_with_phps_server_error(app: 
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
+async fn song_store_answers_a_guest_with_koels_unauthenticated_body(app: Application) {
+    let response = app
+        .post("/api/songs")
+        .header("Host", "127.0.0.1:8014")
+        .await;
+
+    response
+        .assert_status(401)
+        .assert_header("content-type", "application/json");
+    assert_eq!(response.text(), r#"{"error":"Unauthenticated."}"#);
+}
+
+#[laravel::test(app = create_with_legacy_schema)]
+async fn song_store_answers_a_forged_token_as_a_guest(app: Application) {
+    seed_user_1().await;
+
+    app.post("/api/songs")
+        .header("Host", "127.0.0.1:8014")
+        .header("Authorization", "Bearer 1|futago-2")
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = create_with_legacy_schema)]
+async fn song_store_answers_a_token_without_a_user_as_a_guest(app: Application) {
+    app::testing::seed_sanctum_token(1).await.unwrap();
+
+    app.post("/api/songs")
+        .header("Host", "127.0.0.1:8014")
+        .header("Authorization", TOKEN_USER_1)
+        .await
+        .assert_status(401);
+}
+
+#[laravel::test(app = create_with_legacy_schema)]
+async fn song_store_answers_a_signed_in_user_with_phps_server_error(app: Application) {
+    seed_user_1().await;
+
+    let response = app
+        .post("/api/songs")
+        .header("Host", "127.0.0.1:8014")
+        .header("Authorization", TOKEN_USER_1)
+        .header("Content-Type", "application/json")
+        .body(r#"{"title":"New Song"}"#)
+        .await;
+
+    response
+        .assert_status(500)
+        .assert_header("content-type", "application/json");
+    assert_eq!(response.text(), "{\n    \"message\": \"Server Error\"\n}");
+}
+
+#[laravel::test(app = create_with_legacy_schema)]
 async fn radio_station_answers_a_guest_with_koels_unauthenticated_body(app: Application) {
     let response = app
         .get("/api/radio/stations/1")
