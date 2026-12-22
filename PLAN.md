@@ -200,8 +200,10 @@ and measures how many routes reach parity with no hand edit.
   commit `7ee1055`), `$1.50` per route. No retry of batch 2's 4 failed routes (user's choice). Details in `FINDINGS.md`
   "Plan 5, Step 4". Freeze held, tree clean. Runner as in batch 2 (scratchpad copy, cap shim with `LC_ALL=C`). Group 3
   left: 36 routes (after `POST /api/playlists/{playlist}/collaborators/invite` in the portable order), about `$54` at
-  this batch's rate. Next action: held-out replay with `--allow-writes` and `futago score` (`$0`, about 50 minutes),
-  then the user's choice of the next batch's size and cap.
+  this batch's rate. Held-out replay after it (fresh `env up`, `--allow-writes`): `futago score` **`186/645`
+  (`28.8 %`)**, coverage `590/784`, 7 of the 10 new routes at full parity, no earlier route lost parity. Next action:
+  the user's choice of the next batch's size and cap (whether to retry batch 2's 4 failed routes), then run it,
+  replay and score.
 
 ## Step 5: Result
 - Goal: say how unattended the pipeline is, and what Plan 6 should fix.
