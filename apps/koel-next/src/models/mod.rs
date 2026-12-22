@@ -1,3 +1,4 @@
+pub mod favorite;
 pub mod license;
 pub mod organization;
 pub mod passkey;
