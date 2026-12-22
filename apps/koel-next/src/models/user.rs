@@ -971,6 +971,37 @@ async fn insert_audits(
     Ok(())
 }
 
+/// `AuthenticationService::assignApiKey($user)`: a new key, stored `encrypted` with its hash.
+/// `saveQuietly()` records no audit.
+pub async fn regenerate_subsonic_api_key(user_id: i64) -> laravel::Result<()> {
+    // Eloquent decrypts the stored key to compare it with the new one, so an unreadable one fails
+    // the save, unless previous keys are configured.
+    if laravel::config().app.previous_keys.is_empty() {
+        let stored = db::query!(
+            "SELECT subsonic_api_key FROM users \
+             WHERE id = {user_id} AND subsonic_api_key IS NOT NULL"
+        )
+        .select_one_as::<String>()
+        .await?;
+        if let Some(stored) = stored {
+            laravel::crypt::decrypt_string(&stored)?;
+        }
+    }
+
+    let api_key = laravel::str::uuid().to_string();
+    let hash = subsonic_api_key_hash(&api_key)?;
+    let encrypted = laravel::crypt::encrypt_string(&api_key)?;
+    let seconds = laravel::now().timestamp().as_second();
+    db::query!(
+        "UPDATE users SET subsonic_api_key = {encrypted}, subsonic_api_key_hash = {hash}, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {user_id}"
+    )
+    .update()
+    .await?;
+
+    Ok(())
+}
+
 /// `ApiKeyAuthenticator::hash()`: `hash_hmac('sha256', $apiKey, config('app.key'))`.
 fn subsonic_api_key_hash(api_key: &str) -> laravel::Result<String> {
     let Some(app_key) = laravel::config().app.key.clone() else {

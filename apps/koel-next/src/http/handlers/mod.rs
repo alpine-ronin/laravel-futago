@@ -33,6 +33,7 @@ pub mod playlist_songs;
 pub mod profile;
 pub mod queue_state;
 pub mod radio_station;
+pub mod regenerate_subsonic_api_key;
 pub mod remote;
 pub mod remote_manifest;
 pub mod theme;
