@@ -152,3 +152,115 @@ async fn index_lists_only_the_users_passkeys_as_passkey_resources(app: Applicati
         ),
     );
 }
+
+/// Passkeys 1 and 3 belong to user 1, passkey 2 to user 2.
+async fn seed_passkeys() {
+    for (id, user_id) in [(1, 1), (2, 2), (3, 1)] {
+        seed_passkey(id, user_id, "MacBook", "{}", false).await;
+    }
+}
+
+async fn passkey_ids() -> Vec<i64> {
+    db::query!("SELECT id FROM passkeys ORDER BY id")
+        .select_as::<i64>()
+        .await
+        .unwrap()
+}
+
+#[laravel::test(app = create)]
+async fn destroy_answers_a_guest_or_a_forged_token_with_koels_unauthenticated_body(
+    app: Application,
+) {
+    seed_users().await;
+    seed_passkeys().await;
+
+    for request in [
+        app.delete("/api/me/passkeys/1"),
+        app.delete("/api/me/passkeys/1")
+            .header("Authorization", "Bearer 1|futago-2"),
+        app.delete("/api/me/passkeys/99999999"),
+        app.delete("/api/me/passkeys/abc"),
+    ] {
+        let response = request.header("Host", "127.0.0.1:8001").await;
+
+        response
+            .assert_status(401)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), r#"{"error":"Unauthenticated."}"#);
+    }
+    assert_eq!(passkey_ids().await, [1, 2, 3]);
+}
+
+#[laravel::test(app = create)]
+async fn destroy_deletes_only_the_users_own_passkey(app: Application) {
+    seed_users().await;
+    seed_passkeys().await;
+
+    let response = app
+        .delete("/api/me/passkeys/1")
+        .header("Host", "127.0.0.1:8001")
+        .header("Authorization", TOKEN_USER_1)
+        .await;
+
+    response.assert_status(204);
+    assert_eq!(response.text(), "");
+    assert_eq!(passkey_ids().await, [2, 3]);
+}
+
+#[laravel::test(app = create)]
+async fn destroy_refuses_another_users_passkey(app: Application) {
+    seed_users().await;
+    seed_passkeys().await;
+
+    let response = app
+        .delete("/api/me/passkeys/2")
+        .header("Host", "127.0.0.1:8001")
+        .header("Authorization", TOKEN_USER_1)
+        .await;
+
+    response
+        .assert_status(403)
+        .assert_header("content-type", "application/json");
+    assert_eq!(
+        response.text(),
+        "{\n    \"message\": \"This action is unauthorized.\"\n}",
+    );
+    assert_eq!(passkey_ids().await, [1, 2, 3]);
+}
+
+#[laravel::test(app = create)]
+async fn destroy_answers_a_missing_passkey_with_the_model_not_found_404(app: Application) {
+    seed_users().await;
+    seed_passkeys().await;
+
+    let response = app
+        .delete("/api/me/passkeys/99999999")
+        .header("Host", "127.0.0.1:8001")
+        .header("Authorization", TOKEN_USER_1)
+        .await;
+
+    response
+        .assert_status(404)
+        .assert_header("content-type", "application/json");
+    assert_eq!(
+        response.text(),
+        "{\n    \"message\": \"No query results for model [App\\\\Models\\\\Passkey] 99999999\"\n}",
+    );
+    assert_eq!(passkey_ids().await, [1, 2, 3]);
+}
+
+#[laravel::test(app = create)]
+async fn destroy_answers_an_id_postgresql_refuses_with_a_server_error(app: Application) {
+    seed_users().await;
+
+    let response = app
+        .delete("/api/me/passkeys/abc")
+        .header("Host", "127.0.0.1:8001")
+        .header("Authorization", TOKEN_USER_1)
+        .await;
+
+    response
+        .assert_status(500)
+        .assert_header("content-type", "application/json");
+    assert_eq!(response.text(), "{\n    \"message\": \"Server Error\"\n}");
+}

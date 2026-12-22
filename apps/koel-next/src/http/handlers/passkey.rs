@@ -2,12 +2,13 @@ use std::fmt::Write as _;
 
 use futago_laravel::json_api::json_date;
 use laravel::db;
-use laravel::http::StatusCode;
+use laravel::http::{NoContent, StatusCode};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value};
 
 use crate::http::guards;
+use crate::models::passkey as passkeys;
 
 #[derive(db::FromRow)]
 struct Passkey {
@@ -37,6 +38,50 @@ pub async fn index(request: Request) -> laravel::Result<Response> {
 
     let resources = passkeys.into_iter().map(into_json).collect();
     Ok(PhpJson(StatusCode::OK, Value::Array(resources)).into_response())
+}
+
+/// `PasskeyController::destroy` behind `auth`: `SubstituteBindings` answers a missing passkey
+/// before `PasskeyPolicy::delete` refuses another user's.
+pub async fn destroy(request: Request) -> laravel::Result<Response> {
+    let Some(user_id) = guards::user_id(&request).await? else {
+        return Ok(unauthenticated().into_response());
+    };
+
+    let passkey_id = request.route("passkey").unwrap_or_default();
+    let passkey = match passkeys::find(passkey_id).await {
+        Ok(Some(passkey)) => passkey,
+        Ok(None) => {
+            return Ok(exception_response(
+                StatusCode::NOT_FOUND,
+                &format!("No query results for model [App\\Models\\Passkey] {passkey_id}"),
+            ));
+        }
+        Err(error) => {
+            laravel::report(error);
+            return Ok(exception_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Server Error",
+            ));
+        }
+    };
+    if passkey.user_id != user_id {
+        return Ok(exception_response(
+            StatusCode::FORBIDDEN,
+            "This action is unauthorized.",
+        ));
+    }
+
+    passkeys::delete(passkey.id).await?;
+
+    Ok(NoContent.into_response())
+}
+
+/// Laravel's non-debug exception JSON: `JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES |
+/// JSON_UNESCAPED_UNICODE`, which `futago_laravel::json_api::model_not_found`'s compact body
+/// does not match byte for byte.
+fn exception_response(status: StatusCode, message: &str) -> Response {
+    let body = format!("{{\n    \"message\": {}\n}}", Value::from(message));
+    (status, body).with_header("content-type", "application/json")
 }
 
 /// Koel's `Handler` answer to a guest on an `auth` route.

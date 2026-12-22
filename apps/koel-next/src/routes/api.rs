@@ -51,6 +51,7 @@ pub fn routes(route: &mut Router) {
     route.get("/user", user::index);
     route.get("/users", user::index);
     route.get("/me/passkeys", passkey::index);
+    route.delete("/me/passkeys/{passkey}", passkey::destroy);
     route.get(
         "/me/passkeys/confirmation-options",
         confirmation_options::show,
