@@ -51,6 +51,7 @@ pub fn routes(route: &mut Router) {
     route.get("/user", user::index);
     route.delete("/user/{user}", user::destroy);
     route.get("/users", user::index);
+    route.delete("/users/{user}", user::destroy);
     route.get("/me/passkeys", passkey::index);
     route.delete("/me/passkeys/{passkey}", passkey::destroy);
     route.get(

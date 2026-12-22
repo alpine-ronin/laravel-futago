@@ -685,3 +685,72 @@ async fn users_index_lists_the_organizations_users_with_phps_user_resources(app:
         include_str!("php/get-api-users/req-1010096e7f422338.json.body"),
     );
 }
+
+#[laravel::test(app = create)]
+async fn users_destroy_refuses_guests_missing_users_and_unauthorized_users(app: Application) {
+    seed_admin().await;
+    seed_other_users().await;
+    app::testing::seed_sanctum_token(2).await.unwrap();
+
+    for (token, public_id, status, body) in [
+        (
+            "Bearer 1|futago-2",
+            USER_2,
+            401,
+            r#"{"error":"Unauthenticated."}"#,
+        ),
+        (
+            TOKEN_USER_1,
+            "3",
+            404,
+            "{\n    \"message\": \"No query results for model [App\\\\Models\\\\User] 3\"\n}",
+        ),
+        (
+            TOKEN_USER_2,
+            "bc1bf534-2492-48cc-9bd5-c327a9d6505c",
+            403,
+            "{\n    \"message\": \"This action is unauthorized.\"\n}",
+        ),
+    ] {
+        let response = app
+            .delete(format!("/api/users/{public_id}"))
+            .header("Host", HOST)
+            .header("Authorization", token)
+            .await;
+
+        response
+            .assert_status(status)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), body);
+    }
+    assert_eq!(select_strings!("SELECT name FROM users").len(), 6);
+    assert!(select_strings!("SELECT event FROM audits").is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn users_destroy_deletes_the_user_with_its_tokens_and_audits_the_url(app: Application) {
+    seed_admin().await;
+    seed_other_users().await;
+    app::testing::seed_sanctum_token(2).await.unwrap();
+
+    let response = app
+        .delete(format!("/api/users/{USER_2}"))
+        .header("Host", HOST)
+        .header("Authorization", TOKEN_USER_1)
+        .await;
+
+    response.assert_status(204);
+    assert_eq!(response.text(), "");
+    assert_eq!(
+        select_strings!("SELECT id::text FROM users ORDER BY id"),
+        ["1", "3", "4", "5", "6"],
+    );
+    assert_eq!(
+        select_strings!("SELECT tokenable_id::text FROM personal_access_tokens"),
+        ["1"],
+    );
+    assert_eq!(
+        select_strings!("SELECT event || ' ' || url FROM audits ORDER BY id"),
+        ["updated", "deleted"].map(|event| format!("{event} http://{HOST}/api/users/{USER_2}")),
+    );
+}
