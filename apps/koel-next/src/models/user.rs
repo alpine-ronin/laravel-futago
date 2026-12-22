@@ -423,7 +423,7 @@ fn audited_preferences(raw: Value) -> String {
 
 /// `json_encode()` with its default flags: `/` and everything but ASCII escaped, floats without a
 /// zero fraction.
-fn php_json_encode(value: &Value) -> String {
+pub(super) fn php_json_encode(value: &Value) -> String {
     match value {
         Value::Array(items) => {
             let items: Vec<String> = items.iter().map(php_json_encode).collect();

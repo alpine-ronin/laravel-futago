@@ -27,6 +27,7 @@ pub mod playlist_folder;
 pub mod playlist_folder_playlists;
 pub mod playlist_songs;
 pub mod profile;
+pub mod queue_state;
 pub mod radio_station;
 pub mod remote;
 pub mod remote_manifest;
