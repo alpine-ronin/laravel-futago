@@ -124,10 +124,10 @@ fn token_is_array(request: &Request) -> bool {
         .unwrap_or_default();
 
     if content_type.contains("/json") || content_type.contains("+json") {
-        if let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(body) {
-            if let Some(token) = fields.get("token") {
-                return !token.is_string();
-            }
+        if let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(body)
+            && let Some(token) = fields.get("token")
+        {
+            return !token.is_string();
         }
     } else if content_type
         .to_ascii_lowercase()

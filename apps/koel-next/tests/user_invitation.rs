@@ -91,7 +91,7 @@ async fn a_valid_token_answers_the_user_prospect_resource(app: Application) {
     seed_prospect(days_ago(6)).await;
 
     let response = app
-        .get(&format!("/api/invitations?token={TOKEN}"))
+        .get(format!("/api/invitations?token={TOKEN}"))
         .header("Host", "127.0.0.1:8001")
         .await;
 
@@ -109,7 +109,7 @@ async fn an_expired_invitation_answers_404(app: Application) {
     seed_prospect(days_ago(8)).await;
 
     let response = app
-        .get(&format!("/api/invitations?token={TOKEN}"))
+        .get(format!("/api/invitations?token={TOKEN}"))
         .header("Host", "127.0.0.1:8001")
         .await;
 
