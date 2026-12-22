@@ -155,6 +155,18 @@ and measures how many routes reach parity with no hand edit.
   writes), run `futago port <route> --dry-run` first, give the estimate and wait for the user's yes before any paid
   run. Do not start group 3 in this session.
 
+- Handoff (2026-12-22, group 3 batch 1, killed on low memory): batch spend `$12.13` plus `$0.40` of cap-shim tests
+  (plan total about `$65.94` of `$290`). Of the first 20 group 3 routes (user cap `$34`): 15 ready and committed
+  unedited (last commit `bb78c8c`), `POST /api/broadcasting/auth` failed (tool gaps 4, 5 and new gap 6), and Claude
+  Code killed the run on low system memory during route 17 (`PUT|PATCH /api/playlists/{playlist}/songs/{song}`,
+  reset). 76 of the 77 group 3 routes have no stored PHP answers (writes get none, by design). Details in
+  `FINDINGS.md` "Plan 5, Step 4". Tree clean; no change under `crates/`, `templates/`, `scripts/`. Not in any group
+  yet: `GET /lastfm/callback` (position <= 37, never ported or recorded). Runner: as in group 2, plus a `claude` shim
+  first on `PATH` (set `LC_ALL=C`; it sums `total_cost_usd` into a ledger and passes the remaining cap as
+  `--max-budget-usd`). Next action: the user's yes to rerun the batch's last 5 routes (route 17 and the 4 not run,
+  about `$4` left in the batch's approved `$34`) with memory checked first, then held-out replay with
+  `--allow-writes` and `futago score`, then batch 2 with an estimate.
+
 ## Step 5: Result
 - Goal: say how unattended the pipeline is, and what Plan 6 should fix.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` on the fourth app; Ping CRM
