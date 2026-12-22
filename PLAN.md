@@ -167,6 +167,15 @@ and measures how many routes reach parity with no hand edit.
   about `$4` left in the batch's approved `$34`) with memory checked first, then held-out replay with
   `--allow-writes` and `futago score`, then batch 2 with an estimate.
 
+- Handoff (2026-12-22, group 3 batch 1 done): the last 5 routes of batch 1 ran on the user's yes, all ready and
+  committed unedited (last commit `93efc66`). Batch 1: 20 of 21 runs ready, `POST /api/broadcasting/auth` failed
+  (tool gaps 4, 5, 6). Spend `$18.93` plus `$0.40` of shim tests, plan total about `$72.74` of `$290`. Details in
+  `FINDINGS.md` "Plan 5, Step 4". Tree clean; freeze held. The runner now uses the release binary (build
+  `cargo build --release -p futago-cli` once, call `./target/release/futago port`), with the `LC_ALL=C` cap shim.
+  Group 3 left: 57 routes (from `POST /api/forgot-password`, position 22 of the 77), plus `GET /lastfm/callback`.
+  Next action (new session): held-out replay with `--allow-writes` and `futago score` for groups 1–3 so far ($0),
+  then batch 2 with an estimate and the user's yes.
+
 ## Step 5: Result
 - Goal: say how unattended the pipeline is, and what Plan 6 should fix.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` on the fourth app; Ping CRM
