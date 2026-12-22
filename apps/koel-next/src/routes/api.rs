@@ -38,6 +38,12 @@ pub fn routes(route: &mut Router) {
     // `ArtistSongController` lacks `store` just as it lacks `show`: both answer the same.
     route.post("/artists/{artist}/songs", artist_songs::show);
     route.get("/artists/{artist}/songs/{song}", artist_songs::show);
+    // `ArtistSongController` lacks `update` just as it lacks `show`: both answer the same.
+    route.on(
+        &[Method::PUT, Method::PATCH],
+        "/artists/{artist}/songs/{song}",
+        artist_songs::show,
+    );
     route.delete("/artists/{artist}/songs/{song}", artist_songs::destroy);
     route.post("/songs", api::store);
     route.get("/me", profile::show);
