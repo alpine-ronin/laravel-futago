@@ -18,6 +18,7 @@ pub mod fetch_subfolders;
 pub mod forgot_password;
 pub mod get_lastfm_authorization_url;
 pub mod google_callback;
+pub mod logout;
 pub mod new_session;
 pub mod oidc;
 pub mod passkey;

@@ -6,7 +6,7 @@ use crate::http::handlers::{
     activate_license, album, album_songs, api, artist, artist_albums, artist_songs,
     confirmation_options, disconnect_from_lastfm, enroll, excerpt_search, fetch_demo_credits,
     fetch_duplicate_uploads, fetch_subfolders, forgot_password, get_lastfm_authorization_url,
-    passkey, playlist, playlist_collaborator, playlist_folder, playlist_folder_playlists,
+    logout, passkey, playlist, playlist_collaborator, playlist_folder, playlist_folder_playlists,
     playlist_songs, profile, queue_state, radio_station, theme, user, user_invitation,
 };
 
@@ -48,6 +48,10 @@ pub fn routes(route: &mut Router) {
     route.delete("/artists/{artist}/songs/{song}", artist_songs::destroy);
     route.post("/songs", api::store);
     route.get("/me", profile::show);
+    // Outside PHP's `auth` group; shares its `throttle:10,1` count with `/forgot-password`.
+    route
+        .delete("/me", logout::destroy)
+        .middleware(Throttle::per_minute(10));
     route.get("/user", user::index);
     route.delete("/user/{user}", user::destroy);
     route.get("/users", user::index);
