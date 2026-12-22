@@ -121,6 +121,7 @@ pub fn routes(route: &mut Router) {
         .post("/forgot-password", forgot_password::store)
         .middleware(Throttle::per_minute(10));
     route.get("/invitations", user_invitation::show);
+    route.delete("/invitations", user_invitation::destroy);
     route.get(
         "/lastfm/authorization-url",
         get_lastfm_authorization_url::show,

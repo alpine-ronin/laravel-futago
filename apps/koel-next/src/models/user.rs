@@ -590,6 +590,35 @@ pub async fn find_deletable(public_id: &str) -> laravel::Result<Option<Deletable
     .await
 }
 
+/// `UserRepository::findOneByEmail()` when that user `is_prospect`, a truthy `invitation_token`.
+pub async fn find_deletable_prospect(email: &str) -> laravel::Result<Option<DeletableUser>> {
+    db::query!(
+        "SELECT id::bigint AS id, name, email, preferences, invited_at::text AS invited_at, \
+         invitation_accepted_at::text AS invitation_accepted_at, \
+         invited_by_id::bigint AS invited_by_id, avatar, sso_provider, sso_id, public_id, \
+         organization_id, subsonic_api_key, subsonic_api_key_hash, two_factor_secret, \
+         two_factor_recovery_codes, two_factor_confirmed_at::text AS two_factor_confirmed_at, \
+         deletion_requested_at::text AS deletion_requested_at \
+         FROM users WHERE email = {email} AND invitation_token NOT IN ('', '0') LIMIT 1"
+    )
+    .select_one_as::<DeletableUser>()
+    .await
+}
+
+/// Whether a user of another organization has that email.
+pub async fn email_taken_outside_organization(
+    email: &str,
+    organization_id: &str,
+) -> laravel::Result<bool> {
+    let taken = db::query!(
+        "SELECT EXISTS (SELECT 1 FROM users \
+         WHERE email = {email} AND organization_id <> {organization_id})"
+    )
+    .select_one_as::<bool>()
+    .await?;
+    Ok(taken.unwrap_or(false))
+}
+
 /// `UserService::scheduleUserDeletion()` before its job: marks the user, with the `updated` audit,
 /// then `TokenManager::destroyTokens()`.
 pub async fn request_deletion(
