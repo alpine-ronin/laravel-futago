@@ -56,6 +56,10 @@ pub fn routes(route: &mut Router) {
     );
     route.get("/playlist-folders", playlist_folder::index);
     route.get("/playlist-folders/{playlist_folder}", playlist_folder::show);
+    route.delete(
+        "/playlist-folders/{playlist_folder}",
+        playlist_folder::destroy,
+    );
     route.get(
         "/playlist-folders/{playlist_folder}/playlists",
         playlist_folder_playlists::index,

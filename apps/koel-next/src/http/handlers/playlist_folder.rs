@@ -2,21 +2,13 @@ use std::fmt::Write as _;
 
 use futago_laravel::json_api::json_date;
 use laravel::db;
-use laravel::http::StatusCode;
+use laravel::http::{NoContent, StatusCode};
 use laravel::prelude::*;
-use laravel::time::Timestamp;
 use serde_json::{Map, Value};
 
 use crate::http::guards;
-
-#[derive(db::FromRow)]
-struct PlaylistFolder {
-    id: String,
-    name: String,
-    parent_id: Option<String>,
-    user_id: i64,
-    created_at: Option<Timestamp>,
-}
+use crate::models::playlist_folder::{self as folders, PlaylistFolder};
+use crate::models::user::AuditContext;
 
 /// `PlaylistFolderController::index`: `PlaylistFolderResource::collection($this->user->playlistFolders)`
 /// behind `auth`. The `hasMany` relation has no order, so rows come as the database returns them.
@@ -63,6 +55,62 @@ pub async fn show(request: Request) -> laravel::Result<Response> {
         "{\n    \"message\": \"Server Error\"\n}",
     )
         .with_header("content-type", "application/json"))
+}
+
+/// `PlaylistFolderController::destroy` behind `auth`: `SubstituteBindings` answers a missing
+/// folder before `authorize('own')` refuses another user's.
+pub async fn destroy(request: Request) -> laravel::Result<Response> {
+    let Some(user_id) = guards::user_id(&request).await? else {
+        return Ok(unauthenticated().into_response());
+    };
+
+    let folder_id = request.route("playlist_folder").unwrap_or_default();
+    let Some(folder) = folders::find(folder_id).await? else {
+        return Ok(exception_response(
+            StatusCode::NOT_FOUND,
+            &format!("No query results for model [App\\Models\\PlaylistFolder] {folder_id}"),
+        ));
+    };
+    if folder.user_id != user_id {
+        return Ok(exception_response(
+            StatusCode::FORBIDDEN,
+            "This action is unauthorized.",
+        ));
+    }
+
+    let audit = AuditContext {
+        user_id: Some(user_id),
+        url: request.full_url(),
+        ip_address: request.ip().to_string(),
+        user_agent: Some(request.header("user-agent").unwrap_or_default().to_owned()),
+    };
+    folders::delete(&folder.id, &audited_values(&folder), &audit).await?;
+
+    Ok(NoContent.into_response())
+}
+
+/// The folder's attributes as its audits store them: in column order, without the timestamps.
+fn audited_values(folder: &PlaylistFolder) -> String {
+    let mut fields = Map::new();
+    for (key, value) in [
+        ("id", Value::from(folder.id.as_str())),
+        ("name", Value::from(folder.name.as_str())),
+        ("user_id", Value::from(folder.user_id)),
+        ("parent_id", Value::from(folder.parent_id.as_deref())),
+    ] {
+        fields.insert(key.to_owned(), value);
+    }
+    let mut json = String::new();
+    write_json(&mut json, &Value::Object(fields));
+    json
+}
+
+/// Laravel's non-debug exception JSON: `JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES |
+/// JSON_UNESCAPED_UNICODE`, which `futago_laravel::json_api::model_not_found`'s compact body
+/// does not match byte for byte.
+fn exception_response(status: StatusCode, message: &str) -> Response {
+    let body = format!("{{\n    \"message\": {}\n}}", Value::from(message));
+    (status, body).with_header("content-type", "application/json")
 }
 
 /// Koel's `Handler` answer to a guest on an `auth` route.
