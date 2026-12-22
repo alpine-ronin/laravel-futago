@@ -76,3 +76,91 @@ async fn index_answers_a_signed_in_user_with_the_community_license_404(app: Appl
         include_str!("php/get-api-themes/req-106d3d4ccfe2e634.json.body"),
     );
 }
+
+const THEME_ID: &str = "01jf0000000000000000000001";
+
+async fn seed_theme() {
+    db::table("themes")
+        .insert(values! { id: THEME_ID, user_id: 1, name: "Midnight", properties: "{}" })
+        .await
+        .unwrap();
+}
+
+async fn assert_theme_is_kept() {
+    let themes = db::query!("SELECT id FROM themes")
+        .select_as::<String>()
+        .await
+        .unwrap();
+    assert_eq!(themes, [THEME_ID]);
+}
+
+#[laravel::test(app = create)]
+async fn destroy_answers_a_guest_or_a_forged_token_with_koels_unauthenticated_body(
+    app: Application,
+) {
+    seed_user().await;
+    seed_theme().await;
+
+    let uri = format!("/api/themes/{THEME_ID}");
+    for request in [
+        app.delete(&uri),
+        app.delete(&uri)
+            .header("Authorization", "Bearer 1|futago-2"),
+        app.delete("/api/themes/99999999"),
+    ] {
+        let response = request.header("Host", "127.0.0.1:8001").await;
+
+        response
+            .assert_status(401)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), r#"{"error":"Unauthenticated."}"#);
+    }
+    assert_theme_is_kept().await;
+}
+
+#[laravel::test(app = create)]
+async fn destroy_answers_an_existing_theme_with_the_community_license_404(app: Application) {
+    seed_user().await;
+    seed_theme().await;
+
+    let response = app
+        .delete(format!("/api/themes/{THEME_ID}"))
+        .header("Host", "127.0.0.1:8001")
+        .header("Authorization", TOKEN_USER_1)
+        .await;
+
+    response
+        .assert_status(404)
+        .assert_header("content-type", "application/json");
+    assert_eq!(response.text(), "{\n    \"message\": \"\"\n}");
+    assert_theme_is_kept().await;
+}
+
+#[laravel::test(app = create)]
+async fn destroy_answers_a_missing_theme_with_the_model_not_found_404(app: Application) {
+    seed_user().await;
+    seed_theme().await;
+
+    for (segment, id) in [
+        ("99999999", "99999999"),
+        ("01jf0000000000000000000002", "01jf0000000000000000000002"),
+        ("a%00b", "a\\u0000b"),
+    ] {
+        let response = app
+            .delete(format!("/api/themes/{segment}"))
+            .header("Host", "127.0.0.1:8001")
+            .header("Authorization", TOKEN_USER_1)
+            .await;
+
+        response
+            .assert_status(404)
+            .assert_header("content-type", "application/json");
+        assert_eq!(
+            response.text(),
+            format!(
+                "{{\n    \"message\": \"No query results for model [App\\\\Models\\\\Theme] {id}\"\n}}"
+            ),
+        );
+    }
+    assert_theme_is_kept().await;
+}

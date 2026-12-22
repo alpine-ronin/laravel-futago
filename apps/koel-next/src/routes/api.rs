@@ -93,6 +93,7 @@ pub fn routes(route: &mut Router) {
     route.get("/demo/credits", fetch_demo_credits::show);
     route.get("/duplicate-uploads", fetch_duplicate_uploads::index);
     route.get("/themes", theme::index);
+    route.delete("/themes/{theme}", theme::destroy);
     // PHP excludes `update` from the `themes` resource: its router answers 405.
     route.on(
         &[Method::PUT, Method::PATCH],
