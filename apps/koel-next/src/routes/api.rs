@@ -1,9 +1,10 @@
 use laravel::http::Method;
+use laravel::http::middleware::Throttle;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
     album, album_songs, api, artist, artist_albums, artist_songs, confirmation_options,
-    excerpt_search, fetch_demo_credits, fetch_duplicate_uploads, fetch_subfolders,
+    excerpt_search, fetch_demo_credits, fetch_duplicate_uploads, fetch_subfolders, forgot_password,
     get_lastfm_authorization_url, passkey, playlist, playlist_collaborator, playlist_folder,
     playlist_folder_playlists, playlist_songs, profile, radio_station, theme, user,
     user_invitation,
@@ -102,6 +103,9 @@ pub fn routes(route: &mut Router) {
     );
     route.get("/browse/folders", fetch_subfolders::index);
     route.get("/search", excerpt_search::index);
+    route
+        .post("/forgot-password", forgot_password::store)
+        .middleware(Throttle::per_minute(10));
     route.get("/invitations", user_invitation::show);
     route.get(
         "/lastfm/authorization-url",
