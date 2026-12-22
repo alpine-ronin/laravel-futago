@@ -1,3 +1,4 @@
+use laravel::http::Method;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
@@ -15,6 +16,12 @@ pub fn routes(route: &mut Router) {
     route.delete("/albums/{album}", album::destroy);
     route.post("/albums/{album}/songs", album_songs::store);
     route.get("/albums/{album}/songs/{song}", album_songs::show);
+    // `AlbumSongController` lacks `update` just as it lacks `show`: both answer the same.
+    route.on(
+        &[Method::PUT, Method::PATCH],
+        "/albums/{album}/songs/{song}",
+        album_songs::show,
+    );
     route.delete("/albums/{album}/songs/{song}", album_songs::destroy);
     route.post("/artists", artist::store);
     route.delete("/artists/{artist}", artist::destroy);
