@@ -9,6 +9,7 @@ pub mod artist_songs;
 pub mod auth;
 pub mod authorize_dropbox;
 pub mod confirmation_options;
+pub mod create_playlist_collaboration_token;
 pub mod disconnect_from_lastfm;
 pub mod enroll;
 pub mod excerpt_search;
