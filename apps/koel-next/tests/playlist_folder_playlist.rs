@@ -107,6 +107,111 @@ async fn delete(app: &Application, folder_id: &str, body: &Value) -> TestRespons
         .await
 }
 
+async fn post(app: &Application, folder_id: &str, body: &Value) -> TestResponse {
+    app.post(format!("/api/playlist-folders/{folder_id}/playlists"))
+        .header("Host", "127.0.0.1:8014")
+        .header("Authorization", TOKEN_USER_1)
+        .json(body)
+        .await
+}
+
+#[laravel::test(app = create)]
+async fn store_moves_the_playlists_from_the_users_other_folders(app: Application) {
+    seed().await;
+
+    let response = post(
+        &app,
+        SECOND_FOLDER,
+        &json!({ "playlists": [OWNED, format!(" {COLLABORATED} ")] }),
+    )
+    .await;
+
+    response.assert_status(204);
+    assert_eq!(response.text(), "");
+    assert_eq!(
+        attached().await,
+        [
+            format!("{FOLDER} {KEPT}"),
+            format!("{FOLDER} {OTHERS}"),
+            format!("{SECOND_FOLDER} {OWNED}"),
+            format!("{SECOND_FOLDER} {COLLABORATED}"),
+            format!("{OTHERS_FOLDER} {OWNED}"),
+        ],
+    );
+}
+
+#[laravel::test(app = create)]
+async fn store_refuses_a_repeated_playlist_and_keeps_the_folders(app: Application) {
+    seed().await;
+    let before = attached().await;
+
+    let response = post(&app, SECOND_FOLDER, &json!({ "playlists": [KEPT, KEPT] })).await;
+
+    response
+        .assert_status(500)
+        .assert_header("content-type", "application/json");
+    assert_eq!(response.text(), SERVER_ERROR);
+    assert_eq!(attached().await, before);
+}
+
+#[laravel::test(app = create)]
+async fn store_validates_then_authorizes(app: Application) {
+    seed().await;
+    let before = attached().await;
+
+    for (folder_id, body, status, expected) in [
+        (OTHERS_FOLDER, json!({}), 422, REQUIRED),
+        (FOLDER, json!({ "playlists": OWNED }), 422, NOT_AN_ARRAY),
+        (
+            FOLDER,
+            json!({ "playlists": [KEPT, OTHERS] }),
+            422,
+            NOT_OWNED,
+        ),
+        (
+            OTHERS_FOLDER,
+            json!({ "playlists": [KEPT] }),
+            403,
+            "{\n    \"message\": \"This action is unauthorized.\"\n}",
+        ),
+        (
+            "99999999",
+            json!({}),
+            404,
+            "{\n    \"message\": \"No query results for model [App\\\\Models\\\\PlaylistFolder] 99999999\"\n}",
+        ),
+    ] {
+        let response = post(&app, folder_id, &body).await;
+
+        response
+            .assert_status(status)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), expected, "{body}");
+    }
+    assert_eq!(attached().await, before);
+}
+
+#[laravel::test(app = create)]
+async fn store_refuses_a_guest_or_a_forged_token(app: Application) {
+    seed().await;
+    let before = attached().await;
+    let url = format!("/api/playlist-folders/{SECOND_FOLDER}/playlists");
+
+    for request in [
+        app.post(&url),
+        app.post(&url).header("Authorization", "Bearer 1|futago-2"),
+    ] {
+        let response = request
+            .header("Host", "127.0.0.1:8014")
+            .json(json!({ "playlists": [KEPT] }))
+            .await;
+
+        response.assert_status(401);
+        assert_eq!(response.text(), r#"{"error":"Unauthenticated."}"#);
+    }
+    assert_eq!(attached().await, before);
+}
+
 #[laravel::test(app = create)]
 async fn moves_only_the_given_playlists_out_of_the_folder(app: Application) {
     seed().await;

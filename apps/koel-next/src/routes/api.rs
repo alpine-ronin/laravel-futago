@@ -75,6 +75,10 @@ pub fn routes(route: &mut Router) {
         "/playlist-folders/{playlist_folder}/playlists",
         playlist_folder_playlists::index,
     );
+    route.post(
+        "/playlist-folders/{playlist_folder}/playlists",
+        playlist_folder_playlist::store,
+    );
     route.delete(
         "/playlist-folders/{playlist_folder}/playlists",
         playlist_folder_playlist::destroy,

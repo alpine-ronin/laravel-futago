@@ -73,6 +73,36 @@ pub async fn detach_playlists(id: &str, playlist_ids: &[String]) -> laravel::Res
     Ok(())
 }
 
+/// `PlaylistFolderService::addPlaylistsToFolder()`: takes the playlists out of all the folders of
+/// the folder's owner, then attaches them. A playlist given twice breaks the pivot's unique key.
+pub async fn add_playlists(
+    folder: &PlaylistFolder,
+    playlist_ids: &[String],
+) -> laravel::Result<()> {
+    if playlist_ids.is_empty() {
+        return Ok(());
+    }
+    db::transaction(async |_| {
+        db::query!(
+            "DELETE FROM playlist_playlist_folder WHERE playlist_id IN ({...playlist_ids}) \
+             AND folder_id IN (SELECT id FROM playlist_folders WHERE user_id = {folder.user_id})"
+        )
+        .delete()
+        .await?;
+
+        let rows: Vec<_> = playlist_ids
+            .iter()
+            .map(|playlist_id| {
+                db::values! { folder_id: folder.id.as_str(), playlist_id: playlist_id.as_str() }
+            })
+            .collect();
+        db::table("playlist_playlist_folder").insert(rows).await?;
+
+        Ok(())
+    })
+    .await
+}
+
 /// `Str::isUuid()`.
 fn is_uuid(value: &str) -> bool {
     let groups: Vec<&str> = value.split('-').collect();

@@ -7,32 +7,66 @@ use serde_json::{Map, Value};
 
 use super::profile::{php_json_response, unauthenticated};
 use crate::http::guards;
-use crate::models::{playlist, playlist_folder};
+use crate::models::playlist;
+use crate::models::playlist_folder::{self, PlaylistFolder};
 
 const REQUIRED: &str = "The playlists field is required.";
 const NOT_AN_ARRAY: &str = "The playlists must be an array.";
 const NOT_OWNED: &str = "Not all playlists belong to the user";
 
-/// `PlaylistFolderPlaylistController::destroy` behind `auth`: `SubstituteBindings` answers a
-/// missing folder, then `PlaylistFolderPlaylistRequest` validates, and only then does
-/// `authorize('own')` refuse another user's folder.
+/// `PlaylistFolderPlaylistController::store` behind `auth`.
+pub async fn store(request: Request) -> laravel::Result<Response> {
+    let (folder, ids) = match authorized_input(&request).await? {
+        Ok(input) => input,
+        Err(refusal) => return Ok(refusal),
+    };
+
+    // `attach()` inserts a repeated playlist twice: the pivot's unique key fails the transaction.
+    if ids.iter().collect::<HashSet<_>>().len() < ids.len() {
+        return Ok(exception_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Server Error",
+        ));
+    }
+    playlist_folder::add_playlists(&folder, &ids).await?;
+
+    Ok(NoContent.into_response())
+}
+
+/// `PlaylistFolderPlaylistController::destroy` behind `auth`.
 pub async fn destroy(request: Request) -> laravel::Result<Response> {
-    let Some(user_id) = guards::user_id(&request).await? else {
-        return Ok(unauthenticated());
+    let (folder, ids) = match authorized_input(&request).await? {
+        Ok(input) => input,
+        Err(refusal) => return Ok(refusal),
+    };
+
+    playlist_folder::detach_playlists(&folder.id, &ids).await?;
+
+    Ok(NoContent.into_response())
+}
+
+/// The signed-in user's folder and the playlist ids given, or the response refusing them:
+/// `SubstituteBindings` answers a missing folder, then `PlaylistFolderPlaylistRequest` validates,
+/// and only then does `authorize('own')` refuse another user's folder.
+async fn authorized_input(
+    request: &Request,
+) -> laravel::Result<Result<(PlaylistFolder, Vec<String>), Response>> {
+    let Some(user_id) = guards::user_id(request).await? else {
+        return Ok(Err(unauthenticated()));
     };
 
     let folder_id = request.route("playlist_folder").unwrap_or_default();
     let Some(folder) = playlist_folder::find(folder_id).await? else {
-        return Ok(exception_response(
+        return Ok(Err(exception_response(
             StatusCode::NOT_FOUND,
             &format!("No query results for model [App\\Models\\PlaylistFolder] {folder_id}"),
-        ));
+        )));
     };
 
-    let playlists = wrapped_input(&request, "playlists");
+    let playlists = wrapped_input(request, "playlists");
     // A failed `required` stops the field's other rules.
     if playlists.is_empty() {
-        return Ok(validation_failed(&[REQUIRED]));
+        return Ok(Err(validation_failed(&[REQUIRED])));
     }
 
     let accessible: HashSet<String> = playlist::ids_of_user(user_id).await?.into_iter().collect();
@@ -40,10 +74,10 @@ pub async fn destroy(request: Request) -> laravel::Result<Response> {
     // has several values to compare with an empty array.
     let compares_strings = playlists.len() == 1 || !accessible.is_empty();
     if compares_strings && playlists.values().any(|id| id.is_array() || id.is_object()) {
-        return Ok(exception_response(
+        return Ok(Err(exception_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Server Error",
-        ));
+        )));
     }
 
     // Playlist ids are UUIDs, which no other scalar equals once cast to a string.
@@ -56,26 +90,24 @@ pub async fn destroy(request: Request) -> laravel::Result<Response> {
 
     // The `exists` rule adds nothing: it is skipped after an error, and the user's playlists exist.
     let mut errors = Vec::new();
-    if !playlists_is_array(&request) {
+    if !playlists_is_array(request) {
         errors.push(NOT_AN_ARRAY);
     }
     if ids.len() < playlists.len() {
         errors.push(NOT_OWNED);
     }
     if !errors.is_empty() {
-        return Ok(validation_failed(&errors));
+        return Ok(Err(validation_failed(&errors)));
     }
 
     if folder.user_id != user_id {
-        return Ok(exception_response(
+        return Ok(Err(exception_response(
             StatusCode::FORBIDDEN,
             "This action is unauthorized.",
-        ));
+        )));
     }
 
-    playlist_folder::detach_playlists(&folder.id, &ids).await?;
-
-    Ok(NoContent.into_response())
+    Ok(Ok((folder, ids)))
 }
 
 /// Whether `playlists` is an array, which `wrapped_input()` makes look like a lone scalar. The
