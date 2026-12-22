@@ -144,6 +144,17 @@ and measures how many routes reach parity with no hand edit.
   6 routes, run them, then held-out replay with `--allow-writes` and `futago score` for groups 1–2, then group 3
   (the writes) with `--dry-run` and an estimate first.
 
+- Handoff (2026-12-18, group 2 resumed and stopped at the spend cap): 5 of the 6 remaining routes became ready and
+  were committed generated and unedited; `/auth/oidc/callback` did not become ready. Group 2 now has 17 ready routes
+  and 3 failed routes (the two earlier tool gaps and the OIDC route stopped by the cap); `/demo/new-session` is ready
+  but has a held-out mismatch. The resumed batch spent `$10.206650`, `$0.006650` over its approved `$10.20` cap; the
+  known Plan 5 total is `$53.406650` plus the unlogged fragment of the earlier `/api/search` attempt. The held-out
+  replay for groups 1–2: 664 requests, 87 matched, 577 mismatched, 30 upstream failures, 434 writes; `futago score`
+  `85/645` (`13.2 %`), Koel `85/642`, coverage `590/784` (`75.3 %`). Route outcomes and the cap/usage notes are in
+  `FINDINGS.md` "Plan 5, Step 4"; no changes under `crates/`, `templates/` or `scripts/`. Next action: group 3 (the
+  writes), run `futago port <route> --dry-run` first, give the estimate and wait for the user's yes before any paid
+  run. Do not start group 3 in this session.
+
 ## Step 5: Result
 - Goal: say how unattended the pipeline is, and what Plan 6 should fix.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` on the fourth app; Ping CRM
