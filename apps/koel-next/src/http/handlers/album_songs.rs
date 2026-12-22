@@ -19,6 +19,11 @@ pub async fn show(request: Request) -> laravel::Result<Response> {
     Ok((status, body).with_header("content-type", "application/json"))
 }
 
+/// `store` is missing from `AlbumSongController` too, so it answers exactly like `show`.
+pub async fn store(request: Request) -> laravel::Result<Response> {
+    show(request).await
+}
+
 /// `destroy` is missing from `AlbumSongController` too, so it answers exactly like `show`.
 pub async fn destroy(request: Request) -> laravel::Result<Response> {
     show(request).await
