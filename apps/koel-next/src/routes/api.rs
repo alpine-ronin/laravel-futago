@@ -12,6 +12,7 @@ pub fn routes(route: &mut Router) {
     route.get("/ping", api::show);
     route.delete("/albums/{album}", album::destroy);
     route.get("/albums/{album}/songs/{song}", album_songs::show);
+    route.delete("/albums/{album}/songs/{song}", album_songs::destroy);
     route.get("/artists/{artist}/albums/{album}", artist_albums::show);
     route.get("/artists/{artist}/songs/{song}", artist_songs::show);
     route.get("/me", profile::show);
