@@ -18,6 +18,8 @@ pub fn routes(route: &mut Router) {
     route.delete("/albums/{album}/songs/{song}", album_songs::destroy);
     route.post("/artists", artist::store);
     route.delete("/artists/{artist}", artist::destroy);
+    // `ArtistAlbumController` lacks `store` just as it lacks `show`: both answer the same.
+    route.post("/artists/{artist}/albums", artist_albums::show);
     route.get("/artists/{artist}/albums/{album}", artist_albums::show);
     route.delete("/artists/{artist}/albums/{album}", artist_albums::destroy);
     route.get("/artists/{artist}/songs/{song}", artist_songs::show);
