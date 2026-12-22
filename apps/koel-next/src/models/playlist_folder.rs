@@ -58,6 +58,21 @@ pub async fn delete(id: &str, old_values: &str, audit: &AuditContext) -> laravel
     Ok(())
 }
 
+/// `$folder->playlists()->detach($playlistIds)`, which detaches nothing for an empty list.
+pub async fn detach_playlists(id: &str, playlist_ids: &[String]) -> laravel::Result<()> {
+    if playlist_ids.is_empty() {
+        return Ok(());
+    }
+    db::query!(
+        "DELETE FROM playlist_playlist_folder \
+         WHERE folder_id = {id} AND playlist_id IN ({...playlist_ids})"
+    )
+    .update()
+    .await?;
+
+    Ok(())
+}
+
 /// `Str::isUuid()`.
 fn is_uuid(value: &str) -> bool {
     let groups: Vec<&str> = value.split('-').collect();

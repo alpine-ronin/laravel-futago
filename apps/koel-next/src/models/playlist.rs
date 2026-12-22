@@ -455,6 +455,17 @@ pub async fn all_owned_by(user_id: i64) -> laravel::Result<Vec<Playlist>> {
     .await
 }
 
+/// `$user->playlists->modelKeys()`: the playlists the user owns or collaborates on.
+pub async fn ids_of_user(user_id: i64) -> laravel::Result<Vec<String>> {
+    db::query!(
+        "SELECT playlists.id FROM playlists \
+         JOIN playlist_user ON playlist_user.playlist_id = playlists.id \
+         WHERE playlist_user.user_id = {user_id}"
+    )
+    .select_as::<String>()
+    .await
+}
+
 /// Route binding by `id`. `HasUuids` refuses anything but a UUID before querying.
 pub async fn find(id: &str) -> laravel::Result<Option<Playlist>> {
     if !has_uuid_format(id) {
