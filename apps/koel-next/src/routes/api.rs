@@ -77,6 +77,7 @@ pub fn routes(route: &mut Router) {
     );
     route.get("/playlists", playlist::index);
     route.get("/playlists/{playlist}", playlist::show);
+    route.delete("/playlists/{playlist}", playlist::destroy);
     route.get(
         "/playlists/{playlist}/collaborators",
         playlist_collaborator::index,

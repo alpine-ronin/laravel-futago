@@ -1,6 +1,8 @@
+use std::path::{Component, Path};
+
 use futago_laravel::json_api::json_date;
 use laravel::config::Section;
-use laravel::http::StatusCode;
+use laravel::http::{NoContent, StatusCode};
 use laravel::prelude::*;
 use serde_json::{Map, Value};
 
@@ -9,6 +11,7 @@ use super::remote::KoelGlobals;
 use crate::http::guards;
 use crate::http::handlers::playlist_folder_playlists;
 use crate::models::playlist::{self as playlists, Owner, Playlist};
+use crate::models::user::AuditContext;
 
 /// `PlaylistController::index` behind `auth`: `PlaylistResource::collection()` of
 /// `PlaylistRepository::getAllAccessibleByUser($this->user)`. On the community license the
@@ -47,6 +50,88 @@ pub async fn index(
 /// without resolving the playlist.
 pub async fn show(request: Request) -> laravel::Result<Response> {
     playlist_folder_playlists::show(request).await
+}
+
+/// `PlaylistController::destroy` behind `auth`: `SubstituteBindings` answers a missing playlist
+/// before `authorize('own')` refuses another user's. A playlist without an owner fails as
+/// `Playlist::owner()`'s `LogicException` does.
+pub async fn destroy(
+    images: Section<ImagesDisk>,
+    profile: Section<ProfileConfig>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(user_id) = guards::user_id(&request).await? else {
+        return Ok(unauthenticated());
+    };
+
+    let playlist_id = request.route("playlist").unwrap_or_default();
+    let Some(playlist) = playlists::find(playlist_id).await? else {
+        return Ok(exception_response(
+            StatusCode::NOT_FOUND,
+            &format!("No query results for model [App\\Models\\Playlist] {playlist_id}"),
+        ));
+    };
+    let owners = playlists::owners(std::slice::from_ref(&playlist.id)).await?;
+    let Some(owner) = owners.get(&playlist.id) else {
+        return Ok(exception_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Server Error",
+        ));
+    };
+    if owner.id != user_id {
+        return Ok(exception_response(
+            StatusCode::FORBIDDEN,
+            "This action is unauthorized.",
+        ));
+    }
+
+    let audit = AuditContext {
+        user_id: Some(user_id),
+        url: request.full_url(),
+        ip_address: request.ip().to_string(),
+        user_agent: Some(request.header("user-agent").unwrap_or_default().to_owned()),
+    };
+    playlists::delete(&playlist, &audit).await?;
+    if let Some(cover) = playlist.cover.as_deref() {
+        delete_cover(cover, &images, &profile);
+    }
+
+    Ok(NoContent.into_response())
+}
+
+/// The driver of `config('filesystems.disks.images')`.
+#[derive(Clone, Section)]
+pub struct ImagesDisk {
+    #[env("IMAGE_STORAGE_DRIVER", default = "local")]
+    pub driver: String,
+}
+
+/// `PlaylistObserver::deleted()`: removes the cover from the `images` disk. Only the `local`
+/// driver is supported.
+fn delete_cover(cover: &str, images: &ImagesDisk, profile: &ProfileConfig) {
+    let file_name = Path::new(cover.trim_start_matches('/'));
+    let stays_on_disk = file_name
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)));
+    if images.driver != "local" || !php_truthy_str(cover) || !stays_on_disk {
+        return;
+    }
+
+    let path = laravel::config()
+        .app
+        .public_path(profile.image_storage_dir.trim_start_matches('/'))
+        .join(file_name);
+    // PHP wraps this in `rescue(..., report: false)`: a cover that cannot be removed never fails
+    // the request.
+    let _ = std::fs::remove_file(path);
+}
+
+/// Laravel's non-debug exception JSON: `JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES |
+/// JSON_UNESCAPED_UNICODE`, which `futago_laravel::json_api::model_not_found`'s compact body
+/// does not match byte for byte.
+fn exception_response(status: StatusCode, message: &str) -> Response {
+    let body = format!("{{\n    \"message\": {}\n}}", Value::from(message));
+    (status, body).with_header("content-type", "application/json")
 }
 
 /// `PlaylistResource::toArray()` outside the embed route. `PlaylistPolicy::edit` and `delete`

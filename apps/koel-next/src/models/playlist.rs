@@ -4,6 +4,13 @@ use laravel::db;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value};
 
+use super::user::AuditContext;
+
+/// `Playlist`'s alias in Koel's morph map, as `audits` stores it.
+const MORPH_TYPE: &str = "playlist";
+/// The class name `audits` stores for the signed-in user.
+const USER_MORPH_TYPE: &str = "App\\Models\\User";
+
 /// `SmartPlaylistLimitUnit` values.
 const LIMIT_UNITS: &[&str] = &["songs", "minutes", "hours"];
 
@@ -112,6 +119,45 @@ impl Playlist {
             }
         }
     }
+
+    /// The raw attributes as the playlist's audits store them: in column order, without the
+    /// timestamps.
+    fn audited_values(&self) -> String {
+        let mut fields = Map::new();
+        for (key, value) in [
+            ("id", Value::from(self.id.as_str())),
+            ("name", Value::from(self.name.as_str())),
+            ("rules", Value::from(self.rules.as_deref())),
+            ("cover", Value::from(self.cover.as_deref())),
+            ("description", Value::from(self.description.as_str())),
+            ("smart_limit", Value::from(self.smart_limit)),
+            (
+                "smart_limit_unit",
+                Value::from(self.smart_limit_unit.as_deref()),
+            ),
+            ("smart_order", Value::from(self.smart_order.as_deref())),
+        ] {
+            fields.insert(key.to_owned(), value);
+        }
+        php_json_encode(&Value::Object(fields))
+    }
+}
+
+/// `json_encode()` with its default flags, which escape `/` and everything but ASCII.
+fn php_json_encode(value: &Value) -> String {
+    let mut encoded = String::new();
+    for character in value.to_string().chars() {
+        match character {
+            '/' => encoded.push_str("\\/"),
+            character if character.is_ascii() => encoded.push(character),
+            character => {
+                for unit in character.encode_utf16(&mut [0; 2]) {
+                    encoded.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    encoded
 }
 
 /// `BackedEnum::from()`.
@@ -316,6 +362,11 @@ fn is_uuid(value: &str) -> bool {
         .replace("urn:", "")
         .replace("uuid:", "")
         .replace(['{', '}'], "");
+    has_uuid_format(&value)
+}
+
+/// `Str::isUuid()`.
+fn has_uuid_format(value: &str) -> bool {
     let groups: Vec<&str> = value.split('-').collect();
     groups.len() == 5
         && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, length)| {
@@ -402,6 +453,49 @@ pub async fn all_owned_by(user_id: i64) -> laravel::Result<Vec<Playlist>> {
     )
     .select_as::<Playlist>()
     .await
+}
+
+/// Route binding by `id`. `HasUuids` refuses anything but a UUID before querying.
+pub async fn find(id: &str) -> laravel::Result<Option<Playlist>> {
+    if !has_uuid_format(id) {
+        return Ok(None);
+    }
+    db::query!(
+        "SELECT id, name, description, rules, cover, smart_limit::bigint AS smart_limit, \
+         smart_limit_unit, smart_order, created_at FROM playlists WHERE id = {id}"
+    )
+    .select_one_as::<Playlist>()
+    .await
+}
+
+/// `$playlist->delete()`, then its `deleted` audit. The foreign keys detach the songs, users,
+/// folders and collaboration tokens.
+pub async fn delete(playlist: &Playlist, audit: &AuditContext) -> laravel::Result<()> {
+    let id = &playlist.id;
+    db::query!("DELETE FROM playlists WHERE id = {id}")
+        .update()
+        .await?;
+
+    let old_values = playlist.audited_values();
+    let seconds = laravel::now().timestamp().as_second();
+    let user_type = audit.user_id.map(|_| USER_MORPH_TYPE);
+    let (user_id, url, ip_address, user_agent) = (
+        audit.user_id,
+        &audit.url,
+        &audit.ip_address,
+        &audit.user_agent,
+    );
+    db::query!(
+        "INSERT INTO audits (old_values, new_values, event, auditable_id, auditable_type, user_id, \
+         user_type, tags, ip_address, user_agent, url, updated_at, created_at) \
+         VALUES ({old_values}, '[]', 'deleted', {id}, {MORPH_TYPE}, {user_id}, \
+         {user_type}, NULL, CAST({ip_address} AS inet), {user_agent}, {url}, \
+         to_timestamp({seconds}) AT TIME ZONE 'UTC', to_timestamp({seconds}) AT TIME ZONE 'UTC')"
+    )
+    .update()
+    .await?;
+
+    Ok(())
 }
 
 /// Each playlist's `owner`, from the eager-loaded `users` relation, keyed by playlist id.

@@ -252,3 +252,222 @@ async fn index_fails_on_an_unknown_smart_order_as_the_enum_cast_does(app: Applic
         .await
         .assert_status(500);
 }
+
+const OWNED: &str = "0a000000-0000-4000-8000-000000000011";
+const COLLABORATED: &str = "0a000000-0000-4000-8000-000000000012";
+const OWNERLESS: &str = "0a000000-0000-4000-8000-000000000013";
+const FOLDER: &str = "0d000000-0000-4000-8000-000000000011";
+const COVER: &str = "01ma2c9c7vjj5em3fp8t662ent.webp";
+/// Under `public/`, apart from the images of a running app.
+const IMAGES_DIR: &str = "futago-test-playlist-covers";
+
+fn create_with_images_dir() -> Application {
+    app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("IMAGE_STORAGE_DRIVER", "local"),
+            ("IMAGE_STORAGE_DIR", IMAGES_DIR),
+        ])
+        .refresh_database()
+        .seed_once(app::testing::legacy_schema)
+        .create()
+}
+
+/// User 1's smart playlist in a folder, user 2's playlist user 1 collaborates on, and a playlist
+/// without an owner.
+async fn seed_playlists() {
+    db::table("playlists")
+        .insert(values! {
+            id: OWNED,
+            name: "Rock/Metal é 🎸",
+            description: "Loud",
+            rules: r#"[{"id":"x/y","rules":[]}]"#,
+            cover: COVER,
+            smart_limit: 20,
+            smart_limit_unit: "songs",
+            smart_order: "title",
+        })
+        .await
+        .unwrap();
+    for (id, name) in [(COLLABORATED, "Collaborated"), (OWNERLESS, "Ownerless")] {
+        db::table("playlists")
+            .insert(values! { id: id, name: name })
+            .await
+            .unwrap();
+    }
+    link_user(1, OWNED, 1, "owner").await;
+    link_user(2, COLLABORATED, 2, "owner").await;
+    link_user(3, COLLABORATED, 1, "collaborator").await;
+    db::table("playlist_folders")
+        .insert(values! { id: FOLDER, name: "Mine", user_id: 1 })
+        .await
+        .unwrap();
+    db::table("playlist_playlist_folder")
+        .insert(values! { folder_id: FOLDER, playlist_id: OWNED })
+        .await
+        .unwrap();
+}
+
+async fn playlist_ids() -> Vec<String> {
+    db::query!("SELECT id FROM playlists ORDER BY id")
+        .select_as::<String>()
+        .await
+        .unwrap()
+}
+
+#[laravel::test(app = create_with_images_dir)]
+async fn destroy_deletes_the_playlist_with_its_cover_and_audits_it(app: Application) {
+    seed_users().await;
+    seed_playlists().await;
+    let images_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("public")
+        .join(IMAGES_DIR);
+    std::fs::create_dir_all(&images_dir).unwrap();
+    std::fs::write(images_dir.join(COVER), "cover").unwrap();
+    std::fs::write(images_dir.join("other.webp"), "other").unwrap();
+
+    let response = app
+        .delete(format!("/api/playlists/{OWNED}"))
+        .header("Host", HOST)
+        .header("User-Agent", "Futago")
+        .header("Authorization", TOKEN_USER_1)
+        .await;
+
+    let cover_exists = images_dir.join(COVER).exists();
+    let other_exists = images_dir.join("other.webp").exists();
+    std::fs::remove_dir_all(&images_dir).unwrap();
+
+    response.assert_status(204);
+    assert_eq!(response.text(), "");
+    assert!(!cover_exists);
+    assert!(other_exists);
+    assert_eq!(playlist_ids().await, [COLLABORATED, OWNERLESS]);
+    let linked = db::query!("SELECT playlist_id FROM playlist_user ORDER BY id")
+        .select_as::<String>()
+        .await
+        .unwrap();
+    assert_eq!(linked, [COLLABORATED, COLLABORATED]);
+    let folders = db::query!(
+        "SELECT playlist_folders.id || ' ' || COALESCE(playlist_id, '-') FROM playlist_folders \
+         LEFT JOIN playlist_playlist_folder ON folder_id = playlist_folders.id"
+    )
+    .select_as::<String>()
+    .await
+    .unwrap();
+    assert_eq!(folders, [format!("{FOLDER} -")]);
+    let audits = db::query!(
+        "SELECT concat_ws(' ', event, auditable_type, auditable_id, user_type, user_id, url, \
+         user_agent, new_values, old_values) FROM audits"
+    )
+    .select_as::<String>()
+    .await
+    .unwrap();
+    assert_eq!(
+        audits,
+        [format!(
+            "deleted playlist {OWNED} App\\Models\\User 1 \
+             http://{HOST}/api/playlists/{OWNED} Futago [] {}",
+            concat!(
+                r#"{"id":"0a000000-0000-4000-8000-000000000011","#,
+                r#""name":"Rock\/Metal \u00e9 \ud83c\udfb8","#,
+                r#""rules":"[{\"id\":\"x\/y\",\"rules\":[]}]","#,
+                r#""cover":"01ma2c9c7vjj5em3fp8t662ent.webp","description":"Loud","#,
+                r#""smart_limit":20,"smart_limit_unit":"songs","smart_order":"title"}"#,
+            ),
+        )],
+    );
+}
+
+#[laravel::test(app = create_with_images_dir)]
+async fn destroy_succeeds_when_the_cover_file_is_missing(app: Application) {
+    seed_users().await;
+    seed_playlists().await;
+    db::query!("UPDATE playlists SET cover = 'missing.webp' WHERE id = {OWNED}")
+        .update()
+        .await
+        .unwrap();
+
+    app.delete(format!("/api/playlists/{OWNED}"))
+        .header("Host", HOST)
+        .header("Authorization", TOKEN_USER_1)
+        .await
+        .assert_status(204);
+    assert_eq!(playlist_ids().await, [COLLABORATED, OWNERLESS]);
+}
+
+#[laravel::test(app = create)]
+async fn destroy_refuses_a_collaborator_and_fails_without_an_owner(app: Application) {
+    seed_users().await;
+    seed_playlists().await;
+
+    for (id, status, message) in [
+        (COLLABORATED, 403, "This action is unauthorized."),
+        (OWNERLESS, 500, "Server Error"),
+    ] {
+        let response = app
+            .delete(format!("/api/playlists/{id}"))
+            .header("Host", HOST)
+            .header("Authorization", TOKEN_USER_1)
+            .await;
+
+        response
+            .assert_status(status)
+            .assert_header("content-type", "application/json");
+        assert_eq!(
+            response.text(),
+            format!("{{\n    \"message\": \"{message}\"\n}}"),
+        );
+    }
+    assert_eq!(playlist_ids().await, [OWNED, COLLABORATED, OWNERLESS]);
+    let audits = db::query!("SELECT event FROM audits")
+        .select_as::<String>()
+        .await
+        .unwrap();
+    assert!(audits.is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn destroy_answers_a_missing_playlist_with_the_model_not_found_404(app: Application) {
+    seed_users().await;
+
+    for id in [OWNED, "99999999"] {
+        let response = app
+            .delete(format!("/api/playlists/{id}"))
+            .header("Host", HOST)
+            .header("Authorization", TOKEN_USER_1)
+            .await;
+
+        response
+            .assert_status(404)
+            .assert_header("content-type", "application/json");
+        assert_eq!(
+            response.text(),
+            format!(
+                "{{\n    \"message\": \"No query results for model \
+                 [App\\\\Models\\\\Playlist] {id}\"\n}}"
+            ),
+        );
+    }
+}
+
+#[laravel::test(app = create)]
+async fn destroy_answers_a_guest_or_a_forged_token_with_401(app: Application) {
+    seed_users().await;
+    seed_playlists().await;
+    let url = format!("/api/playlists/{OWNED}");
+
+    let guest = app.delete(&url).header("Host", HOST).await;
+    let forged = app
+        .delete(&url)
+        .header("Host", HOST)
+        .header("Authorization", "Bearer 1|futago-2")
+        .await;
+
+    for response in [guest, forged] {
+        response
+            .assert_status(401)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), r#"{"error":"Unauthenticated."}"#);
+    }
+    assert_eq!(playlist_ids().await, [OWNED, COLLABORATED, OWNERLESS]);
+}
