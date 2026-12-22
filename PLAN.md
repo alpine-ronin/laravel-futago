@@ -176,6 +176,15 @@ and measures how many routes reach parity with no hand edit.
   Next action (new session): held-out replay with `--allow-writes` and `futago score` for groups 1–3 so far ($0),
   then batch 2 with an estimate and the user's yes.
 
+- Handoff (2026-12-22, groups 1–3 replay, batch 2 dry-run): spend `$0` (plan total about `$72.74` of `$290`). Fresh
+  `env up`, held-out replay with `--allow-writes`: `futago score` **`141/645` (`21.9 %`)**, coverage `590/784`; batch 1
+  19 of 20 ready routes at full parity, `DELETE /api/playlists/{playlist}` `2/3`. Batch 2 dry-runs: 20 writes pass;
+  `GET /lastfm/callback` recorded failed (tool gap 7: literal `$state` in its probe URL). Details in `FINDINGS.md`
+  "Plan 5, Step 4". Freeze held, tree clean. Batch 2 = the 20 group 3 routes from `POST /api/forgot-password`
+  (portable order minus committed and recorded routes, positions 6–25), estimate about `$18` (batch 1: `$0.90` per
+  route), proposed cap `$20`. Left after it: 36 group 3 routes. Next action: the user's yes on batch 2 and its cap,
+  then run it (release binary, `LC_ALL=C` cap shim), replay and score.
+
 ## Step 5: Result
 - Goal: say how unattended the pipeline is, and what Plan 6 should fix.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` on the fourth app; Ping CRM
