@@ -195,6 +195,14 @@ and measures how many routes reach parity with no hand edit.
   `$90`, plus optional retries of the 4 failed routes. Next action: the user's choice of the next batch's size and
   cap (and whether to retry the 4), then run it, replay (about 50 minutes) and score.
 
+- Handoff (2026-12-22, group 3 batch 3): spend `$14.98` (cap `$22`; plan total about `$107.97` of `$290`). The 10
+  routes batch 2 never ran (from `POST /api/me/two-factor`) are all ready in 1 run each and committed unedited (last
+  commit `7ee1055`), `$1.50` per route. No retry of batch 2's 4 failed routes (user's choice). Details in `FINDINGS.md`
+  "Plan 5, Step 4". Freeze held, tree clean. Runner as in batch 2 (scratchpad copy, cap shim with `LC_ALL=C`). Group 3
+  left: 36 routes (after `POST /api/playlists/{playlist}/collaborators/invite` in the portable order), about `$54` at
+  this batch's rate. Next action: held-out replay with `--allow-writes` and `futago score` (`$0`, about 50 minutes),
+  then the user's choice of the next batch's size and cap.
+
 ## Step 5: Result
 - Goal: say how unattended the pipeline is, and what Plan 6 should fix.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` on the fourth app; Ping CRM
