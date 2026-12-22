@@ -3,11 +3,11 @@ use laravel::http::middleware::Throttle;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    album, album_songs, api, artist, artist_albums, artist_songs, confirmation_options,
-    disconnect_from_lastfm, excerpt_search, fetch_demo_credits, fetch_duplicate_uploads,
-    fetch_subfolders, forgot_password, get_lastfm_authorization_url, passkey, playlist,
-    playlist_collaborator, playlist_folder, playlist_folder_playlists, playlist_songs, profile,
-    radio_station, theme, user, user_invitation,
+    activate_license, album, album_songs, api, artist, artist_albums, artist_songs,
+    confirmation_options, disconnect_from_lastfm, excerpt_search, fetch_demo_credits,
+    fetch_duplicate_uploads, fetch_subfolders, forgot_password, get_lastfm_authorization_url,
+    passkey, playlist, playlist_collaborator, playlist_folder, playlist_folder_playlists,
+    playlist_songs, profile, radio_station, theme, user, user_invitation,
 };
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
@@ -112,4 +112,5 @@ pub fn routes(route: &mut Router) {
         get_lastfm_authorization_url::show,
     );
     route.delete("/lastfm/disconnect", disconnect_from_lastfm::destroy);
+    route.post("/licenses/activate", activate_license::store);
 }
