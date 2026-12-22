@@ -1,4 +1,5 @@
 use laravel::db::{self, values};
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
 fn create() -> Application {
@@ -1480,6 +1481,53 @@ async fn song_store_answers_a_signed_in_user_with_phps_server_error(app: Applica
         .assert_status(500)
         .assert_header("content-type", "application/json");
     assert_eq!(response.text(), "{\n    \"message\": \"Server Error\"\n}");
+}
+
+fn assert_theme_update_is_not_allowed(response: &TestResponse, method: &str, theme: &str) {
+    response
+        .assert_status(405)
+        .assert_header("content-type", "application/json")
+        .assert_header("allow", "GET, HEAD, DELETE");
+    assert_eq!(
+        response.text(),
+        format!(
+            "{{\n    \"message\": \"The {method} method is not supported for route api/themes/{theme}. Supported methods: GET, HEAD, DELETE.\"\n}}"
+        ),
+    );
+}
+
+#[laravel::test(app = create_with_legacy_schema)]
+async fn theme_update_answers_a_guest_with_phps_method_not_allowed(app: Application) {
+    for (method, request) in [
+        ("PUT", app.put("/api/themes/1?name=x")),
+        ("PATCH", app.patch("/api/themes/1?name=x")),
+    ] {
+        let response = request.header("Host", "127.0.0.1:8014").await;
+
+        assert_theme_update_is_not_allowed(&response, method, "1");
+    }
+}
+
+#[laravel::test(app = create_with_legacy_schema)]
+async fn theme_update_answers_any_token_with_phps_method_not_allowed(app: Application) {
+    seed_user_1().await;
+
+    for token in [TOKEN_USER_1, "Bearer 1|futago-2"] {
+        for theme in ["1", "99999999", "a%20b"] {
+            let target = format!("/api/themes/{theme}");
+
+            for (method, request) in [("PUT", app.put(&target)), ("PATCH", app.patch(&target))] {
+                let response = request
+                    .header("Host", "127.0.0.1:8014")
+                    .header("Authorization", token)
+                    .header("Content-Type", "application/json")
+                    .body(r#"{"name":"New Theme"}"#)
+                    .await;
+
+                assert_theme_update_is_not_allowed(&response, method, theme);
+            }
+        }
+    }
 }
 
 #[laravel::test(app = create_with_legacy_schema)]
