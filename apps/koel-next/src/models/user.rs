@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use laravel::db;
 use serde_json::{Map, Value};
 
+use super::playlist;
+
 /// `Relation::getMorphClass()` of `App\Models\User`, which Koel's morph map leaves out.
 const USER_MORPH_TYPE: &str = "App\\Models\\User";
 
@@ -435,6 +437,446 @@ pub async fn sync_role(user_id: i64, name: &str) -> laravel::Result<()> {
     db::query!(
         "INSERT INTO model_has_roles (role_id, model_type, model_id) \
          VALUES ({role_id}, {USER_MORPH_TYPE}, {user_id})"
+    )
+    .update()
+    .await?;
+
+    Ok(())
+}
+
+/// The raw attributes of a user to delete, which its `deleted` audit records.
+#[derive(db::FromRow)]
+pub struct DeletableUser {
+    pub id: i64,
+    name: String,
+    email: String,
+    preferences: Option<String>,
+    invited_at: Option<String>,
+    invitation_accepted_at: Option<String>,
+    invited_by_id: Option<i64>,
+    avatar: Option<String>,
+    sso_provider: Option<String>,
+    sso_id: Option<String>,
+    public_id: Option<String>,
+    pub organization_id: String,
+    subsonic_api_key: Option<String>,
+    subsonic_api_key_hash: Option<String>,
+    two_factor_secret: Option<String>,
+    two_factor_recovery_codes: Option<String>,
+    two_factor_confirmed_at: Option<String>,
+    deletion_requested_at: Option<String>,
+}
+
+impl DeletableUser {
+    /// The attributes in column order, without the timestamps and `User::$auditExclude`.
+    fn audited_values(&self) -> String {
+        audited_values([
+            ("id", Value::from(self.id)),
+            ("name", Value::from(self.name.as_str())),
+            ("email", Value::from(self.email.as_str())),
+            ("preferences", Value::from(self.preferences.as_deref())),
+            ("invited_at", Value::from(self.invited_at.as_deref())),
+            (
+                "invitation_accepted_at",
+                Value::from(self.invitation_accepted_at.as_deref()),
+            ),
+            ("invited_by_id", Value::from(self.invited_by_id)),
+            ("avatar", Value::from(self.avatar.as_deref())),
+            ("sso_provider", Value::from(self.sso_provider.as_deref())),
+            ("sso_id", Value::from(self.sso_id.as_deref())),
+            ("public_id", Value::from(self.public_id.as_deref())),
+            (
+                "organization_id",
+                Value::from(self.organization_id.as_str()),
+            ),
+            (
+                "subsonic_api_key",
+                Value::from(self.subsonic_api_key.as_deref()),
+            ),
+            (
+                "subsonic_api_key_hash",
+                Value::from(self.subsonic_api_key_hash.as_deref()),
+            ),
+            (
+                "two_factor_secret",
+                Value::from(self.two_factor_secret.as_deref()),
+            ),
+            (
+                "two_factor_recovery_codes",
+                Value::from(self.two_factor_recovery_codes.as_deref()),
+            ),
+            (
+                "two_factor_confirmed_at",
+                Value::from(self.two_factor_confirmed_at.as_deref()),
+            ),
+            (
+                "deletion_requested_at",
+                Value::from(self.deletion_requested_at.as_deref()),
+            ),
+        ])
+    }
+}
+
+/// Route binding by `public_id`.
+pub async fn find_deletable(public_id: &str) -> laravel::Result<Option<DeletableUser>> {
+    db::query!(
+        "SELECT id::bigint AS id, name, email, preferences, invited_at::text AS invited_at, \
+         invitation_accepted_at::text AS invitation_accepted_at, \
+         invited_by_id::bigint AS invited_by_id, avatar, sso_provider, sso_id, public_id, \
+         organization_id, subsonic_api_key, subsonic_api_key_hash, two_factor_secret, \
+         two_factor_recovery_codes, two_factor_confirmed_at::text AS two_factor_confirmed_at, \
+         deletion_requested_at::text AS deletion_requested_at \
+         FROM users WHERE public_id = {public_id} LIMIT 1"
+    )
+    .select_one_as::<DeletableUser>()
+    .await
+}
+
+/// `UserService::scheduleUserDeletion()` before its job: marks the user, with the `updated` audit,
+/// then `TokenManager::destroyTokens()`.
+pub async fn request_deletion(
+    user: &mut DeletableUser,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let id = user.id;
+    let now = laravel::now()
+        .timestamp()
+        .strftime("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    db::query!(
+        "UPDATE users SET deletion_requested_at = CAST({now} AS timestamp), \
+         updated_at = CAST({now} AS timestamp) WHERE id = {id}"
+    )
+    .update()
+    .await?;
+
+    let previous = user.deletion_requested_at.replace(now.clone());
+    let entry = AuditEntry {
+        auditable_id: id.to_string(),
+        old_values: audited_values([("deletion_requested_at", Value::from(previous))]),
+        new_values: audited_values([("deletion_requested_at", Value::from(now))]),
+    };
+    insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await?;
+
+    db::query!(
+        "DELETE FROM personal_access_tokens \
+         WHERE tokenable_type = {USER_MORPH_TYPE} AND tokenable_id = {id}"
+    )
+    .delete()
+    .await?;
+
+    Ok(())
+}
+
+/// A file location with the `SongStorageType` its song is stored under.
+#[derive(db::FromRow)]
+pub struct StoredFile {
+    pub location: String,
+    storage: Option<String>,
+}
+
+impl StoredFile {
+    /// `SongStorageType::LOCAL`, stored as `null` or an empty string.
+    pub fn is_local(&self) -> bool {
+        self.storage.as_deref().is_none_or(str::is_empty)
+    }
+}
+
+/// The files a deleted user leaves behind.
+#[derive(Default)]
+pub struct OrphanedFiles {
+    pub songs: Vec<StoredFile>,
+    pub transcodes: Vec<StoredFile>,
+    /// File names on the `images` disk.
+    pub images: Vec<String>,
+}
+
+/// `DeleteUserJob`, i.e. `$user->delete()` with `UserObserver`: hands the scanned library over to
+/// another admin, then deletes what belongs to the user, the foreign keys doing the rest. All in
+/// one transaction, so that the files are only removed once their records are gone.
+pub async fn delete(user: &DeletableUser, audit: &AuditContext) -> laravel::Result<OrphanedFiles> {
+    db::transaction(async |_| {
+        let id = user.id;
+        db::query!(
+            "DELETE FROM model_has_permissions \
+             WHERE model_type = {USER_MORPH_TYPE} AND model_id = {id}"
+        )
+        .delete()
+        .await?;
+        db::query!(
+            "DELETE FROM model_has_roles \
+             WHERE model_type = {USER_MORPH_TYPE} AND model_id = {id}"
+        )
+        .delete()
+        .await?;
+
+        let mut files = OrphanedFiles::default();
+        hand_over_scanned_library(user, audit).await?;
+        delete_songs(id, &mut files).await?;
+        for playlist in playlist::all_owned_by(id).await? {
+            playlist::delete(&playlist, audit).await?;
+            files.images.extend(playlist.cover);
+        }
+        delete_radio_stations(id, &mut files, audit).await?;
+        unsubscribe_from_all_podcasts(id).await?;
+        db::query!("DELETE FROM favorites WHERE user_id = {id}")
+            .delete()
+            .await?;
+
+        db::query!("DELETE FROM users WHERE id = {id}")
+            .delete()
+            .await?;
+        files.images.extend(user.avatar.clone());
+        let entry = AuditEntry {
+            auditable_id: id.to_string(),
+            old_values: user.audited_values(),
+            new_values: "[]".to_owned(),
+        };
+        insert_audits("deleted", USER_MORPH_TYPE, &[entry], audit).await?;
+
+        Ok(files)
+    })
+    .await
+}
+
+/// `LibraryManager::handOverScannedLibraryOfUser()` on the community license, which never merges
+/// an artist or album into one the heir has. `_` is a wildcard in the uploads pattern, as in PHP.
+async fn hand_over_scanned_library(
+    user: &DeletableUser,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let (id, organization_id) = (user.id, &user.organization_id);
+    let Some(heir_id) = db::query!(
+        "SELECT users.id::bigint FROM users \
+         WHERE organization_id = {organization_id} AND users.id <> {id} \
+         AND invitation_token IS NULL AND deletion_requested_at IS NULL \
+         AND EXISTS ( \
+             SELECT 1 FROM model_has_roles \
+             JOIN roles ON roles.id = model_has_roles.role_id \
+             WHERE model_has_roles.model_type = {USER_MORPH_TYPE} \
+             AND model_has_roles.model_id = users.id \
+             AND roles.name = 'admin' AND roles.guard_name = 'web' \
+         ) ORDER BY created_at LIMIT 1"
+    )
+    .select_one_as::<i64>()
+    .await?
+    else {
+        return Ok(());
+    };
+
+    let seconds = laravel::now().timestamp().as_second();
+    db::query!(
+        "UPDATE songs SET owner_id = {heir_id}, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' \
+         WHERE owner_id = {id} AND (storage IS NULL OR storage = '') AND podcast_id IS NULL \
+         AND path NOT LIKE '%__KOEL_UPLOADS_%'"
+    )
+    .update()
+    .await?;
+
+    let artist_ids = db::query!(
+        "UPDATE artists SET user_id = {heir_id}, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' \
+         WHERE user_id = {id} AND (EXISTS ( \
+             SELECT 1 FROM songs WHERE songs.artist_id = artists.id AND songs.owner_id <> {id} \
+         ) OR EXISTS ( \
+             SELECT 1 FROM albums JOIN songs ON songs.album_id = albums.id \
+             WHERE albums.artist_id = artists.id AND songs.owner_id <> {id} \
+         )) RETURNING id"
+    )
+    .select_as::<String>()
+    .await?;
+    let album_ids = db::query!(
+        "UPDATE albums SET user_id = {heir_id}, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' \
+         WHERE user_id = {id} AND EXISTS ( \
+             SELECT 1 FROM songs WHERE songs.album_id = albums.id AND songs.owner_id <> {id} \
+         ) RETURNING id"
+    )
+    .select_as::<String>()
+    .await?;
+
+    for (morph_type, ids) in [("artist", artist_ids), ("album", album_ids)] {
+        let entries: Vec<AuditEntry> = ids
+            .into_iter()
+            .map(|auditable_id| AuditEntry {
+                auditable_id,
+                old_values: audited_values([("user_id", Value::from(id))]),
+                new_values: audited_values([("user_id", Value::from(heir_id))]),
+            })
+            .collect();
+        insert_audits("updated", morph_type, &entries, audit).await?;
+    }
+
+    Ok(())
+}
+
+/// `SongService::deleteSongsByUser()`, then the `PruneLibrary` listener, which covers the pruning
+/// of the songs' own albums, artists and genres.
+async fn delete_songs(user_id: i64, files: &mut OrphanedFiles) -> laravel::Result<()> {
+    files.songs = db::query!(
+        "SELECT path AS location, storage FROM songs WHERE owner_id = {user_id} ORDER BY id"
+    )
+    .select_as::<StoredFile>()
+    .await?;
+    if files.songs.is_empty() {
+        return Ok(());
+    }
+    files.transcodes = db::query!(
+        "SELECT transcodes.location, songs.storage FROM transcodes \
+         JOIN songs ON songs.id = transcodes.song_id WHERE songs.owner_id = {user_id}"
+    )
+    .select_as::<StoredFile>()
+    .await?;
+
+    db::query!("DELETE FROM songs WHERE owner_id = {user_id}")
+        .delete()
+        .await?;
+    db::query!(
+        "DELETE FROM albums \
+         WHERE NOT EXISTS (SELECT 1 FROM songs WHERE songs.album_id = albums.id)"
+    )
+    .delete()
+    .await?;
+    db::query!(
+        "DELETE FROM artists \
+         WHERE NOT EXISTS (SELECT 1 FROM songs WHERE songs.artist_id = artists.id) \
+         AND NOT EXISTS (SELECT 1 FROM albums WHERE albums.artist_id = artists.id)"
+    )
+    .delete()
+    .await?;
+    db::query!(
+        "DELETE FROM genres \
+         WHERE NOT EXISTS (SELECT 1 FROM genre_song WHERE genre_song.genre_id = genres.id)"
+    )
+    .delete()
+    .await?;
+
+    Ok(())
+}
+
+#[derive(db::FromRow)]
+struct RadioStationRow {
+    id: String,
+    user_id: i64,
+    name: String,
+    url: String,
+    logo: Option<String>,
+    description: Option<String>,
+    is_public: bool,
+    homepage_url: Option<String>,
+}
+
+/// `RadioService::deleteRadioStationsByUser()`, with each station's `deleted` audit.
+async fn delete_radio_stations(
+    user_id: i64,
+    files: &mut OrphanedFiles,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let stations = db::query!(
+        "DELETE FROM radio_stations WHERE user_id = {user_id} \
+         RETURNING id, user_id::bigint AS user_id, name, url, logo, description, is_public, \
+         homepage_url"
+    )
+    .select_as::<RadioStationRow>()
+    .await?;
+
+    let mut entries = Vec::with_capacity(stations.len());
+    for station in stations {
+        entries.push(AuditEntry {
+            auditable_id: station.id.clone(),
+            old_values: audited_values([
+                ("id", Value::from(station.id)),
+                ("user_id", Value::from(station.user_id)),
+                ("name", Value::from(station.name)),
+                ("url", Value::from(station.url)),
+                ("logo", Value::from(station.logo.as_deref())),
+                ("description", Value::from(station.description)),
+                ("is_public", Value::Bool(station.is_public)),
+                ("homepage_url", Value::from(station.homepage_url)),
+            ]),
+            new_values: "[]".to_owned(),
+        });
+        files.images.extend(station.logo);
+    }
+
+    insert_audits("deleted", "radio-station", &entries, audit).await
+}
+
+/// `PodcastService::unsubscribeUserFromAllPodcasts()`, then the `DeletePodcastIfNoSubscribers`
+/// listener of each podcast.
+async fn unsubscribe_from_all_podcasts(user_id: i64) -> laravel::Result<()> {
+    let podcast_ids =
+        db::query!("DELETE FROM podcast_user WHERE user_id = {user_id} RETURNING podcast_id")
+            .select_as::<String>()
+            .await?;
+    if podcast_ids.is_empty() {
+        return Ok(());
+    }
+
+    db::query!(
+        "DELETE FROM podcasts WHERE id IN ({...podcast_ids}) \
+         AND NOT EXISTS (SELECT 1 FROM podcast_user WHERE podcast_user.podcast_id = podcasts.id)"
+    )
+    .delete()
+    .await?;
+
+    Ok(())
+}
+
+/// What an audit records of one model, its values already encoded.
+struct AuditEntry {
+    auditable_id: String,
+    old_values: String,
+    new_values: String,
+}
+
+/// An audit's values, encoded as `Audit`'s `json` cast does.
+fn audited_values<const N: usize>(fields: [(&str, Value); N]) -> String {
+    php_json_encode(&Value::Object(Map::from_iter(
+        fields.map(|(key, value)| (key.to_owned(), value)),
+    )))
+}
+
+/// One audit of `event` per entry, in order.
+async fn insert_audits(
+    event: &str,
+    auditable_type: &str,
+    entries: &[AuditEntry],
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+
+    let entries: Vec<Value> = entries
+        .iter()
+        .map(|entry| {
+            serde_json::json!({
+                "auditable_id": entry.auditable_id,
+                "old_values": entry.old_values,
+                "new_values": entry.new_values,
+            })
+        })
+        .collect();
+    let entries = Value::Array(entries).to_string();
+    let seconds = laravel::now().timestamp().as_second();
+    let user_type = audit.user_id.map(|_| USER_MORPH_TYPE);
+    let (audit_user_id, url, ip_address, user_agent) = (
+        audit.user_id,
+        &audit.url,
+        &audit.ip_address,
+        &audit.user_agent,
+    );
+    db::query!(
+        "INSERT INTO audits (old_values, new_values, event, auditable_id, auditable_type, user_id, \
+         user_type, tags, ip_address, user_agent, url, updated_at, created_at) \
+         SELECT entries.old_values, entries.new_values, {event}, entries.auditable_id, \
+         {auditable_type}, {audit_user_id}, {user_type}, NULL, CAST({ip_address} AS inet), \
+         {user_agent}, {url}, to_timestamp({seconds}) AT TIME ZONE 'UTC', \
+         to_timestamp({seconds}) AT TIME ZONE 'UTC' \
+         FROM json_to_recordset(CAST({entries} AS json)) \
+         AS entries(auditable_id text, old_values text, new_values text)"
     )
     .update()
     .await?;

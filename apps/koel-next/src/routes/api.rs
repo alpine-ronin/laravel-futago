@@ -49,6 +49,7 @@ pub fn routes(route: &mut Router) {
     route.post("/songs", api::store);
     route.get("/me", profile::show);
     route.get("/user", user::index);
+    route.delete("/user/{user}", user::destroy);
     route.get("/users", user::index);
     route.get("/me/passkeys", passkey::index);
     route.delete("/me/passkeys/{passkey}", passkey::destroy);
