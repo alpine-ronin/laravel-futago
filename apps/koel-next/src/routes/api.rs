@@ -78,6 +78,12 @@ pub fn routes(route: &mut Router) {
         playlist_collaborator::index,
     );
     route.get("/playlists/{playlist}/songs/{song}", playlist_songs::show);
+    // `PlaylistSongController` lacks `update` just as it lacks `show`: both answer the same.
+    route.on(
+        &[Method::PUT, Method::PATCH],
+        "/playlists/{playlist}/songs/{song}",
+        playlist_songs::show,
+    );
     route.get("/radio/stations/{station}", radio_station::show);
     route.get("/demo/credits", fetch_demo_credits::show);
     route.get("/duplicate-uploads", fetch_duplicate_uploads::index);
