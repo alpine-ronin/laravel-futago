@@ -18,6 +18,7 @@ pub fn routes(route: &mut Router) {
     route.get("/artists/{artist}/albums/{album}", artist_albums::show);
     route.delete("/artists/{artist}/albums/{album}", artist_albums::destroy);
     route.get("/artists/{artist}/songs/{song}", artist_songs::show);
+    route.delete("/artists/{artist}/songs/{song}", artist_songs::destroy);
     route.get("/me", profile::show);
     route.get("/user", user::index);
     route.get("/users", user::index);
