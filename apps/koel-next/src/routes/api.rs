@@ -4,7 +4,7 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     activate_license, album, album_songs, api, artist, artist_albums, artist_songs,
-    confirmation_options, disconnect_from_lastfm, excerpt_search, fetch_demo_credits,
+    confirmation_options, disconnect_from_lastfm, enroll, excerpt_search, fetch_demo_credits,
     fetch_duplicate_uploads, fetch_subfolders, forgot_password, get_lastfm_authorization_url,
     passkey, playlist, playlist_collaborator, playlist_folder, playlist_folder_playlists,
     playlist_songs, profile, radio_station, theme, user, user_invitation,
@@ -52,6 +52,7 @@ pub fn routes(route: &mut Router) {
     route.delete("/user/{user}", user::destroy);
     route.get("/users", user::index);
     route.delete("/users/{user}", user::destroy);
+    route.post("/me/two-factor", enroll::store);
     route.get("/me/passkeys", passkey::index);
     route.delete("/me/passkeys/{passkey}", passkey::destroy);
     route.get(

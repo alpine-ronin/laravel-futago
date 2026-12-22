@@ -355,6 +355,64 @@ pub async fn save_preferences(
     Ok(())
 }
 
+/// A user's two-factor state, its secrets as stored.
+#[derive(db::FromRow)]
+pub struct TwoFactor {
+    pub email: String,
+    /// `User::hasTwoFactorEnabled()`.
+    pub confirmed: bool,
+    secret: Option<String>,
+    recovery_codes: Option<String>,
+}
+
+/// The user's two-factor state, `None` when the user no longer exists.
+pub async fn two_factor(user_id: i64) -> laravel::Result<Option<TwoFactor>> {
+    db::query!(
+        "SELECT email, two_factor_confirmed_at IS NOT NULL AS confirmed, \
+         two_factor_secret AS secret, two_factor_recovery_codes AS recovery_codes \
+         FROM users WHERE id = {user_id}"
+    )
+    .select_one_as::<TwoFactor>()
+    .await
+}
+
+/// `TwoFactorAuthenticator::enroll()` for a user whose two-factor is not confirmed: stores the
+/// `encrypted` secret and drops the recovery codes, then the `updated` audit of what changed.
+pub async fn enroll_two_factor(
+    user_id: i64,
+    stored: &TwoFactor,
+    secret: &str,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let secret = laravel::crypt::encrypt_string(secret)?;
+    let seconds = laravel::now().timestamp().as_second();
+    db::query!(
+        "UPDATE users SET two_factor_secret = {secret}, two_factor_recovery_codes = NULL, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {user_id}"
+    )
+    .update()
+    .await?;
+
+    let old_secret = ("two_factor_secret", Value::from(stored.secret.as_deref()));
+    let new_secret = ("two_factor_secret", Value::from(secret));
+    let (old_values, new_values) = match stored.recovery_codes.as_deref() {
+        Some(codes) => (
+            audited_values([
+                old_secret,
+                ("two_factor_recovery_codes", Value::from(codes)),
+            ]),
+            audited_values([new_secret, ("two_factor_recovery_codes", Value::Null)]),
+        ),
+        None => (audited_values([old_secret]), audited_values([new_secret])),
+    };
+    let entry = AuditEntry {
+        auditable_id: user_id.to_string(),
+        old_values,
+        new_values,
+    };
+    insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
+}
+
 /// An audit's values when only the raw `preferences` attribute changed.
 fn audited_preferences(raw: Value) -> String {
     php_json_encode(&Value::Object(Map::from_iter([(
