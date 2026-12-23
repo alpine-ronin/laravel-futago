@@ -8,10 +8,11 @@ use crate::http::handlers::{
     create_playlist_collaboration_token, disable, disconnect_from_lastfm, embed, enroll,
     equalizer_preset, excerpt_search, fetch_demo_credits, fetch_duplicate_uploads,
     fetch_subfolders, forgot_password, get_lastfm_authorization_url, log_out_other_sessions,
-    logout, move_favorite_songs, passkey, playlist, playlist_collaborator, playlist_folder,
-    playlist_folder_playlist, playlist_folder_playlists, playlist_songs, presign_upload, profile,
-    queue_state, radio_station, regenerate_recovery_codes, regenerate_subsonic_api_key,
-    reset_password, theme, update_ai_settings, update_you_tube_settings, user, user_invitation,
+    login_with_one_time_token, logout, move_favorite_songs, passkey, playlist,
+    playlist_collaborator, playlist_folder, playlist_folder_playlist, playlist_folder_playlists,
+    playlist_songs, presign_upload, profile, queue_state, radio_station, regenerate_recovery_codes,
+    regenerate_subsonic_api_key, reset_password, theme, update_ai_settings,
+    update_you_tube_settings, user, user_invitation,
 };
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
@@ -57,6 +58,9 @@ pub fn routes(route: &mut Router) {
     // Outside PHP's `auth` group; shares its `throttle:10,1` count with `/forgot-password`.
     route
         .delete("/me", logout::destroy)
+        .middleware(Throttle::per_minute(10));
+    route
+        .post("/me/otp", login_with_one_time_token::store)
         .middleware(Throttle::per_minute(10));
     route.delete("/me/sessions/others", log_out_other_sessions::destroy);
     route.post(

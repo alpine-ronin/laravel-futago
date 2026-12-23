@@ -394,6 +394,46 @@ pub async fn destroy_tokens(user_id: i64) -> laravel::Result<()> {
     Ok(())
 }
 
+/// `User::isPendingDeletion()`, `None` when the user does not exist.
+pub async fn is_pending_deletion(user_id: i64) -> laravel::Result<Option<bool>> {
+    db::query!("SELECT deletion_requested_at IS NOT NULL FROM users WHERE id = {user_id}")
+        .select_one_as::<bool>()
+        .await
+}
+
+/// `TokenManager::createToken()`: stores a Sanctum token with these JSON-encoded abilities and
+/// returns its plain text, `<id>|<token>`.
+pub async fn create_token(user_id: i64, abilities: &str) -> laravel::Result<String> {
+    use sha2::{Digest, Sha256};
+
+    let entropy = laravel::str::random(40);
+    let plain_text = format!("{entropy}{:08x}", crc32(entropy.as_bytes()));
+    let hash = hex::encode(Sha256::digest(plain_text.as_bytes()));
+    let seconds = laravel::now().timestamp().as_second();
+
+    let id = db::query!(
+        "INSERT INTO personal_access_tokens \
+         (name, token, abilities, expires_at, tokenable_id, tokenable_type, updated_at, created_at) \
+         VALUES ('Koel', {hash}, {abilities}, NULL, {user_id}, {USER_MORPH_TYPE}, \
+         to_timestamp({seconds}) AT TIME ZONE 'UTC', to_timestamp({seconds}) AT TIME ZONE 'UTC') \
+         RETURNING id"
+    )
+    .select_one_as::<i64>()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("the token insert returned no id"))?;
+
+    Ok(format!("{id}|{plain_text}"))
+}
+
+/// PHP's `hash('crc32b', $data)`, as a number.
+fn crc32(data: &[u8]) -> u32 {
+    !data.iter().fold(u32::MAX, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+            (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))
+        })
+    })
+}
+
 /// What `UserService::createUser()` stores for a user created without SSO or avatar.
 pub struct NewUser<'a> {
     pub name: &'a str,
@@ -1490,4 +1530,14 @@ fn php_json_object(entries: &[(&str, serde_json::Value)]) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!("{{{body}}}").replace('/', "\\/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::crc32;
+
+    #[test]
+    fn crc32_matches_its_check_value() {
+        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+    }
 }
