@@ -1,4 +1,5 @@
 use laravel::db;
+use serde_json::Value;
 
 /// `Organization::DEFAULT_SLUG`.
 const DEFAULT_SLUG: &str = "koel";
@@ -53,6 +54,22 @@ async fn default() -> laravel::Result<Organization> {
     .await?;
 
     Ok(Organization { id, owner_id: None })
+}
+
+/// The name in the organization's `branding` setting, which only Koel Plus reads.
+pub async fn branding_name(id: &str) -> laravel::Result<Option<String>> {
+    let branding = db::query!(
+        "SELECT value FROM settings WHERE key = 'branding' AND organization_id = {id} LIMIT 1"
+    )
+    .select_one_as::<String>()
+    .await?
+    .and_then(|value| serde_json::from_str::<Value>(&value).ok());
+
+    Ok(branding
+        .as_ref()
+        .and_then(|branding| branding.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_owned))
 }
 
 /// `Organization::claimOwnership()`: the first user created in an organization without an owner

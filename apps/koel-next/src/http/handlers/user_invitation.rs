@@ -4,7 +4,8 @@ use futago_laravel::form_request::wrapped_input;
 use futago_laravel::json_api::model_not_found;
 use laravel::config::Section;
 use laravel::db;
-use laravel::http::{NoContent, StatusCode};
+use laravel::http::{NoContent, StatusCode, client};
+use laravel::mail::{self, Mailable, Message};
 use laravel::prelude::*;
 use laravel::time::ToSpan;
 use laravel::validation::{Rule, Rules, ValidationError};
@@ -14,10 +15,18 @@ use super::playlist::ImagesDisk;
 use super::profile::{
     ProfileConfig, avatar_field, php_json_response, php_truthy_str, unauthenticated,
 };
-use super::remote::KoelGlobals;
+use super::remote::{APP_NAME, KoelGlobals};
 use super::user::SongFilesConfig;
 use crate::http::guards;
-use crate::models::user::{self as users, AuditContext, OrphanedFiles};
+use crate::models::license::{self, STATUS_CACHE_TTL, UNKNOWN_STATUS_CACHE_TTL};
+use crate::models::organization;
+use crate::models::user::{self as users, AuditContext, Invitation, OrphanedFiles, Prospect};
+
+/// `ValidateLicenseRequest`'s endpoint on `LemonSqueezyConnector`.
+const VALIDATE_LICENSE_URL: &str = "https://licenses.koel.dev/v1/licenses/validate";
+
+/// `App\Enums\Acl\Role`.
+const ROLES: [&str; 4] = ["admin", "manager", "user", "guest"];
 
 /// `Permission::MANAGE_USERS`.
 const MANAGE_USERS: &str = "manage users";
@@ -86,6 +95,307 @@ pub async fn show(
     }
 
     Ok(php_json_response(StatusCode::OK, &Value::Object(fields)))
+}
+
+/// The `UserInvite` mail.
+#[derive(Debug, Clone)]
+pub struct UserInvite {
+    pub invitor: String,
+    pub branding: String,
+    pub url: String,
+}
+
+impl Mailable for UserInvite {
+    fn build(&self) -> laravel::Result<Message> {
+        let accept = "Click the button below to accept the invitation. The invitation expires in \
+                      a week.";
+        let (invitor, branding, url) = (
+            escape(&self.invitor),
+            escape(&self.branding),
+            escape(&self.url),
+        );
+
+        Ok(Message::new()
+            .subject(format!("Invitation to join {}", self.branding))
+            .html(format!(
+                "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"></head>\n<body>\n\
+                 <p>Hey hey,</p>\n<p>{invitor} has invited you to join them on {branding}.\n\
+                 {accept}</p>\n<p><a href=\"{url}\">Accept Invitation</a></p>\n<p>Enjoy!</p>\n\
+                 </body>\n</html>\n"
+            ))
+            .text(format!(
+                "Hey hey,\n\n{} has invited you to join them on {}.\n{accept}\n\n\
+                 Accept Invitation: {}\n\nEnjoy!\n",
+                self.invitor, self.branding, self.url
+            )))
+    }
+}
+
+/// `UserInvitationController::invite` behind `auth`: `InviteUserRequest` validates before
+/// `authorize('manage', $invitor)`, then every email is invited, or none.
+pub async fn store(
+    koel: Section<KoelGlobals>,
+    profile: Section<ProfileConfig>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(current_user_id) = guards::user_id(&request).await? else {
+        return Ok(unauthenticated());
+    };
+    let Some(organization_id) = users::organization_id(current_user_id).await? else {
+        return Ok(unauthenticated());
+    };
+
+    // `Role::from()` throws in the rules that follow `Rule::enum()`, which doesn't stop them.
+    let role_input = wrapped_input(&request, "role");
+    let role = match role_input.get("0").and_then(Value::as_str) {
+        Some(role) if ROLES.contains(&role) && !input_is_array(&request, "role") => Some(role),
+        _ if role_input.is_empty() => None,
+        _ => return Ok(server_error()),
+    };
+    let is_plus = role.is_some() && is_plus().await?;
+
+    let has_emails = input_is_array(&request, "emails");
+    let emails_input = if has_emails {
+        wrapped_input(&request, "emails")
+    } else {
+        Map::new()
+    };
+    let mut errors = role_errors(role, is_plus, current_user_id).await?;
+    errors.extend(emails_errors(&emails_input).await?);
+    let (Some(role), true) = (role, errors.is_empty()) else {
+        return Ok(validation_errors(errors));
+    };
+
+    if !users::has_permission_to(current_user_id, MANAGE_USERS).await? {
+        return Ok(exception_response(
+            StatusCode::FORBIDDEN,
+            "This action is unauthorized.",
+        ));
+    }
+    // Only `emails.*` has rules: PHP passes a missing or scalar `emails` on to `invite(array)`.
+    if !has_emails {
+        return Ok(server_error());
+    }
+
+    let emails: Vec<String> = emails_input
+        .values()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let invitation = Invitation {
+        invited_by_id: current_user_id,
+        organization_id: &organization_id,
+        role,
+    };
+    let audit = AuditContext {
+        user_id: Some(current_user_id),
+        url: request.full_url(),
+        ip_address: request.ip().to_string(),
+        user_agent: Some(request.header("user-agent").unwrap_or_default().to_owned()),
+    };
+    let prospects = match invite(&emails, &invitation, is_plus, koel.clean_urls, &audit).await {
+        Ok(prospects) => prospects,
+        Err(error) => {
+            laravel::report(error);
+            return Ok(server_error());
+        }
+    };
+
+    let resources = prospects.into_iter().map(|prospect| {
+        let avatar = avatar_field(None, &prospect.email, &koel, &profile);
+        Value::Object(Map::from_iter(
+            [
+                ("type", Value::from("users")),
+                ("id", Value::from(prospect.public_id)),
+                ("name", Value::from("")),
+                ("email", Value::from(prospect.email)),
+                ("avatar", avatar),
+                ("role", Value::from(role)),
+                ("is_prospect", Value::Bool(true)),
+            ]
+            .map(|(key, value)| (key.to_owned(), value)),
+        ))
+    });
+    // The collection keeps the keys of `emails` unless they are all numeric.
+    let body = if emails_input.keys().all(|key| is_numeric(key)) {
+        Value::Array(resources.collect())
+    } else {
+        Value::Object(emails_input.keys().cloned().zip(resources).collect())
+    };
+
+    Ok(php_json_response(StatusCode::OK, &body))
+}
+
+/// `UserInvitationService::invite()`. Koel's queue connection is `sync`, so the mails are sent
+/// within the transaction and one that fails cancels every invitation.
+async fn invite(
+    emails: &[String],
+    invitation: &Invitation<'_>,
+    is_plus: bool,
+    clean_urls: bool,
+    audit: &AuditContext,
+) -> laravel::Result<Vec<Prospect>> {
+    let invitor = users::name(invitation.invited_by_id)
+        .await?
+        .unwrap_or_default();
+    let branding = if is_plus {
+        organization::branding_name(invitation.organization_id).await?
+    } else {
+        None
+    };
+    let branding = branding.unwrap_or_else(|| APP_NAME.to_owned());
+
+    db::transaction(async |_| {
+        let prospects = users::create_prospects(emails, invitation, audit).await?;
+        for prospect in &prospects {
+            let mail = UserInvite {
+                invitor: invitor.clone(),
+                branding: branding.clone(),
+                url: invitation_url(&prospect.invitation_token, clean_urls),
+            };
+            mail::to(&prospect.email).send(mail).await?;
+        }
+        Ok(prospects)
+    })
+    .await
+}
+
+/// `client_url("invitation/accept/$token")`, on `APP_URL` whatever the request's host.
+fn invitation_url(token: &str, clean_urls: bool) -> String {
+    let fragment = if clean_urls { "" } else { "#/" };
+    let config = laravel::config();
+    let app_url = config.app.url.trim_end_matches('/');
+
+    format!("{app_url}/{fragment}invitation/accept/{token}")
+}
+
+/// `ValidatesRole::roleRule()` for a missing or known role: `AvailableRole` and
+/// `UserCanManageRole` add up.
+async fn role_errors(
+    role: Option<&str>,
+    is_plus: bool,
+    current_user_id: i64,
+) -> laravel::Result<Vec<(String, Vec<String>)>> {
+    let mut messages = Vec::new();
+    match role {
+        None => messages.push("The role field is required.".to_owned()),
+        Some(role) => {
+            if !is_plus && !["admin", DEFAULT_ROLE].contains(&role) {
+                messages.push(format!("Invalid role {role}."));
+            }
+            let current_role = users::role(current_user_id).await?;
+            if users::role_level(&current_role) < users::role_level(role) {
+                messages.push(format!(
+                    "The role {role} is not manageable by the current user's role {current_role}."
+                ));
+            }
+        }
+    }
+
+    Ok(if messages.is_empty() {
+        Vec::new()
+    } else {
+        vec![("role".to_owned(), messages)]
+    })
+}
+
+/// `emails.*`: `required`, `email`, then `unique`, each failure stopping the next rule. Laravel
+/// expands the wildcard after the other fields, so these errors follow `role`'s.
+async fn emails_errors(emails: &Map<String, Value>) -> laravel::Result<Vec<(String, Vec<String>)>> {
+    let mut valid_emails = Vec::new();
+    for email in emails.values().filter_map(Value::as_str) {
+        if valid_email(email).await? {
+            valid_emails.push(email);
+        }
+    }
+    let taken_emails = users::taken_emails(&valid_emails).await?;
+
+    let mut errors = Vec::new();
+    for (key, input) in emails {
+        let field = format!("emails.{key}");
+        let is_blank = match input {
+            Value::Null => true,
+            Value::Array(items) => items.is_empty(),
+            Value::Object(items) => items.is_empty(),
+            _ => false,
+        };
+        let message = match input.as_str() {
+            _ if is_blank => format!("The {field} field is required."),
+            Some(email) if valid_emails.contains(&email) => {
+                if !taken_emails.iter().any(|taken| taken == email) {
+                    continue;
+                }
+                format!("The email {email} is already registered.")
+            }
+            _ => format!("The {field} must be a valid email address."),
+        };
+        errors.push((field, vec![message]));
+    }
+    Ok(errors)
+}
+
+/// PHP's `is_numeric()` on an array key.
+fn is_numeric(key: &str) -> bool {
+    key.trim().parse::<f64>().is_ok_and(f64::is_finite)
+}
+
+/// `LicenseService::isPlus()`, as `activate_license` checks it: whether the latest license is
+/// valid, asking the license API when its status is not cached.
+async fn is_plus() -> laravel::Result<bool> {
+    let Some(license) = license::latest().await? else {
+        return Ok(false);
+    };
+    if let Some(is_valid) = license::cached_status(license.id).await? {
+        return Ok(is_valid);
+    }
+
+    let Ok(serialized_key) = license.decrypt_key() else {
+        license::cache_status(license.id, false, STATUS_CACHE_TTL).await?;
+        return Ok(false);
+    };
+    let (key, instance_id) = match license.credentials(&serialized_key) {
+        Ok(credentials) => credentials,
+        Err(error) => {
+            laravel::report(error);
+            return Ok(false);
+        }
+    };
+
+    let validation = client::post(VALIDATE_LICENSE_URL)
+        .header("accept", "application/json")
+        .form([
+            ("license_key", key.as_str()),
+            ("instance_id", instance_id.as_str()),
+        ])
+        .ensure_successful()
+        .await;
+    let response = match validation {
+        Ok(response) => response,
+        Err(client::Error::Status(response)) if matches!(response.status().as_u16(), 400 | 404) => {
+            license::cache_status(license.id, false, STATUS_CACHE_TTL).await?;
+            return Ok(false);
+        }
+        Err(error) => {
+            laravel::report(error);
+            license::cache_status(license.id, false, UNKNOWN_STATUS_CACHE_TTL).await?;
+            return Ok(false);
+        }
+    };
+
+    match store_validated(&response).await {
+        Ok(license_id) => {
+            license::cache_status(license_id, true, STATUS_CACHE_TTL).await?;
+            Ok(true)
+        }
+        Err(error) => {
+            laravel::report(error);
+            Ok(false)
+        }
+    }
+}
+
+async fn store_validated(response: &client::Response) -> laravel::Result<i64> {
+    license::update_or_create(&response.json()?).await
 }
 
 /// `UserInvitationController::revoke` behind `auth`: `RevokeUserInvitationRequest` validates before
@@ -294,7 +604,7 @@ fn input_is_array(request: &Request, name: &str) -> bool {
         if let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(body)
             && let Some(value) = fields.get(name)
         {
-            return !value.is_string();
+            return value.is_array() || value.is_object();
         }
     } else if content_type
         .to_ascii_lowercase()
@@ -348,11 +658,40 @@ fn percent_decode(input: &[u8]) -> String {
 
 /// Laravel's `ValidationException` rendered as JSON for one field.
 fn validation_failed(field: &str, message: &str) -> Response {
-    let mut errors = Map::new();
-    errors.insert(field.to_owned(), Value::from(vec![message]));
+    validation_errors(vec![(field.to_owned(), vec![message.to_owned()])])
+}
+
+/// Laravel's `ValidationException` rendered as JSON.
+fn validation_errors(errors: Vec<(String, Vec<String>)>) -> Response {
+    let mut messages = errors.iter().flat_map(|(_, messages)| messages);
+    let first = messages.next().cloned().unwrap_or_default();
+    let message = match messages.count() {
+        0 => first,
+        1 => format!("{first} (and 1 more error)"),
+        others => format!("{first} (and {others} more errors)"),
+    };
+
+    let errors = errors
+        .into_iter()
+        .map(|(field, messages)| (field, Value::from(messages)))
+        .collect();
     let mut body = Map::new();
     body.insert("message".to_owned(), Value::from(message));
     body.insert("errors".to_owned(), Value::Object(errors));
 
     php_json_response(StatusCode::UNPROCESSABLE_ENTITY, &Value::Object(body))
+}
+
+/// Laravel's non-debug JSON for an unexpected exception.
+fn server_error() -> Response {
+    exception_response(StatusCode::INTERNAL_SERVER_ERROR, "Server Error")
+}
+
+/// Blade's `{{ }}`: `htmlspecialchars()` with `ENT_QUOTES`.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#039;")
 }

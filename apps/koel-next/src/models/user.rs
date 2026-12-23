@@ -477,6 +477,156 @@ pub async fn create(user: &NewUser<'_>, audit: &AuditContext) -> laravel::Result
     Ok(id)
 }
 
+/// The user's name, `None` when the user no longer exists.
+pub async fn name(user_id: i64) -> laravel::Result<Option<String>> {
+    db::query!("SELECT name FROM users WHERE id = {user_id}")
+        .select_one_as::<String>()
+        .await
+}
+
+/// Those of the emails a user already has.
+pub async fn taken_emails(emails: &[&str]) -> laravel::Result<Vec<String>> {
+    if emails.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    db::query!("SELECT email FROM users WHERE email IN ({...emails})")
+        .select_as::<String>()
+        .await
+}
+
+/// Who invites, to which organization and as which role.
+pub struct Invitation<'a> {
+    pub invited_by_id: i64,
+    pub organization_id: &'a str,
+    pub role: &'a str,
+}
+
+/// An invited user who has yet to accept.
+pub struct Prospect {
+    pub public_id: String,
+    pub email: String,
+    pub invitation_token: String,
+}
+
+#[derive(db::FromRow)]
+struct CreatedProspect {
+    id: i64,
+    public_id: String,
+}
+
+/// What `UserInvitationService::inviteOne()` stores for each email, in order: the user with
+/// `UserObserver::creating()`'s attributes, its `created` audit and its role. An email that is
+/// already taken fails them all.
+pub async fn create_prospects(
+    emails: &[String],
+    invitation: &Invitation<'_>,
+    audit: &AuditContext,
+) -> laravel::Result<Vec<Prospect>> {
+    if emails.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let (invited_by_id, organization_id, role) = (
+        invitation.invited_by_id,
+        invitation.organization_id,
+        invitation.role,
+    );
+    let Some(role_id) =
+        db::query!("SELECT id FROM roles WHERE name = {role} AND guard_name = 'web' LIMIT 1")
+            .select_one_as::<i64>()
+            .await?
+    else {
+        return Err(laravel::Error::msg(format!(
+            "There is no role named `{role}` for guard `web`."
+        )));
+    };
+
+    let mut prospects = Vec::with_capacity(emails.len());
+    let mut api_keys = Vec::with_capacity(emails.len());
+    let mut rows = Vec::with_capacity(emails.len());
+    for (position, email) in emails.iter().enumerate() {
+        let prospect = Prospect {
+            public_id: laravel::str::uuid().to_string(),
+            email: email.clone(),
+            invitation_token: laravel::str::uuid().to_string(),
+        };
+        let api_key = laravel::str::uuid().to_string();
+        let api_key_hash = subsonic_api_key_hash(&api_key)?;
+        let encrypted_api_key = laravel::crypt::encrypt_string(&api_key)?;
+        rows.push(serde_json::json!({
+            "position": position,
+            "email": prospect.email,
+            "invitation_token": prospect.invitation_token,
+            "public_id": prospect.public_id,
+            "api_key": encrypted_api_key,
+            "api_key_hash": api_key_hash,
+        }));
+        api_keys.push((encrypted_api_key, api_key_hash));
+        prospects.push(prospect);
+    }
+
+    // PHP's `hashed` cast hashes the empty password too.
+    let password = laravel::hash::make("").await?.into_string();
+    let rows = Value::Array(rows).to_string();
+    let now = laravel::now().timestamp();
+    let seconds = now.as_second();
+    let created: HashMap<String, i64> = db::query!(
+        "INSERT INTO users (name, email, password, invited_by_id, invitation_token, invited_at, \
+         organization_id, public_id, subsonic_api_key, subsonic_api_key_hash, updated_at, \
+         created_at) \
+         SELECT '', prospects.email, CAST({password} AS text), CAST({invited_by_id} AS bigint), \
+         prospects.invitation_token, to_timestamp({seconds}) AT TIME ZONE 'UTC', \
+         CAST({organization_id} AS text), prospects.public_id, prospects.api_key, \
+         prospects.api_key_hash, to_timestamp({seconds}) AT TIME ZONE 'UTC', \
+         to_timestamp({seconds}) AT TIME ZONE 'UTC' \
+         FROM json_to_recordset(CAST({rows} AS json)) AS prospects(position integer, email text, \
+         invitation_token text, public_id text, api_key text, api_key_hash text) \
+         ORDER BY prospects.position RETURNING id::bigint AS id, public_id"
+    )
+    .select_as::<CreatedProspect>()
+    .await?
+    .into_iter()
+    .map(|created| (created.public_id, created.id))
+    .collect();
+
+    let mut ids = Vec::with_capacity(prospects.len());
+    let mut entries = Vec::with_capacity(prospects.len());
+    for (prospect, (api_key, api_key_hash)) in prospects.iter().zip(api_keys) {
+        let Some(id) = created.get(&prospect.public_id).copied() else {
+            return Err(laravel::Error::msg("the users insert returned no id"));
+        };
+        ids.push(id);
+        entries.push(AuditEntry {
+            auditable_id: id.to_string(),
+            old_values: "[]".to_owned(),
+            new_values: audited_values([
+                ("name", Value::from("")),
+                ("email", Value::from(prospect.email.as_str())),
+                ("invited_by_id", Value::from(invited_by_id)),
+                // The attribute has no cast, so the audit encodes the Carbon instance itself.
+                ("invited_at", json_date(Some(now))),
+                ("organization_id", Value::from(organization_id)),
+                ("public_id", Value::from(prospect.public_id.as_str())),
+                ("subsonic_api_key", Value::from(api_key)),
+                ("subsonic_api_key_hash", Value::from(api_key_hash)),
+                ("id", Value::from(id)),
+            ]),
+        });
+    }
+    insert_audits("created", USER_MORPH_TYPE, &entries, audit).await?;
+
+    db::query!(
+        "INSERT INTO model_has_roles (role_id, model_type, model_id) \
+         SELECT CAST({role_id} AS bigint), CAST({USER_MORPH_TYPE} AS text), id \
+         FROM users WHERE id IN ({...ids})"
+    )
+    .update()
+    .await?;
+
+    Ok(prospects)
+}
+
 /// The preferences `UserPreferencesCast` encrypts.
 const ENCRYPTED_PREFERENCES: &[&str] = &["lastfm_session_key", "listenbrainz_token"];
 

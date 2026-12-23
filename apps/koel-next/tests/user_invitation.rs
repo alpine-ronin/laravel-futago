@@ -1,6 +1,12 @@
+use std::time::Duration;
+
+use app::http::handlers::user_invitation::UserInvite;
 use laravel::db::{self, values};
+use laravel::mail;
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::{Timestamp, ToSpan};
+use serde_json::{Value, json};
 
 const TOKEN: &str = "6c2b4a10-8a63-4c1e-9a3e-0e8f3b8c1d2e";
 
@@ -426,4 +432,379 @@ async fn revoke_removes_the_prospects_files(app: Application) {
     assert!(backed_up);
     assert_eq!(remaining, [false; 3]);
     assert!(select_strings!("SELECT id FROM songs").is_empty());
+}
+
+const APP_KEY: &str = "base64:NObpYeJPZGYzFbO6ACVLDgnCiyMjW6xEnE2PpoezaOg=";
+const MEMBER_TOKEN: &str = "Bearer 3|futago-3";
+const SERVER_ERROR: &str = "{\n    \"message\": \"Server Error\"\n}";
+
+/// 2026-01-02 03:04:05 UTC.
+const NOW: i64 = 1_767_323_045;
+
+fn create_with_app_key() -> Application {
+    app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("APP_KEY", APP_KEY),
+            ("APP_URL", "http://koel.test"),
+            ("CLEAN_URLS_ENABLED", "false"),
+        ])
+        .refresh_database()
+        .seed_once(app::testing::legacy_schema)
+        .create()
+}
+
+/// Without its API key, the mailer fails before it sends any request.
+fn create_with_failing_mailer() -> Application {
+    app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("APP_KEY", APP_KEY),
+            ("MAIL_MAILER", "resend"),
+            ("RESEND_API_KEY", ""),
+        ])
+        .refresh_database()
+        .seed_once(app::testing::legacy_schema)
+        .create()
+}
+
+/// `seed_revocation()`, the admin named with HTML, every role, and new users from id 10.
+async fn seed_invitor() {
+    seed_revocation().await;
+    db::table("roles")
+        .insert([
+            values! { id: 2, name: "manager", guard_name: "web" },
+            values! { id: 3, name: "user", guard_name: "web" },
+            values! { id: 4, name: "guest", guard_name: "web" },
+        ])
+        .await
+        .unwrap();
+    db::query!("UPDATE users SET name = 'Flavio <b>' WHERE id = 1")
+        .update()
+        .await
+        .unwrap();
+    select_strings!("SELECT setval('users_id_seq', 9)::text");
+}
+
+/// Makes the admin, user 1, a manager who can still manage users.
+async fn demote_admin_to_manager() {
+    db::query!("UPDATE model_has_roles SET role_id = 2 WHERE model_id = 1")
+        .update()
+        .await
+        .unwrap();
+    db::table("role_has_permissions")
+        .insert(values! { permission_id: 1, role_id: 2 })
+        .await
+        .unwrap();
+}
+
+async fn activate_plus() {
+    db::table("licenses")
+        .insert(values! { id: 100, key: "unread", hash: "hash", instance: "{}", meta: "{}" })
+        .await
+        .unwrap();
+    app::models::license::cache_status(100, true, Duration::from_secs(60))
+        .await
+        .unwrap();
+}
+
+async fn invite(app: &Application, token: &str, body: Value) -> TestResponse {
+    app.post("/api/invitations")
+        .header("Host", HOST)
+        .header("User-Agent", "Futago")
+        .header("Authorization", token)
+        .json(&body)
+        .await
+}
+
+/// Only the seeded users, and no audit.
+async fn assert_nobody_invited() {
+    assert_eq!(
+        select_strings!("SELECT id::text FROM users ORDER BY id"),
+        ["1", "2", "3"],
+    );
+    assert!(select_strings!("SELECT event FROM audits").is_empty());
+}
+
+#[laravel::test(app = create_with_app_key)]
+async fn invite_creates_the_prospects_with_their_role_audits_and_mails_them(app: Application) {
+    seed_invitor().await;
+    app.travel_to(Timestamp::from_second(NOW).unwrap());
+    let mails = mail::fake();
+
+    let response = invite(
+        &app,
+        ADMIN_TOKEN,
+        json!({ "emails": [" foo@bar.io ", "bar@baz.ai"], "role": "admin" }),
+    )
+    .await;
+
+    response
+        .assert_status(200)
+        .assert_header("content-type", "application/json");
+    let public_ids = select_strings!("SELECT public_id FROM users WHERE id >= 10 ORDER BY id");
+    let tokens = select_strings!("SELECT invitation_token FROM users WHERE id >= 10 ORDER BY id");
+    let [foo, bar] = public_ids.as_slice() else {
+        panic!("two users were created: {public_ids:?}");
+    };
+    let resource = |id: &str, email: &str, hash: &str| {
+        format!(
+            r#"{{"type":"users","id":"{id}","name":"","email":"{email}","avatar":"https:\/\/www.gravatar.com\/avatar\/{hash}?s=192&d=robohash","role":"admin","is_prospect":true}}"#
+        )
+    };
+    let hashes = select_strings!(
+        "SELECT encode(sha256(convert_to(email, 'UTF8')), 'hex') FROM users \
+         WHERE id >= 10 ORDER BY id"
+    );
+    assert_eq!(
+        response.text(),
+        format!(
+            "[{},{}]",
+            resource(foo, "foo@bar.io", &hashes[0]),
+            resource(bar, "bar@baz.ai", &hashes[1]),
+        ),
+    );
+
+    assert_eq!(
+        select_strings!(
+            "SELECT concat_ws('|', id, name, email, organization_id, invited_by_id, invited_at, \
+             created_at, updated_at) FROM users WHERE id >= 10 ORDER BY id"
+        ),
+        ["10||foo@bar.io", "11||bar@baz.ai"].map(|user| format!(
+            "{user}|01jf0000000000000000000000|1|2026-01-02 03:04:05|2026-01-02 03:04:05|\
+             2026-01-02 03:04:05"
+        )),
+    );
+    assert_eq!(
+        select_strings!(
+            "SELECT concat_ws(' ', role_id, model_type, model_id) FROM model_has_roles \
+             WHERE model_id >= 10 ORDER BY model_id"
+        ),
+        ["1 App\\Models\\User 10", "1 App\\Models\\User 11"],
+    );
+    let password = select_strings!("SELECT password FROM users WHERE id = 10").remove(0);
+    assert!(laravel::hash::check("", &password).await);
+
+    assert_eq!(
+        select_strings!(
+            "SELECT concat_ws(' ', event, auditable_type, auditable_id, user_type, user_id, url, \
+             user_agent, old_values) FROM audits ORDER BY id"
+        ),
+        ["10", "11"].map(|id| format!(
+            "created App\\Models\\User {id} App\\Models\\User 1 http://{HOST}/api/invitations \
+             Futago []"
+        )),
+    );
+    let api_key = select_strings!("SELECT subsonic_api_key FROM users WHERE id = 10").remove(0);
+    let api_key_hash =
+        select_strings!("SELECT subsonic_api_key_hash FROM users WHERE id = 10").remove(0);
+    assert_eq!(laravel::crypt::decrypt_string(&api_key).unwrap().len(), 36);
+    assert_eq!(
+        select_strings!("SELECT new_values FROM audits ORDER BY id")[0],
+        format!(
+            r#"{{"name":"","email":"foo@bar.io","invited_by_id":1,"invited_at":"2026-01-02T03:04:05.000000Z","organization_id":"01jf0000000000000000000000","public_id":"{foo}","subsonic_api_key":"{}","subsonic_api_key_hash":"{api_key_hash}","id":10}}"#,
+            api_key.replace('/', "\\/"),
+        ),
+    );
+
+    let sent = mails.sent::<UserInvite>();
+    assert_eq!(sent.len(), 2);
+    for ((mail, email), token) in sent.iter().zip(["foo@bar.io", "bar@baz.ai"]).zip(&tokens) {
+        assert!(mail.has_to(email));
+        assert_eq!(mail.subject(), "Invitation to join Koel");
+        assert_eq!(
+            mail.mailable().url,
+            format!("http://koel.test/#/invitation/accept/{token}"),
+        );
+        let html = mail.html().unwrap();
+        assert!(html.contains("Flavio &lt;b&gt; has invited you to join them on Koel."));
+    }
+}
+
+#[laravel::test(app = create_with_app_key)]
+async fn invite_keeps_the_keys_of_an_emails_object_and_accepts_an_empty_list(app: Application) {
+    seed_invitor().await;
+    let mails = mail::fake();
+
+    let response = invite(&app, ADMIN_TOKEN, json!({ "emails": [], "role": "user" })).await;
+    response.assert_status(200);
+    assert_eq!(response.text(), "[]");
+    mails.assert_nothing_sent();
+    assert_nobody_invited().await;
+
+    let response = invite(
+        &app,
+        ADMIN_TOKEN,
+        json!({ "emails": { "first": "foo@bar.io" }, "role": "user" }),
+    )
+    .await;
+    response.assert_status(200);
+    let body: Value = serde_json::from_str(&response.text()).unwrap();
+    assert_eq!(body["first"]["email"], "foo@bar.io");
+    assert_eq!(body["first"]["role"], "user");
+}
+
+#[laravel::test(app = create_with_app_key)]
+async fn invite_answers_guests_and_forged_tokens_with_401(app: Application) {
+    seed_invitor().await;
+    let body = json!({ "emails": ["foo@bar.io"], "role": "user" });
+
+    for request in [
+        app.post("/api/invitations"),
+        app.post("/api/invitations")
+            .header("Authorization", "Bearer 1|futago-2"),
+    ] {
+        let response = request.header("Host", HOST).json(&body).await;
+
+        response
+            .assert_status(401)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), r#"{"error":"Unauthenticated."}"#);
+    }
+    assert_nobody_invited().await;
+}
+
+#[laravel::test(app = create_with_app_key)]
+async fn invite_refuses_a_user_who_cannot_manage_users(app: Application) {
+    seed_invitor().await;
+    let mails = mail::fake();
+
+    for body in [
+        json!({ "emails": ["foo@bar.io"], "role": "user" }),
+        json!({ "role": "user" }),
+    ] {
+        let response = invite(&app, MEMBER_TOKEN, body).await;
+
+        response
+            .assert_status(403)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), FORBIDDEN);
+    }
+    mails.assert_nothing_sent();
+    assert_nobody_invited().await;
+}
+
+#[laravel::test(app = create_with_app_key)]
+async fn invite_validates_the_role_then_each_email(app: Application) {
+    seed_invitor().await;
+
+    for (token, body, expected) in [
+        (
+            ADMIN_TOKEN,
+            json!({}),
+            r#"{"message":"The role field is required.","errors":{"role":["The role field is required."]}}"#,
+        ),
+        (
+            ADMIN_TOKEN,
+            json!({ "emails": ["foo@bar.io"], "role": "manager" }),
+            r#"{"message":"Invalid role manager.","errors":{"role":["Invalid role manager."]}}"#,
+        ),
+        (
+            MEMBER_TOKEN,
+            json!({ "emails": ["foo@bar.io"], "role": "manager" }),
+            r#"{"message":"Invalid role manager. (and 1 more error)","errors":{"role":["Invalid role manager.","The role manager is not manageable by the current user's role user."]}}"#,
+        ),
+        (
+            ADMIN_TOKEN,
+            json!({ "emails": ["foo@bar.io", " ", [], 12, "foo", PROSPECT_EMAIL], "role": " " }),
+            r#"{"message":"The role field is required. (and 5 more errors)","errors":{"role":["The role field is required."],"emails.1":["The emails.1 field is required."],"emails.2":["The emails.2 field is required."],"emails.3":["The emails.3 must be a valid email address."],"emails.4":["The emails.4 must be a valid email address."],"emails.5":["The email invitee@koel.test is already registered."]}}"#,
+        ),
+    ] {
+        let response = invite(&app, token, body.clone()).await;
+
+        response
+            .assert_status(422)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), expected, "{body}");
+    }
+    assert_nobody_invited().await;
+}
+
+#[laravel::test(app = create_with_app_key)]
+async fn invite_prevents_a_role_escalation(app: Application) {
+    seed_invitor().await;
+    demote_admin_to_manager().await;
+
+    let response = invite(
+        &app,
+        ADMIN_TOKEN,
+        json!({ "emails": ["foo@bar.io"], "role": "admin" }),
+    )
+    .await;
+
+    response.assert_status(422);
+    assert_eq!(
+        response.text(),
+        r#"{"message":"The role admin is not manageable by the current user's role manager.","errors":{"role":["The role admin is not manageable by the current user's role manager."]}}"#,
+    );
+    assert_nobody_invited().await;
+}
+
+#[laravel::test(app = create_with_app_key)]
+async fn invite_fails_like_php_on_input_its_rules_let_through(app: Application) {
+    seed_invitor().await;
+    let mails = mail::fake();
+
+    for body in [
+        json!({ "emails": ["foo@bar.io"], "role": "owner" }),
+        json!({ "emails": ["foo@bar.io"], "role": ["admin"] }),
+        json!({ "role": "user" }),
+        json!({ "emails": "foo@bar.io", "role": "user" }),
+        json!({ "emails": ["foo@bar.io", "foo@bar.io"], "role": "user" }),
+    ] {
+        let response = invite(&app, ADMIN_TOKEN, body.clone()).await;
+
+        response
+            .assert_status(500)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), SERVER_ERROR, "{body}");
+    }
+    mails.assert_nothing_sent();
+    assert_nobody_invited().await;
+}
+
+#[laravel::test(app = create_with_failing_mailer)]
+async fn invite_cancels_every_invitation_when_a_mail_fails(app: Application) {
+    seed_invitor().await;
+
+    let response = invite(
+        &app,
+        ADMIN_TOKEN,
+        json!({ "emails": ["foo@bar.io"], "role": "user" }),
+    )
+    .await;
+
+    response.assert_status(500);
+    assert_eq!(response.text(), SERVER_ERROR);
+    assert_nobody_invited().await;
+}
+
+#[laravel::test(app = create_with_app_key)]
+async fn invite_accepts_every_role_and_uses_the_organizations_branding_on_plus(app: Application) {
+    seed_invitor().await;
+    activate_plus().await;
+    db::table("settings")
+        .insert(values! {
+            organization_id: "01jf0000000000000000000000",
+            key: "branding",
+            value: r#"{"name":"Flavio FM","logo":null,"cover":null}"#,
+        })
+        .await
+        .unwrap();
+    let mails = mail::fake();
+
+    let response = invite(
+        &app,
+        ADMIN_TOKEN,
+        json!({ "emails": ["foo@bar.io"], "role": "manager" }),
+    )
+    .await;
+
+    response.assert_status(200);
+    let body: Value = serde_json::from_str(&response.text()).unwrap();
+    assert_eq!(body[0]["role"], "manager");
+    assert_eq!(
+        mails.sent::<UserInvite>()[0].subject(),
+        "Invitation to join Flavio FM",
+    );
 }

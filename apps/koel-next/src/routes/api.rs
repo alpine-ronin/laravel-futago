@@ -163,6 +163,7 @@ pub fn routes(route: &mut Router) {
         .post("/email-change/confirm/{user}", confirm_email_change::store)
         .middleware(Throttle::per_minute(10));
     route.get("/invitations", user_invitation::show);
+    route.post("/invitations", user_invitation::store);
     route.delete("/invitations", user_invitation::destroy);
     route.get(
         "/lastfm/authorization-url",
