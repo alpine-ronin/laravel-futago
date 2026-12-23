@@ -46,6 +46,7 @@ pub mod queue_state;
 pub mod radio_station;
 pub mod regenerate_recovery_codes;
 pub mod regenerate_subsonic_api_key;
+pub mod registration_options;
 pub mod remote;
 pub mod remote_manifest;
 pub mod reset_password;

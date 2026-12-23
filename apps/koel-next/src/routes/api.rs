@@ -11,9 +11,9 @@ use crate::http::handlers::{
     login_with_credentials, login_with_one_time_token, logout, move_favorite_songs, passkey,
     playlist, playlist_collaborator, playlist_folder, playlist_folder_playlist,
     playlist_folder_playlists, playlist_songs, presign_upload, profile, queue_state, radio_station,
-    regenerate_recovery_codes, regenerate_subsonic_api_key, reset_password, theme,
-    two_factor_challenge, update_ai_settings, update_user_preference, update_you_tube_settings,
-    user, user_invitation,
+    regenerate_recovery_codes, regenerate_subsonic_api_key, registration_options, reset_password,
+    theme, two_factor_challenge, update_ai_settings, update_user_preference,
+    update_you_tube_settings, user, user_invitation,
 };
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
@@ -94,6 +94,10 @@ pub fn routes(route: &mut Router) {
     route.get(
         "/me/passkeys/confirmation-options",
         confirmation_options::show,
+    );
+    route.post(
+        "/me/passkeys/registration-options",
+        registration_options::store,
     );
     route.get("/playlist-folders", playlist_folder::index);
     route.post("/playlist-folders", playlist_folder::store);

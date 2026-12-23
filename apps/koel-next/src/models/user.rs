@@ -946,6 +946,28 @@ pub async fn two_factor(user_id: i64) -> laravel::Result<Option<TwoFactor>> {
     .await
 }
 
+/// What confirms the identity of a user who adds a passkey, and names them in the authenticator.
+#[derive(db::FromRow)]
+pub struct PasskeyOwner {
+    pub name: String,
+    pub email: String,
+    pub password: Option<String>,
+    pub sso_provider: Option<String>,
+    /// `PasskeyAuthenticatable::hasPasskeysEnabled()`.
+    pub has_passkeys: bool,
+}
+
+/// The user as the owner of its passkeys, `None` when it no longer exists.
+pub async fn find_passkey_owner(user_id: i64) -> laravel::Result<Option<PasskeyOwner>> {
+    db::query!(
+        "SELECT name, email, password, sso_provider, \
+         EXISTS (SELECT 1 FROM passkeys WHERE passkeys.user_id = users.id) AS has_passkeys \
+         FROM users WHERE id = {user_id}"
+    )
+    .select_one_as::<PasskeyOwner>()
+    .await
+}
+
 /// `TwoFactorAuthenticator::enroll()` for a user whose two-factor is not confirmed: stores the
 /// `encrypted` secret and drops the recovery codes, then the `updated` audit of what changed.
 pub async fn enroll_two_factor(
@@ -1084,7 +1106,7 @@ fn audited_preferences(raw: Value) -> String {
 
 /// `json_encode()` with its default flags: `/` and everything but ASCII escaped, floats without a
 /// zero fraction.
-pub(super) fn php_json_encode(value: &Value) -> String {
+pub(crate) fn php_json_encode(value: &Value) -> String {
     match value {
         Value::Array(items) => {
             let items: Vec<String> = items.iter().map(php_json_encode).collect();
