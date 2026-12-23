@@ -1414,6 +1414,94 @@ async fn users_store_creates_the_user_and_audits_the_url(app: Application) {
 }
 
 #[laravel::test(app = create)]
+async fn users_update_refuses_guests_missing_users_invalid_input_and_unauthorized_users(
+    app: Application,
+) {
+    seed_organization().await;
+    app::testing::seed_sanctum_token(2).await.unwrap();
+    let valid = json!({ "name": "Foo", "email": "bar@baz.com", "role": "user" });
+
+    for (token, public_id, input, status, body) in [
+        (
+            "Bearer 1|futago-2",
+            USER_2,
+            &valid,
+            401,
+            r#"{"error":"Unauthenticated."}"#,
+        ),
+        (
+            TOKEN_USER_1,
+            "3",
+            &json!({}),
+            404,
+            "{\n    \"message\": \"No query results for model [App\\\\Models\\\\User] 3\"\n}",
+        ),
+        (
+            TOKEN_USER_2,
+            USER_2,
+            &json!({}),
+            422,
+            r#"{"message":"The name field is required. (and 2 more errors)","errors":{"name":["The name field is required."],"email":["The email field is required."],"role":["The role field is required."]}}"#,
+        ),
+        (
+            TOKEN_USER_2,
+            USER_2,
+            &valid,
+            403,
+            "{\n    \"message\": \"This action is unauthorized.\"\n}",
+        ),
+    ] {
+        let response = app
+            .put(format!("/api/users/{public_id}"))
+            .header("Host", HOST)
+            .header("Authorization", token)
+            .json(input)
+            .await;
+
+        response
+            .assert_status(status)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), body);
+    }
+    assert_user_2_untouched().await;
+}
+
+#[laravel::test(app = create)]
+async fn users_update_changes_the_user_with_put_and_patch_and_audits_the_url(app: Application) {
+    seed_organization().await;
+    let url = format!("/api/users/{USER_2}");
+
+    for (request, name) in [(app.put(&url), "Foo"), (app.patch(&url), "Bar")] {
+        let response = request
+            .header("Host", HOST)
+            .header("Authorization", TOKEN_USER_1)
+            .json(json!({ "name": name, "email": "bar@baz.com", "role": "admin" }))
+            .await;
+
+        response
+            .assert_ok()
+            .assert_header("content-type", "application/json");
+        let body: Value = serde_json::from_str(&response.text()).unwrap();
+        assert_eq!(body["id"], USER_2);
+        assert_eq!(body["name"], name);
+        assert_eq!(body["email"], "bar@baz.com");
+        assert_eq!(body["role"], "admin");
+        assert_eq!(
+            select_strings!("SELECT concat_ws('|', name, email) FROM users WHERE id = 2"),
+            [format!("{name}|bar@baz.com")],
+        );
+    }
+    assert_eq!(
+        select_strings!("SELECT role_id::text FROM model_has_roles WHERE model_id = 2"),
+        ["1"],
+    );
+    assert_eq!(
+        select_strings!("SELECT event || ' ' || url FROM audits ORDER BY id"),
+        ["updated", "updated"].map(|event| format!("{event} http://{HOST}{url}")),
+    );
+}
+
+#[laravel::test(app = create)]
 async fn users_destroy_refuses_guests_missing_users_and_unauthorized_users(app: Application) {
     seed_admin().await;
     seed_other_users().await;
