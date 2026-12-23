@@ -8,7 +8,7 @@ use crate::http::handlers::{
     create_playlist_collaboration_token, disable, discard_all_duplicate_uploads,
     discard_duplicate_upload, disconnect_from_lastfm, embed, enroll, equalizer_preset,
     excerpt_search, fetch_demo_credits, fetch_duplicate_uploads, fetch_subfolders, forgot_password,
-    get_lastfm_authorization_url, log_out_other_sessions, login_with_credentials,
+    get_lastfm_authorization_url, log_out_other_sessions, login, login_with_credentials,
     login_with_one_time_token, logout, move_favorite_songs, passkey, playlist,
     playlist_collaborator, playlist_folder, playlist_folder_playlist, playlist_folder_playlists,
     playlist_songs, presign_upload, profile, queue_state, radio_station, regenerate_recovery_codes,
@@ -68,6 +68,9 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(10));
     route
         .post("/me/two-factor-challenge", two_factor_challenge::store)
+        .middleware(Throttle::per_minute(10));
+    route
+        .post("/me/passkey-login", login::store)
         .middleware(Throttle::per_minute(10));
     route.delete("/me/sessions/others", log_out_other_sessions::destroy);
     route.post(
