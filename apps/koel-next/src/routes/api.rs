@@ -11,12 +11,13 @@ use crate::http::handlers::{
     playlist, playlist_collaborator, playlist_folder, playlist_folder_playlist,
     playlist_folder_playlists, playlist_songs, presign_upload, profile, queue_state, radio_station,
     regenerate_recovery_codes, regenerate_subsonic_api_key, reset_password, theme,
-    update_you_tube_settings, user, user_invitation,
+    update_ai_settings, update_you_tube_settings, user, user_invitation,
 };
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
 pub fn routes(route: &mut Router) {
     route.get("/ping", api::show);
+    route.put("/settings/ai", update_ai_settings::update);
     route.put("/settings/youtube", update_you_tube_settings::update);
     route.post("/albums", album::store);
     route.delete("/albums/{album}", album::destroy);

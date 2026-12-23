@@ -8,7 +8,15 @@ const MORPH_TYPE: &str = "App\\Models\\Setting";
 /// The class name `audits` stores for the signed-in user.
 const USER_MORPH_TYPE: &str = "App\\Models\\User";
 
+const AI: &str = "ai";
 const YOUTUBE_API_KEY: &str = "youtube_api_key";
+
+/// What `App\Values\AiSettings` holds that an update reads.
+#[derive(Default)]
+pub struct AiSettings {
+    pub provider: Option<String>,
+    pub api_key: Option<String>,
+}
 
 #[derive(db::FromRow)]
 struct Setting {
@@ -28,6 +36,54 @@ pub async fn update_youtube_api_key(
     };
 
     set(YOUTUBE_API_KEY, &Value::from(value), organization_id, audit).await
+}
+
+/// `SettingService::getAiSettings()`: a key that can't be decrypted is missing.
+pub async fn ai_settings(organization_id: &str) -> laravel::Result<AiSettings> {
+    let stored = db::query!(
+        "SELECT value FROM settings WHERE key = {AI} AND organization_id = {organization_id} LIMIT 1"
+    )
+    .select_one_as::<String>()
+    .await?;
+    let Some(Value::Object(stored)) = stored.and_then(|value| serde_json::from_str(&value).ok())
+    else {
+        return Ok(AiSettings::default());
+    };
+
+    let field = |name: &str| {
+        stored
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+    };
+    let api_key = field("api_key").and_then(|encrypted| {
+        laravel::crypt::decrypt_string(encrypted)
+            .map_err(laravel::report)
+            .ok()
+    });
+
+    Ok(AiSettings {
+        provider: field("provider").map(str::to_owned),
+        api_key,
+    })
+}
+
+/// `SettingService::updateAiSettings()`'s write: the key is stored encrypted, or null without one.
+pub async fn update_ai_settings(
+    organization_id: &str,
+    enabled: bool,
+    provider: &str,
+    api_key: Option<&str>,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let encrypted_api_key = api_key.map(laravel::crypt::encrypt_string).transpose()?;
+    let value = Value::Object(Map::from_iter([
+        ("enabled".to_owned(), Value::Bool(enabled)),
+        ("provider".to_owned(), Value::from(provider)),
+        ("api_key".to_owned(), Value::from(encrypted_api_key)),
+    ]));
+
+    set(AI, &value, organization_id, audit).await
 }
 
 /// `Setting::set()`: `updateOrCreate()` of the organization's setting, its value cast to `json`,
