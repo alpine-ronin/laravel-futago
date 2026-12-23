@@ -11,7 +11,7 @@ use crate::http::handlers::{
     login_with_one_time_token, logout, move_favorite_songs, passkey, playlist,
     playlist_collaborator, playlist_folder, playlist_folder_playlist, playlist_folder_playlists,
     playlist_songs, presign_upload, profile, queue_state, radio_station, regenerate_recovery_codes,
-    regenerate_subsonic_api_key, reset_password, theme, update_ai_settings,
+    regenerate_subsonic_api_key, reset_password, theme, update_ai_settings, update_user_preference,
     update_you_tube_settings, user, user_invitation,
 };
 
@@ -77,6 +77,7 @@ pub fn routes(route: &mut Router) {
         "/me/two-factor/recovery-codes",
         regenerate_recovery_codes::store,
     );
+    route.patch("/me/preferences", update_user_preference::update);
     route.delete("/me/equalizer-presets/{id}", equalizer_preset::destroy);
     route.get("/me/passkeys", passkey::index);
     route.delete("/me/passkeys/{passkey}", passkey::destroy);
