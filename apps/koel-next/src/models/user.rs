@@ -912,6 +912,57 @@ pub async fn enroll_two_factor(
     insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
 }
 
+/// `TwoFactorAuthenticator::confirm()` before its notice: stores the `encrypted:array` recovery
+/// codes and the confirmation time, then the `updated` audit of what changed.
+pub async fn confirm_two_factor(
+    user_id: i64,
+    stored: &TwoFactor,
+    codes: Value,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    // As in `save_recovery_codes()`, unreadable stored codes fail the save.
+    if laravel::config().app.previous_keys.is_empty()
+        && let Some(stored) = stored.recovery_codes.as_deref()
+    {
+        laravel::crypt::decrypt_string(stored)?;
+    }
+
+    let encrypted = laravel::crypt::encrypt_string(&php_json_encode(&codes))?;
+    let now = laravel::now()
+        .timestamp()
+        .strftime("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    db::query!(
+        "UPDATE users SET two_factor_recovery_codes = {encrypted}, \
+         two_factor_confirmed_at = CAST({now} AS timestamp), \
+         updated_at = CAST({now} AS timestamp) WHERE id = {user_id}"
+    )
+    .update()
+    .await?;
+
+    let old_codes = (
+        "two_factor_recovery_codes",
+        Value::from(stored.recovery_codes.as_deref()),
+    );
+    let new_codes = ("two_factor_recovery_codes", Value::from(encrypted));
+    // Confirming again within the same second leaves the confirmation time unchanged.
+    let (old_values, new_values) = if stored.confirmed_at.as_deref() == Some(now.as_str()) {
+        (audited_values([old_codes]), audited_values([new_codes]))
+    } else {
+        let previous = Value::from(stored.confirmed_at.as_deref());
+        (
+            audited_values([old_codes, ("two_factor_confirmed_at", previous)]),
+            audited_values([new_codes, ("two_factor_confirmed_at", Value::from(now))]),
+        )
+    };
+    let entry = AuditEntry {
+        auditable_id: user_id.to_string(),
+        old_values,
+        new_values,
+    };
+    insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
+}
+
 /// `TwoFactorAuthenticator::disable()` before its notice: clears the two-factor columns, then the
 /// `updated` audit of those that were set.
 pub async fn disable_two_factor(
