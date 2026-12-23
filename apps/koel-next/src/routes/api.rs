@@ -12,7 +12,8 @@ use crate::http::handlers::{
     playlist, playlist_collaborator, playlist_folder, playlist_folder_playlist,
     playlist_folder_playlists, playlist_songs, presign_upload, profile, queue_state, radio_station,
     regenerate_recovery_codes, regenerate_subsonic_api_key, reset_password, theme,
-    update_ai_settings, update_user_preference, update_you_tube_settings, user, user_invitation,
+    two_factor_challenge, update_ai_settings, update_user_preference, update_you_tube_settings,
+    user, user_invitation,
 };
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
@@ -64,6 +65,9 @@ pub fn routes(route: &mut Router) {
         .middleware(Throttle::per_minute(10));
     route
         .post("/me/otp", login_with_one_time_token::store)
+        .middleware(Throttle::per_minute(10));
+    route
+        .post("/me/two-factor-challenge", two_factor_challenge::store)
         .middleware(Throttle::per_minute(10));
     route.delete("/me/sessions/others", log_out_other_sessions::destroy);
     route.post(

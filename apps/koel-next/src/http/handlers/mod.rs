@@ -50,6 +50,7 @@ pub mod remote;
 pub mod remote_manifest;
 pub mod reset_password;
 pub mod theme;
+pub mod two_factor_challenge;
 pub mod update_ai_settings;
 pub mod update_user_preference;
 pub mod update_you_tube_settings;
