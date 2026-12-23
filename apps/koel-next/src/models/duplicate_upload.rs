@@ -37,11 +37,35 @@ pub async fn find(id: &str) -> laravel::Result<Option<DuplicateUpload>> {
     .await
 }
 
+/// `DuplicateUploadRepository::getAllForUser()`, without the songs it eager loads.
+pub async fn all_for_user(user_id: i64) -> laravel::Result<Vec<DuplicateUpload>> {
+    db::query!(
+        "SELECT id::text AS id, user_id::bigint AS user_id, location, storage \
+         FROM duplicate_uploads WHERE user_id = {user_id}"
+    )
+    .select_as::<DuplicateUpload>()
+    .await
+}
+
 /// `$upload->delete()`.
 pub async fn delete(id: &str) -> laravel::Result<()> {
     db::query!("DELETE FROM duplicate_uploads WHERE id = CAST(CAST({id} AS text) AS uuid)")
         .delete()
         .await?;
+
+    Ok(())
+}
+
+/// `$upload->delete()` on each of the uploads, and on none added since they were read.
+pub async fn delete_all(uploads: &[DuplicateUpload]) -> laravel::Result<()> {
+    let ids: Vec<&str> = uploads.iter().map(|upload| upload.id.as_str()).collect();
+    let ids = serde_json::Value::from(ids).to_string();
+    db::query!(
+        "DELETE FROM duplicate_uploads WHERE id IN \
+         (SELECT CAST(json_array_elements_text(CAST({ids} AS json)) AS uuid))"
+    )
+    .delete()
+    .await?;
 
     Ok(())
 }
