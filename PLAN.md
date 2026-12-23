@@ -230,3 +230,76 @@ and measures how many routes reach parity with no hand edit.
   `81/81`, RealWorld `58/58` and Chirper still hold; `FINDINGS.md` records held-out parity, coverage, routes at parity
   with no hand edit (count and `%` of portable routes), hand edits per route against Chirper's 4 of 25, spend per
   route against `$1.42`, and the tool gaps found during the freeze, ordered by the routes they cost.
+
+# Plan 6: fix the tool gaps, then release futago
+
+Starts once Plan 5 Steps 4 and 5 are done: Step 5's ranking of the tool gaps by the routes they cost sets the order of
+Steps 2–5 below. The tool freeze (tag `plan5-freeze`) ends with Plan 5. Same rules as "How to run this plan" above:
+one step per session, kekkai scope first, the full check list at the end of each step, and Ping CRM `81/81`, RealWorld
+`58/58`, Chirper `68/68` held after any change to `crates/` or `templates/`. Paid runs still need the user's yes with
+an estimate.
+
+## Step 1: Define the release
+- Goal: decide what "release" means: an internal tool for the user, a crates.io package, or a public repository with
+  docs; its version number (`0.1.0` today) and which crates ship.
+- Done when: a "Release target" paragraph under this heading records the user's decision, and Steps 7–9 are adjusted
+  to it. `$0`.
+- Handoff:
+
+## Step 2: Port outcome classification (gaps 3, 4, 8)
+- Goal: an attempt is `blocked` only on the `FUTAGO_PORT_BLOCKED` marker or the CLI's own scope or permission error,
+  never on the agent's prose (gap 8); a Claude usage-limit answer is named and stops the batch (gap 3); a ready attempt
+  that fails only `cargo fmt --check` runs `cargo fmt` or gets another attempt (gap 4).
+- Done when: unit tests in `crates/futago-cli` cover each case, including the batch 2 and batch 4 replies (`POST
+  /api/embed-options`, `PUT /api/me/password`); `cargo test --workspace` passes. `$0`.
+- Handoff:
+
+## Step 3: Prompt and bearer auth (gaps 1, 2)
+- Goal: the port prompt gives the right identity and probe guidance for `auth = "bearer"` (gap 1) and drops the stale
+  "`crates/futago-cli/` is temporarily included" line (gap 2).
+- Done when: a prompt snapshot test for a bearer app and a session app; `futago port <koel route> --dry-run` shows the
+  new text. `$0`.
+- Handoff:
+
+## Step 4: Convention checks and corpus probes (gaps 5, 6, 7)
+- Goal: `laravel-rust-conventions` accepts a plain-string or inline response when PHP sends one (gap 5) and a closure
+  route's handler name (gap 6); the corpus fills or drops unfilled placeholders such as `$state` (gap 7).
+- Done when: tests for each case; dry-runs of `POST /api/broadcasting/auth`, `POST /api/one-time-token` and `GET
+  /lastfm/callback` pass. `$0`.
+- Handoff:
+
+## Step 5: PHP answers for write routes
+- Goal: decide, then (if chosen) let `store_php_answers` record PHP answers for write probes on fresh database copies,
+  as replay already does, so a write route's agent no longer works from the PHP code alone.
+- Done when: the decision is recorded here; if built, a koel write route's dry-run stores more than 0 answers and the
+  three earlier apps still hold. `$0`.
+- Handoff:
+
+## Step 6: Re-measure on koel
+- Goal: retry the koel routes that failed or never ran (gap-caused failures from `FINDINGS.md`) with the fixed tool,
+  and measure how many reach parity with no hand edit.
+- Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` recorded in `FINDINGS.md` against
+  Plan 5's result; spend per route recorded. Paid: estimate first, the user's yes.
+- Handoff:
+
+## Step 7: Dependencies
+- Goal: run on released versions only: the phpgraph `Route::resource()->only()/->except()` fix (today the local build
+  `2.5.0-1-gb7f0ae2`) merged and released upstream; laravel-rust and the bento kit on matching versions (bento still
+  declares `0.1.4` against `0.2.0`); Kekkai version pinned.
+- Done when: `README.md`'s version table names only released versions and the four apps still hold.
+- Handoff:
+
+## Step 8: Runners in the repository
+- Goal: move the batch runner, the `LC_ALL=C` spend-cap shim and the replay script from session scratchpads into
+  `scripts/` (or a `futago` subcommand), using the release binary, stopping on a usage limit, a `$0` `blocked` result
+  or the cap.
+- Done when: `scripts/` holds them, a two-route koel batch runs through them with a `$3` cap on the user's yes, and the
+  README documents them.
+- Handoff:
+
+## Step 9: Packaging
+- Goal: what Step 1 decided: `LICENSE` file (MIT is declared in `Cargo.toml`, no file), `CHANGELOG.md`, CI running the
+  check list, a git remote, user docs (install, config, `plan`/`assess`/`port`/`replay`/`score`) separate from the spike
+  log, app setup (`patches/`, `scripts/setup-legacy.sh`) free of machine-specific paths, then a version tag.
+- Done when: CI passes on the remote, a fresh clone follows the docs to a dry-run on one app, and the tag is pushed.
+- Handoff:
