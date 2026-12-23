@@ -81,6 +81,7 @@ pub fn routes(route: &mut Router) {
     route.post("/user", user::store);
     route.delete("/user/{user}", user::destroy);
     route.get("/users", user::index);
+    route.post("/users", user::store);
     route.delete("/users/{user}", user::destroy);
     route.post("/me/two-factor", enroll::store);
     route.post("/me/two-factor/confirm", confirm::store);

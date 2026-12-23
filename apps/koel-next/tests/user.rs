@@ -949,6 +949,83 @@ async fn users_index_lists_the_organizations_users_with_phps_user_resources(app:
 }
 
 #[laravel::test(app = create)]
+async fn users_store_refuses_guests_invalid_input_and_unauthorized_users(app: Application) {
+    seed_organization().await;
+    app::testing::seed_sanctum_token(2).await.unwrap();
+    let valid = json!({
+        "name": "Foo",
+        "email": "bar@baz.com",
+        "password": "secret",
+        "role": "user",
+    });
+
+    for (token, input, status, body) in [
+        (
+            "Bearer 1|futago-2",
+            &valid,
+            401,
+            r#"{"error":"Unauthenticated."}"#,
+        ),
+        (
+            TOKEN_USER_2,
+            &json!({}),
+            422,
+            r#"{"message":"The name field is required. (and 3 more errors)","errors":{"name":["The name field is required."],"email":["The email field is required."],"password":["The password field is required."],"role":["The role field is required."]}}"#,
+        ),
+        (
+            TOKEN_USER_2,
+            &valid,
+            403,
+            "{\n    \"message\": \"This action is unauthorized.\"\n}",
+        ),
+    ] {
+        let response = app
+            .post("/api/users")
+            .header("Host", HOST)
+            .header("Authorization", token)
+            .json(input)
+            .await;
+
+        response
+            .assert_status(status)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), body);
+    }
+    assert_nobody_created().await;
+}
+
+#[laravel::test(app = create)]
+async fn users_store_creates_the_user_and_audits_the_url(app: Application) {
+    seed_organization().await;
+
+    let response = app
+        .post("/api/users")
+        .header("Host", HOST)
+        .header("Authorization", TOKEN_USER_1)
+        .json(new_user())
+        .await;
+
+    response
+        .assert_status(201)
+        .assert_header("content-type", "application/json");
+    let body: Value = serde_json::from_str(&response.text()).unwrap();
+    assert_eq!(
+        select_strings!("SELECT public_id FROM users WHERE id = 100"),
+        [body["id"].as_str().unwrap()],
+    );
+    assert_eq!(body["email"], "bar@baz.com");
+    assert_eq!(body["role"], "admin");
+    assert_eq!(
+        select_strings!("SELECT role_id::text FROM model_has_roles WHERE model_id = 100"),
+        ["1"],
+    );
+    assert_eq!(
+        select_strings!("SELECT event || ' ' || url FROM audits"),
+        [format!("created http://{HOST}/api/users")],
+    );
+}
+
+#[laravel::test(app = create)]
 async fn users_destroy_refuses_guests_missing_users_and_unauthorized_users(app: Application) {
     seed_admin().await;
     seed_other_users().await;
