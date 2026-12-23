@@ -529,6 +529,30 @@ pub async fn save_preferences(
     Ok(())
 }
 
+/// `UserService::updatePreferences()`: saves what `change` makes of the locked user's preferences,
+/// so that concurrent changes don't overwrite each other.
+pub async fn update_preferences(
+    user_id: i64,
+    audit: &AuditContext,
+    change: impl Fn(SignedInUser) -> laravel::Result<Map<String, Value>>,
+) -> laravel::Result<()> {
+    let change = &change;
+    db::transaction_with_attempts(3, async |_| {
+        db::query!("SELECT id::bigint FROM users WHERE id = {user_id} FOR UPDATE")
+            .select_one_as::<i64>()
+            .await?;
+        let Some(user) = signed_in(user_id).await? else {
+            return Err(laravel::Error::msg(
+                "No query results for model [App\\Models\\User].",
+            ));
+        };
+
+        let stored = user.preferences.clone();
+        save_preferences(user_id, stored.as_deref(), change(user)?, audit).await
+    })
+    .await
+}
+
 /// A user's two-factor state, its secrets as stored.
 #[derive(db::FromRow)]
 pub struct TwoFactor {

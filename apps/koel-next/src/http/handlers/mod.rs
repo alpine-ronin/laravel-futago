@@ -16,6 +16,7 @@ pub mod disable;
 pub mod disconnect_from_lastfm;
 pub mod embed;
 pub mod enroll;
+pub mod equalizer_preset;
 pub mod excerpt_search;
 pub mod fetch_demo_credits;
 pub mod fetch_duplicate_uploads;

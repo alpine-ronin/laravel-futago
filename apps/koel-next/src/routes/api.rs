@@ -6,12 +6,12 @@ use crate::http::handlers::{
     accept_playlist_collaboration_invite, activate_license, album, album_songs, api, artist,
     artist_albums, artist_songs, confirm_email_change, confirmation_options,
     create_playlist_collaboration_token, disable, disconnect_from_lastfm, embed, enroll,
-    excerpt_search, fetch_demo_credits, fetch_duplicate_uploads, fetch_subfolders, forgot_password,
-    get_lastfm_authorization_url, log_out_other_sessions, logout, move_favorite_songs, passkey,
-    playlist, playlist_collaborator, playlist_folder, playlist_folder_playlist,
-    playlist_folder_playlists, playlist_songs, presign_upload, profile, queue_state, radio_station,
-    regenerate_recovery_codes, regenerate_subsonic_api_key, reset_password, theme,
-    update_ai_settings, update_you_tube_settings, user, user_invitation,
+    equalizer_preset, excerpt_search, fetch_demo_credits, fetch_duplicate_uploads,
+    fetch_subfolders, forgot_password, get_lastfm_authorization_url, log_out_other_sessions,
+    logout, move_favorite_songs, passkey, playlist, playlist_collaborator, playlist_folder,
+    playlist_folder_playlist, playlist_folder_playlists, playlist_songs, presign_upload, profile,
+    queue_state, radio_station, regenerate_recovery_codes, regenerate_subsonic_api_key,
+    reset_password, theme, update_ai_settings, update_you_tube_settings, user, user_invitation,
 };
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
@@ -73,6 +73,7 @@ pub fn routes(route: &mut Router) {
         "/me/two-factor/recovery-codes",
         regenerate_recovery_codes::store,
     );
+    route.delete("/me/equalizer-presets/{id}", equalizer_preset::destroy);
     route.get("/me/passkeys", passkey::index);
     route.delete("/me/passkeys/{passkey}", passkey::destroy);
     route.get(
