@@ -1288,6 +1288,104 @@ pub async fn find_deletable_prospect(email: &str) -> laravel::Result<Option<Dele
     .await
 }
 
+/// The user an admin edits.
+#[derive(db::FromRow)]
+pub struct EditableUser {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+    pub organization_id: String,
+    pub sso_provider: Option<String>,
+    /// `HasUserAttributes::isProspect()`, a truthy `invitation_token`.
+    pub is_prospect: bool,
+    /// `EmailChangeService::latestRequestCacheKey()`, an MD5 PostgreSQL computes.
+    pub latest_email_change_cache_key: String,
+}
+
+/// Route binding by `public_id`.
+pub async fn find_editable(public_id: &str) -> laravel::Result<Option<EditableUser>> {
+    db::query!(
+        "SELECT id::bigint AS id, name, email, organization_id, sso_provider, \
+         COALESCE(invitation_token NOT IN ('', '0'), false) AS is_prospect, \
+         md5('koel-hash:latest email change request.' || id) AS latest_email_change_cache_key \
+         FROM users WHERE public_id = {public_id} LIMIT 1"
+    )
+    .select_one_as::<EditableUser>()
+    .await
+}
+
+/// The user as `UserResource` shows it to another user, `None` when it no longer exists.
+pub async fn find_organization_user(user_id: i64) -> laravel::Result<Option<OrganizationUser>> {
+    db::query!(
+        "SELECT id::bigint AS id, public_id, name, email, avatar, invitation_token, sso_provider, \
+         sso_id FROM users WHERE id = {user_id}"
+    )
+    .select_one_as::<OrganizationUser>()
+    .await
+}
+
+/// The `$user->update($data)` of `UserService::applyUpdate()`, then the `updated` audit of the
+/// changed name and email, `User::$auditExclude` leaving the password out. Nothing is written when
+/// nothing changes.
+pub async fn update_account(
+    user: &EditableUser,
+    name: &str,
+    email: &str,
+    hashed_password: Option<&str>,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let changes: Vec<(&str, &str, &str)> = [
+        ("name", user.name.as_str(), name),
+        ("email", user.email.as_str(), email),
+    ]
+    .into_iter()
+    .filter(|(_, old, new)| old != new)
+    .collect();
+    if changes.is_empty() && hashed_password.is_none() {
+        return Ok(());
+    }
+
+    let id = user.id;
+    let seconds = laravel::now().timestamp().as_second();
+    db::query!(
+        "UPDATE users SET name = {name}, email = {email}, \
+         password = COALESCE(CAST({hashed_password} AS text), password), \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {id}"
+    )
+    .update()
+    .await?;
+
+    let (old_values, new_values) = if changes.is_empty() {
+        ("[]".to_owned(), "[]".to_owned())
+    } else {
+        let old = changes
+            .iter()
+            .map(|(column, old, _)| ((*column).to_owned(), Value::from(*old)));
+        let new = changes
+            .iter()
+            .map(|(column, _, new)| ((*column).to_owned(), Value::from(*new)));
+        (
+            php_json_encode(&Value::Object(old.collect())),
+            php_json_encode(&Value::Object(new.collect())),
+        )
+    };
+    let entry = AuditEntry {
+        auditable_id: id.to_string(),
+        old_values,
+        new_values,
+    };
+    insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
+}
+
+/// `Rule::unique('users', 'email')->ignore($user_id)`: whether another user has that email.
+pub async fn email_taken_by_another(email: &str, user_id: i64) -> laravel::Result<bool> {
+    let taken =
+        db::query!("SELECT EXISTS (SELECT 1 FROM users WHERE email = {email} AND id <> {user_id})")
+            .select_one_as::<bool>()
+            .await?;
+    Ok(taken.unwrap_or(false))
+}
+
 /// Whether a user of another organization has that email.
 pub async fn email_taken_outside_organization(
     email: &str,

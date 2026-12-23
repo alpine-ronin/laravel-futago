@@ -1,6 +1,13 @@
+use std::path::PathBuf;
+use std::sync::Once;
 use std::time::Duration;
 
+use app::http::handlers::reset_password::PasswordChanged;
+use app::http::handlers::user::EmailChanged;
+use futago_laravel::legacy_rate_limiter::sha1_hex;
+use futago_laravel::legacy_session;
 use laravel::db::{self, values};
+use laravel::mail;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
@@ -13,7 +20,29 @@ const TOKEN_USER_2: &str = "Bearer 2|futago-2";
 
 const ORGANIZATION_ID: &str = "01jf0000000000000000000000";
 
+/// Points the app at a disposable PHP `.env` and `storage`, before anything reads them.
+fn use_test_php_storage() {
+    static STORAGE: Once = Once::new();
+    STORAGE.call_once(|| {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("user");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("storage")).unwrap();
+        std::fs::write(
+            root.join(".env"),
+            "APP_KEY=base64:NObpYeJPZGYzFbO6ACVLDgnCiyMjW6xEnE2PpoezaOg=\n",
+        )
+        .unwrap();
+        // SAFETY: every test creates its app through this `Once` first, and only Rust code, which
+        // locks the environment, reads it here.
+        unsafe {
+            std::env::set_var("FUTAGO_LEGACY_ENV", root.join(".env"));
+            std::env::set_var("FUTAGO_LEGACY_STORAGE", root.join("storage"));
+        }
+    });
+}
+
 fn create() -> Application {
+    use_test_php_storage();
     app::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([(
@@ -218,6 +247,7 @@ const USER_2: &str = "7db09abf-3e1b-435d-a0a1-0d29ac464290";
 const IMAGES_DIR: &str = "futago-test-user-images";
 
 fn create_with_images_dir() -> Application {
+    use_test_php_storage();
     app::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
@@ -913,6 +943,364 @@ async fn store_accepts_every_role_on_plus(app: Application) {
         select_strings!("SELECT role_id::text FROM model_has_roles WHERE model_id = 100"),
         ["2"],
     );
+}
+
+fn create_with_mailer() -> Application {
+    use_test_php_storage();
+    app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            (
+                "APP_KEY",
+                "base64:NObpYeJPZGYzFbO6ACVLDgnCiyMjW6xEnE2PpoezaOg=",
+            ),
+            ("MAIL_MAILER", "resend"),
+        ])
+        .refresh_database()
+        .seed_once(app::testing::legacy_schema)
+        .create()
+}
+
+async fn update(app: &Application, token: &str, public_id: &str, body: &Value) -> TestResponse {
+    app.put(format!("/api/user/{public_id}"))
+        .header("Host", HOST)
+        .header("User-Agent", "Futago")
+        .header("Authorization", token)
+        .json(body)
+        .await
+}
+
+/// User 2's columns an update may write, and the audits.
+async fn assert_user_2_untouched() {
+    assert_eq!(
+        select_strings!(
+            "SELECT concat_ws('|', name, email, password, updated_at) FROM users WHERE id = 2"
+        ),
+        ["Dr. Glen Torp|lacy.schneider@example.com|\
+             $2y$12$2s1oJ0j7mEJbYcUtl3ZQnuqXvUnVf1GXXl7b0kF0CTGh2Y8hHd9vK"],
+    );
+    assert!(select_strings!("SELECT event FROM audits").is_empty());
+}
+
+#[laravel::test(app = create_with_mailer)]
+async fn update_changes_everything_signs_the_user_out_and_tells_both_addresses(app: Application) {
+    seed_organization().await;
+    db::query!("UPDATE users SET avatar = 'foo.jpg' WHERE id = 2")
+        .update()
+        .await
+        .unwrap();
+    assign_role(2, 3).await;
+    app::testing::seed_sanctum_token(2).await.unwrap();
+    let cache_key =
+        select_strings!("SELECT md5('koel-hash:latest email change request.' || 2)").remove(0);
+    let hash = sha1_hex(&cache_key);
+    let cache = legacy_session::config().unwrap().cache();
+    let pending_change = cache.join(&hash[..2]).join(&hash[2..4]).join(&hash);
+    std::fs::create_dir_all(pending_change.parent().unwrap()).unwrap();
+    std::fs::write(&pending_change, "9000000000s:5:\"token\";").unwrap();
+    let mails = mail::fake();
+
+    let response = update(&app, TOKEN_USER_1, USER_2, &new_user()).await;
+
+    response
+        .assert_ok()
+        .assert_header("content-type", "application/json");
+    let body: Value = serde_json::from_str(&response.text()).unwrap();
+    let avatar = body["avatar"].as_str().unwrap();
+    assert!(avatar.ends_with("/foo.jpg"), "{avatar}");
+    let avatar = avatar.replace('/', "\\/");
+    assert_eq!(
+        response.text(),
+        format!(
+            "{{\"type\":\"users\",\"id\":\"{USER_2}\",\"name\":\"Zo\\u00e9 \\/ Foo\",\
+             \"email\":\"bar@baz.com\",\"avatar\":\"{avatar}\",\"is_prospect\":false,\
+             \"sso_provider\":null,\"sso_id\":null,\"is_admin\":true,\"role\":\"admin\",\
+             \"permissions\":{{\"edit\":true,\"delete\":true}}}}"
+        ),
+    );
+
+    assert_eq!(
+        select_strings!(
+            "SELECT concat_ws('|', name, email, avatar, updated_at IS NOT NULL) \
+             FROM users WHERE id = 2"
+        ),
+        ["Zoé / Foo|bar@baz.com|foo.jpg|t"],
+    );
+    let password = select_strings!("SELECT password FROM users WHERE id = 2").remove(0);
+    assert!(laravel::hash::check(" secret ", password).await);
+    assert_eq!(
+        select_strings!("SELECT role_id::text FROM model_has_roles WHERE model_id = 2"),
+        ["1"],
+    );
+    assert_eq!(
+        select_strings!("SELECT tokenable_id::text FROM personal_access_tokens"),
+        ["1"],
+    );
+    assert!(!pending_change.exists());
+    assert_eq!(
+        select_strings!(
+            "SELECT concat_ws(' ', event, auditable_type, auditable_id, user_id, url, user_agent, \
+             old_values, new_values) FROM audits"
+        ),
+        [format!(
+            "updated App\\Models\\User 2 1 http://{HOST}/api/user/{USER_2} Futago \
+             {{\"name\":\"Dr. Glen Torp\",\"email\":\"lacy.schneider@example.com\"}} \
+             {{\"name\":\"Zo\\u00e9 \\/ Foo\",\"email\":\"bar@baz.com\"}}"
+        )],
+    );
+
+    let password_notices = mails.sent::<PasswordChanged>();
+    assert_eq!(password_notices.len(), 1);
+    assert!(password_notices[0].has_to("bar@baz.com"));
+    let email_notices = mails.sent::<EmailChanged>();
+    assert_eq!(email_notices.len(), 2);
+    assert!(email_notices[0].has_to("lacy.schneider@example.com"));
+    assert!(email_notices[1].has_to("bar@baz.com"));
+    assert_eq!(email_notices[0].subject(), "Your email address was changed");
+    assert!(email_notices[0].html().unwrap().contains(
+        "The email address of your Koel account was changed from lacy.schneider@example.com to \
+         bar@baz.com."
+    ));
+}
+
+#[laravel::test(app = create_with_mailer)]
+async fn update_leaves_the_password_and_tokens_alone_without_a_new_password(app: Application) {
+    seed_organization().await;
+    app::testing::seed_sanctum_token(2).await.unwrap();
+    let mails = mail::fake();
+
+    // The user keeps their own email, and the `user` role they have by default.
+    let unchanged = json!({
+        "name": "Dr. Glen Torp",
+        "email": "lacy.schneider@example.com",
+        "role": "user",
+    });
+    update(&app, TOKEN_USER_1, USER_2, &unchanged)
+        .await
+        .assert_ok();
+    assert_user_2_untouched().await;
+    assert_eq!(
+        select_strings!("SELECT role_id::text FROM model_has_roles WHERE model_id = 2").len(),
+        0,
+    );
+
+    let response = app
+        .patch(format!("/api/user/{USER_2}?role=user"))
+        .header("Host", HOST)
+        .header("Authorization", TOKEN_USER_1)
+        .form([("name", "12"), ("email", "lacy.schneider@example.com")])
+        .await;
+
+    response.assert_ok();
+    let body: Value = serde_json::from_str(&response.text()).unwrap();
+    assert_eq!(body["name"], "12");
+    assert_eq!(body["role"], "user");
+    assert_eq!(
+        select_strings!("SELECT old_values || new_values FROM audits"),
+        [r#"{"name":"Dr. Glen Torp"}{"name":"12"}"#],
+    );
+    assert_eq!(
+        select_strings!("SELECT password FROM users WHERE id = 2"),
+        ["$2y$12$2s1oJ0j7mEJbYcUtl3ZQnuqXvUnVf1GXXl7b0kF0CTGh2Y8hHd9vK"],
+    );
+    assert_eq!(
+        select_strings!("SELECT tokenable_id::text FROM personal_access_tokens ORDER BY id"),
+        ["1", "2"],
+    );
+    mails.assert_nothing_sent();
+}
+
+#[laravel::test(app = create)]
+async fn update_keeps_what_the_identity_provider_owns(app: Application) {
+    seed_organization().await;
+    db::query!(
+        "UPDATE users SET sso_id = '42', \
+         sso_provider = CASE WHEN id = 2 THEN 'Google' ELSE 'Reverse Proxy' END \
+         WHERE id IN (2, 3)"
+    )
+    .update()
+    .await
+    .unwrap();
+
+    for (public_id, email, provider, takes_password) in [
+        (USER_2, "lacy.schneider@example.com", "Google", true),
+        (
+            "bc1bf534-2492-48cc-9bd5-c327a9d6505c",
+            "gsatterfield@example.net",
+            "Reverse Proxy",
+            false,
+        ),
+    ] {
+        let response = update(
+            &app,
+            TOKEN_USER_1,
+            public_id,
+            &json!({ "name": "Foo", "email": "bar@baz.com", "password": "secret", "role": "user" }),
+        )
+        .await;
+
+        response.assert_ok();
+        let body: Value = serde_json::from_str(&response.text()).unwrap();
+        assert_eq!(body["name"], "Foo");
+        assert_eq!(body["email"], email);
+        assert_eq!(body["sso_provider"], provider);
+        assert_eq!(body["sso_id"], "42");
+        let password = db::query!("SELECT password FROM users WHERE public_id = {public_id}")
+            .select_one_as::<String>()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            laravel::hash::check("secret", password).await,
+            takes_password,
+            "{provider}",
+        );
+    }
+}
+
+#[laravel::test(app = create)]
+async fn update_answers_guests_then_missing_users_before_it_validates(app: Application) {
+    seed_organization().await;
+
+    let guest = update(&app, "Bearer 1|futago-2", "3", &json!({})).await;
+    guest
+        .assert_status(401)
+        .assert_header("content-type", "application/json");
+    assert_eq!(guest.text(), r#"{"error":"Unauthenticated."}"#);
+
+    let missing = update(&app, TOKEN_USER_1, "3", &json!({})).await;
+    missing
+        .assert_status(404)
+        .assert_header("content-type", "application/json");
+    assert_eq!(
+        missing.text(),
+        "{\n    \"message\": \"No query results for model [App\\\\Models\\\\User] 3\"\n}",
+    );
+}
+
+#[laravel::test(app = create)]
+async fn update_validates_before_it_authorizes(app: Application) {
+    seed_organization().await;
+    app::testing::seed_sanctum_token(2).await.unwrap();
+
+    for (token, body, expected) in [
+        (
+            TOKEN_USER_2,
+            json!({}),
+            r#"{"message":"The name field is required. (and 2 more errors)","errors":{"name":["The name field is required."],"email":["The email field is required."],"role":["The role field is required."]}}"#,
+        ),
+        (
+            TOKEN_USER_1,
+            json!({ "name": "Foo", "email": "foo", "password": "", "role": "manager" }),
+            r#"{"message":"The email must be a valid email address. (and 3 more errors)","errors":{"email":["The email must be a valid email address."],"password":["The password must be a string.","The password must be at least 6 characters."],"role":["Invalid role manager."]}}"#,
+        ),
+        (
+            TOKEN_USER_2,
+            json!({ "name": "Foo", "email": "admin@koel.test", "password": "short", "role": "admin" }),
+            r#"{"message":"The email has already been taken. (and 2 more errors)","errors":{"email":["The email has already been taken."],"password":["The password must be at least 6 characters."],"role":["The role admin is not manageable by the current user's role user."]}}"#,
+        ),
+    ] {
+        let response = update(&app, token, USER_2, &body).await;
+
+        response
+            .assert_status(422)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), expected, "{body}");
+    }
+    assert_user_2_untouched().await;
+}
+
+#[laravel::test(app = create)]
+async fn update_refuses_whoever_the_user_policy_refuses_and_prospects(app: Application) {
+    seed_organization().await;
+    db::table("organizations")
+        .insert(values! { id: "01jf0000000000000000000001", name: "Other" })
+        .await
+        .unwrap();
+    db::query!(
+        "UPDATE users SET \
+         organization_id = CASE WHEN id = 3 THEN '01jf0000000000000000000001' \
+         ELSE organization_id END, \
+         invitation_token = CASE WHEN id = 4 THEN 'token' END"
+    )
+    .update()
+    .await
+    .unwrap();
+    db::table("role_has_permissions")
+        .insert(values! { permission_id: 2, role_id: 2 })
+        .await
+        .unwrap();
+    assign_role(2, 2).await;
+    app::testing::seed_sanctum_token(2).await.unwrap();
+    app::testing::seed_sanctum_token(5).await.unwrap();
+
+    let unauthorized = "This action is unauthorized.";
+    for (case, token, public_id, message) in [
+        (
+            "without the permission",
+            "Bearer 5|futago-5",
+            USER_2,
+            unauthorized,
+        ),
+        (
+            "themselves",
+            TOKEN_USER_1,
+            "81c923bc-f3c1-4bf3-b0d4-85d5b015a22a",
+            unauthorized,
+        ),
+        (
+            "another organization",
+            TOKEN_USER_1,
+            "bc1bf534-2492-48cc-9bd5-c327a9d6505c",
+            unauthorized,
+        ),
+        (
+            "a higher role",
+            TOKEN_USER_2,
+            "81c923bc-f3c1-4bf3-b0d4-85d5b015a22a",
+            unauthorized,
+        ),
+        (
+            "a prospect",
+            TOKEN_USER_1,
+            "0ef894de-164d-4419-8f1f-722315396611",
+            "Cannot update a user prospect.",
+        ),
+    ] {
+        let body = json!({ "name": "Foo", "email": "bar@baz.com", "role": "user" });
+        let response = update(&app, token, public_id, &body).await;
+
+        response
+            .assert_status(403)
+            .assert_header("content-type", "application/json");
+        assert_eq!(
+            response.text(),
+            format!("{{\n    \"message\": \"{message}\"\n}}"),
+            "{case}",
+        );
+    }
+    assert!(select_strings!("SELECT id::text FROM users WHERE name = 'Foo'").is_empty());
+    assert!(select_strings!("SELECT event FROM audits").is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn update_fails_like_php_on_input_its_rules_let_through(app: Application) {
+    seed_organization().await;
+
+    for (field, value) in [
+        ("role", json!("owner")),
+        ("name", json!(["Foo"])),
+        ("name", json!("a".repeat(192))),
+    ] {
+        let mut body = new_user();
+        body[field] = value;
+        let response = update(&app, TOKEN_USER_1, USER_2, &body).await;
+
+        response
+            .assert_status(500)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), SERVER_ERROR, "{body}");
+    }
 }
 
 #[laravel::test(app = create)]

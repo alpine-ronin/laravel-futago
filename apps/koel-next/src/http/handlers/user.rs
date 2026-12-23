@@ -3,10 +3,12 @@ use std::time::Duration;
 
 use futago_laravel::cast::{php_number_string, php_size};
 use futago_laravel::form_request::regex_matches;
-use futago_laravel::legacy_rate_limiter::sha1_hex;
+use futago_laravel::legacy_rate_limiter::{RateLimiter, sha1_hex};
+use futago_laravel::legacy_session;
 use laravel::config::Section;
 use laravel::hash::MAX_PASSWORD_BYTES;
 use laravel::http::{NoContent, StatusCode, client};
+use laravel::mail::{self, Mailable, Message};
 use laravel::prelude::*;
 use laravel::validation::{Rule, Rules, ValidationError};
 use serde_json::{Map, Value};
@@ -16,12 +18,13 @@ use super::profile::{
     ProfileConfig, avatar_field, current_user_resource, php_json_response, php_truthy_str,
     unauthenticated,
 };
-use super::remote::KoelGlobals;
+use super::remote::{APP_NAME, KoelGlobals};
+use super::reset_password::PasswordChanged;
 use crate::http::guards;
 use crate::models::license::{self, STATUS_CACHE_TTL, UNKNOWN_STATUS_CACHE_TTL};
 use crate::models::organization;
 use crate::models::user::{
-    self as users, AuditContext, DeletableUser, NewUser, OrganizationUser, OrphanedFiles,
+    self as users, AuditContext, EditableUser, NewUser, OrganizationUser, OrphanedFiles,
 };
 
 /// `Permission::MANAGE_USERS`.
@@ -97,11 +100,12 @@ struct UserQuery {
     role: Option<Value>,
 }
 
-/// `UserStoreRequest`'s input, without the password's trimming `wrapped_input` does.
+/// `UserStoreRequest`'s and `UserUpdateRequest`'s input, without the password's trimming
+/// `wrapped_input` does. `password` is `None` when it was not sent.
 struct UserInput {
     name: Value,
     email: Value,
-    password: Value,
+    password: Option<Value>,
     role: Value,
 }
 
@@ -109,15 +113,13 @@ impl UserInput {
     async fn read(request: &Request) -> laravel::Result<Self> {
         let mut body: Map<String, Value> = request.parse()?;
         let query: UserQuery = request.query().await?;
-        let mut input = |field: &str, fallback: Option<Value>| {
-            body.remove(field).or(fallback).unwrap_or_default()
-        };
+        let mut input = |field: &str, fallback: Option<Value>| body.remove(field).or(fallback);
 
         Ok(Self {
-            name: input("name", query.name),
-            email: input("email", query.email),
+            name: input("name", query.name).unwrap_or_default(),
+            email: input("email", query.email).unwrap_or_default(),
             password: input("password", query.password),
-            role: input("role", query.role),
+            role: input("role", query.role).unwrap_or_default(),
         })
     }
 }
@@ -145,7 +147,7 @@ pub async fn store(
     let (Some(role), Some(email), Some(password), true) = (
         role,
         input.email.as_str(),
-        input.password.as_str(),
+        input.password.as_ref().and_then(Value::as_str),
         errors.is_empty(),
     ) else {
         return Ok(validation_failed(errors));
@@ -193,10 +195,7 @@ async fn create_user(
     let new_user = NewUser {
         name,
         email,
-        // PHP's bcrypt ignores the bytes after the 72nd, where `make()` refuses them. When a
-        // character straddles that limit the password is left whole, and refused, since no `str`
-        // gives the hash PHP would store.
-        plain_text_password: password.get(..MAX_PASSWORD_BYTES).unwrap_or(password),
+        plain_text_password: bcrypt_input(password),
         organization_id: &organization.id,
     };
     let id = users::create(&new_user, audit).await?;
@@ -215,30 +214,72 @@ async fn create_user(
     })
 }
 
+/// What bcrypt reads of a password: PHP ignores the bytes after the 72nd, where
+/// `laravel::hash::make()` refuses them. When a character straddles that limit the password is left
+/// whole, and refused, since no `str` gives the hash PHP would store.
+fn bcrypt_input(password: &str) -> &str {
+    password.get(..MAX_PASSWORD_BYTES).unwrap_or(password)
+}
+
 /// `UserStoreRequest::rules()`, for a missing or known role.
 async fn store_errors(
     input: &UserInput,
     role: Option<&str>,
     current_user_id: i64,
 ) -> laravel::Result<FieldErrors> {
-    let name_errors = if is_blank(&input.name) {
-        vec!["The name field is required.".to_owned()]
+    let password = input.password.as_ref().unwrap_or(&Value::Null);
+    let password_errors = if is_blank(password) {
+        vec!["The password field is required.".to_owned()]
     } else {
-        Vec::new()
+        password_errors(password).await?
     };
 
     let mut errors = vec![
-        ("name", name_errors),
-        ("email", email_errors(&input.email).await?),
-        ("password", password_errors(&input.password).await?),
+        ("name", name_errors(&input.name)),
+        ("email", email_errors(&input.email, None).await?),
+        ("password", password_errors),
         ("role", role_errors(role, current_user_id).await?),
     ];
     errors.retain(|(_, messages)| !messages.is_empty());
     Ok(errors)
 }
 
-/// `required`, `email`, then `unique:users`, each failure stopping the next rule.
-async fn email_errors(email: &Value) -> laravel::Result<Vec<String>> {
+/// `UserUpdateRequest::rules()`, for a missing or known role.
+async fn update_errors(
+    input: &UserInput,
+    role: Option<&str>,
+    user_id: i64,
+    current_user_id: i64,
+) -> laravel::Result<FieldErrors> {
+    let password_errors = match &input.password {
+        // The validator only runs implicit rules on a blank string, and `Password` is not one.
+        Some(password) if !(password.is_string() && is_blank(password)) => {
+            password_errors(password).await?
+        }
+        _ => Vec::new(),
+    };
+
+    let mut errors = vec![
+        ("name", name_errors(&input.name)),
+        ("email", email_errors(&input.email, Some(user_id)).await?),
+        ("password", password_errors),
+        ("role", role_errors(role, current_user_id).await?),
+    ];
+    errors.retain(|(_, messages)| !messages.is_empty());
+    Ok(errors)
+}
+
+fn name_errors(name: &Value) -> Vec<String> {
+    if is_blank(name) {
+        vec!["The name field is required.".to_owned()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// `required`, `email`, then `unique:users`, which ignores the `updated_user_id`, each failure
+/// stopping the next rule.
+async fn email_errors(email: &Value, updated_user_id: Option<i64>) -> laravel::Result<Vec<String>> {
     if is_blank(email) {
         return Ok(vec!["The email field is required.".to_owned()]);
     }
@@ -247,10 +288,14 @@ async fn email_errors(email: &Value) -> laravel::Result<Vec<String>> {
         Some(email) if valid_email(email).await? => email,
         _ => return Ok(vec!["The email must be a valid email address.".to_owned()]),
     };
-    if users::taken_emails(&[email]).await?.is_empty() {
-        Ok(Vec::new())
-    } else {
+    let is_taken = match updated_user_id {
+        Some(user_id) => users::email_taken_by_another(email, user_id).await?,
+        None => !users::taken_emails(&[email]).await?.is_empty(),
+    };
+    if is_taken {
         Ok(vec!["The email has already been taken.".to_owned()])
+    } else {
+        Ok(Vec::new())
     }
 }
 
@@ -268,14 +313,9 @@ async fn valid_email(email: &str) -> laravel::Result<bool> {
     }
 }
 
-/// `required`, which stops the rules that follow, then `Password::defaults()` of
-/// `AuthServiceProvider`: `min(6)`, and in production
+/// `Password::defaults()` of `AuthServiceProvider`: `min(6)`, and in production
 /// `min(10)->letters()->numbers()->symbols()->uncompromised()`.
 async fn password_errors(password: &Value) -> laravel::Result<Vec<String>> {
-    if is_blank(password) {
-        return Ok(vec!["The password field is required.".to_owned()]);
-    }
-
     let is_production = laravel::config().app.env.is_production();
     let min = if is_production { 10 } else { 6 };
     let mut errors = Vec::new();
@@ -464,6 +504,226 @@ fn server_error() -> Response {
     exception_response(StatusCode::INTERNAL_SERVER_ERROR, "Server Error")
 }
 
+/// The `EmailChanged` mail, with the community edition's branding.
+#[derive(Debug, Clone)]
+pub struct EmailChanged {
+    pub name: String,
+    pub previous_email: String,
+    pub new_email: String,
+}
+
+impl Mailable for EmailChanged {
+    fn build(&self) -> laravel::Result<Message> {
+        let changed = format!(
+            "The email address of your {APP_NAME} account was changed from {} to {}.",
+            self.previous_email, self.new_email
+        );
+        let unexpected = "If this wasn't expected, change your password right away.";
+
+        Ok(Message::new()
+            .subject("Your email address was changed")
+            .html(format!(
+                "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"></head>\n<body>\n\
+                 <p>Hey {},</p>\n<p>{}</p>\n<p>{unexpected}</p>\n</body>\n</html>\n",
+                escape(&self.name),
+                escape(&changed)
+            ))
+            .text(format!(
+                "Hey {},\n\n{changed}\n\n{unexpected}\n",
+                self.name
+            )))
+    }
+}
+
+/// `UserController::update` behind `auth`: `SubstituteBindings` answers a missing user before
+/// `UserUpdateRequest` validates, then `UserPolicy::update` runs. The request never carries an
+/// avatar to `UserService::updateUser()`, so the user keeps theirs.
+pub async fn update(
+    koel: Section<KoelGlobals>,
+    profile: Section<ProfileConfig>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(current_user_id) = guards::user_id(&request).await? else {
+        return Ok(unauthenticated());
+    };
+
+    let public_id = request.route("user").unwrap_or_default();
+    let Some(user) = users::find_editable(public_id).await? else {
+        return Ok(exception_response(
+            StatusCode::NOT_FOUND,
+            &format!("No query results for model [App\\Models\\User] {public_id}"),
+        ));
+    };
+
+    let input = UserInput::read(&request).await?;
+    let role = match &input.role {
+        role if is_blank(role) => None,
+        Value::String(role) if ROLES.contains(&role.as_str()) => Some(role.as_str()),
+        // `Role::from()` throws in the rules that follow `Rule::enum()`, which doesn't stop them.
+        _ => return Ok(server_error()),
+    };
+    let errors = update_errors(&input, role, user.id, current_user_id).await?;
+    let (Some(role), Some(email), true) = (role, input.email.as_str(), errors.is_empty()) else {
+        return Ok(validation_failed(errors));
+    };
+
+    if !can_manage_user(current_user_id, user.id, &user.organization_id).await? {
+        return Ok(exception_response(
+            StatusCode::FORBIDDEN,
+            "This action is unauthorized.",
+        ));
+    }
+    let Some(name) = string_argument(&input.name) else {
+        return Ok(server_error());
+    };
+    if user.is_prospect {
+        return Ok(exception_response(
+            StatusCode::FORBIDDEN,
+            "Cannot update a user prospect.",
+        ));
+    }
+
+    let changes = UserChanges {
+        name: &name,
+        email,
+        password: input.password.as_ref().and_then(Value::as_str),
+        role,
+    };
+    let audit = AuditContext {
+        user_id: Some(current_user_id),
+        url: request.full_url(),
+        ip_address: request.ip().to_string(),
+        user_agent: Some(request.header("user-agent").unwrap_or_default().to_owned()),
+    };
+    let updated = match update_user(&user, changes, &audit).await {
+        Ok(updated) => updated,
+        Err(error) => {
+            laravel::report(error);
+            return Ok(server_error());
+        }
+    };
+
+    // The policy and the validation have checked that the current user can manage both the user
+    // and their new role.
+    let resource = other_user_resource(updated, role.to_owned(), true, &koel, &profile);
+    Ok(php_json_response(StatusCode::OK, &resource))
+}
+
+/// `UserUpdateData`, whose `password` is `None` when it doesn't change.
+struct UserChanges<'a> {
+    name: &'a str,
+    email: &'a str,
+    password: Option<&'a str>,
+    role: &'a str,
+}
+
+/// `UserService::updateUser()`, without a transaction, as in PHP. The identity provider owns the
+/// email of a single sign-on user, and a reverse proxy the password too.
+async fn update_user(
+    user: &EditableUser,
+    changes: UserChanges<'_>,
+    audit: &AuditContext,
+) -> laravel::Result<OrganizationUser> {
+    let sso_provider = user.sso_provider.as_deref();
+    let email = if sso_provider.is_some_and(php_truthy_str) {
+        &user.email
+    } else {
+        changes.email
+    };
+    let hashed_password = match changes.password {
+        Some(password) if sso_provider != Some("Reverse Proxy") => Some(
+            laravel::hash::make(bcrypt_input(password))
+                .await?
+                .into_string(),
+        ),
+        _ => None,
+    };
+
+    users::update_account(user, changes.name, email, hashed_password.as_deref(), audit).await?;
+    if hashed_password.is_some() {
+        cancel_pending_email_change(user).await?;
+        notify_password_changed(changes.name, email).await;
+    }
+    if users::role(user.id).await? != changes.role {
+        users::sync_role(user.id, changes.role).await?;
+    }
+    if hashed_password.is_some() {
+        users::destroy_tokens(user.id).await?;
+    }
+    if email != user.email {
+        notify_email_changed(changes.name, &user.email, email).await?;
+    }
+
+    users::find_organization_user(user.id)
+        .await?
+        .ok_or_else(|| laravel::Error::msg("The updated user vanished."))
+}
+
+/// `EmailChangeService::cancelPendingChange()`, from `UserObserver::updated()`. As long as the PHP
+/// app is there, the pending change is in its file cache.
+async fn cancel_pending_email_change(user: &EditableUser) -> laravel::Result<()> {
+    let key = &user.latest_email_change_cache_key;
+    match legacy_session::config() {
+        Some(config) => RateLimiter::new(config).clear(key)?,
+        None => {
+            laravel::cache::forget(key).await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// `mailer_configured()`.
+fn is_mailer_configured() -> bool {
+    !["", "log", "array"].contains(&laravel::config().mail.default.as_str())
+}
+
+/// `SecurityNoticeService::notifyPasswordChanged()`: a failure is only reported. Sent now, as on
+/// Koel's `sync` queue.
+async fn notify_password_changed(name: &str, email: &str) {
+    if !is_mailer_configured() {
+        return;
+    }
+
+    let notice = PasswordChanged {
+        name: name.to_owned(),
+    };
+    if let Err(error) = mail::to(email).send(notice).await {
+        laravel::report(error);
+    }
+}
+
+/// `EmailChangeService::notifyChange()`: tells both addresses, a failure failing the request, as on
+/// Koel's `sync` queue.
+async fn notify_email_changed(
+    name: &str,
+    previous_email: &str,
+    new_email: &str,
+) -> laravel::Result<()> {
+    if !is_mailer_configured() {
+        return Ok(());
+    }
+
+    let notice = EmailChanged {
+        name: name.to_owned(),
+        previous_email: previous_email.to_owned(),
+        new_email: new_email.to_owned(),
+    };
+    mail::to(previous_email).send(notice.clone()).await?;
+    mail::to(new_email).send(notice).await?;
+
+    Ok(())
+}
+
+/// Blade's `{{ }}`: `htmlspecialchars()` with `ENT_QUOTES`.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#039;")
+}
+
 /// `config('koel.storage_driver')` and `config('koel.backup_on_delete')`.
 #[derive(Clone, Section)]
 pub struct SongFilesConfig {
@@ -493,7 +753,7 @@ pub async fn destroy(
             &format!("No query results for model [App\\Models\\User] {public_id}"),
         ));
     };
-    if !can_destroy(current_user_id, &user).await? {
+    if !can_manage_user(current_user_id, user.id, &user.organization_id).await? {
         return Ok(exception_response(
             StatusCode::FORBIDDEN,
             "This action is unauthorized.",
@@ -517,18 +777,21 @@ pub async fn destroy(
     Ok(NoContent.into_response())
 }
 
-/// `UserPolicy::destroy`.
-async fn can_destroy(current_user_id: i64, user: &DeletableUser) -> laravel::Result<bool> {
+/// `UserPolicy::update` and `UserPolicy::destroy`, which are the same.
+async fn can_manage_user(
+    current_user_id: i64,
+    user_id: i64,
+    organization_id: &str,
+) -> laravel::Result<bool> {
     if !users::has_permission_to(current_user_id, MANAGE_USERS).await?
-        || user.id == current_user_id
-        || users::organization_id(current_user_id).await?.as_deref()
-            != Some(user.organization_id.as_str())
+        || user_id == current_user_id
+        || users::organization_id(current_user_id).await?.as_deref() != Some(organization_id)
     {
         return Ok(false);
     }
 
     let current_role = users::role(current_user_id).await?;
-    let role = users::role(user.id).await?;
+    let role = users::role(user_id).await?;
     Ok(users::role_level(&current_role) >= users::role_level(&role))
 }
 

@@ -79,6 +79,7 @@ pub fn routes(route: &mut Router) {
     );
     route.get("/user", user::index);
     route.post("/user", user::store);
+    route.on(&[Method::PUT, Method::PATCH], "/user/{user}", user::update);
     route.delete("/user/{user}", user::destroy);
     route.get("/users", user::index);
     route.post("/users", user::store);
