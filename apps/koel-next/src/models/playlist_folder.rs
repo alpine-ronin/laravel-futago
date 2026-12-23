@@ -32,6 +32,32 @@ pub async fn find(id: &str) -> laravel::Result<Option<PlaylistFolder>> {
     .await
 }
 
+/// `$user->playlistFolders()->create()`, then the `created` audit with the folder's `new_values`
+/// JSON.
+pub async fn create(
+    folder: &PlaylistFolder,
+    new_values: &str,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let (id, name, parent_id, user_id, created_at) = (
+        &folder.id,
+        &folder.name,
+        &folder.parent_id,
+        folder.user_id,
+        folder.created_at.map(|created_at| created_at.as_second()),
+    );
+    db::query!(
+        "INSERT INTO playlist_folders (id, name, parent_id, user_id, updated_at, created_at) \
+         VALUES ({id}, {name}, {parent_id}, {user_id}, \
+         to_timestamp({created_at}) AT TIME ZONE 'UTC', \
+         to_timestamp({created_at}) AT TIME ZONE 'UTC')"
+    )
+    .update()
+    .await?;
+
+    insert_audit("created", id, "[]", new_values, audit).await
+}
+
 /// `$folder->delete()`, then the `deleted` audit with the folder's `old_values` JSON. The foreign
 /// keys move subfolders to the root and detach the playlists.
 pub async fn delete(id: &str, old_values: &str, audit: &AuditContext) -> laravel::Result<()> {

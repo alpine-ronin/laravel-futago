@@ -321,6 +321,174 @@ async fn folder_name(id: &str) -> String {
         .unwrap()
 }
 
+async fn post_folder(app: &Application, body: serde_json::Value) -> TestResponse {
+    app.post("/api/playlist-folders")
+        .header("Host", "127.0.0.1:8014")
+        .header("User-Agent", "Futago")
+        .header("Authorization", TOKEN_USER_1)
+        .json(body)
+        .await
+}
+
+/// The only folder with this name, as `<id> <parent id> <user id> <created_at> <updated_at>`.
+async fn folder_named(name: &str) -> Vec<String> {
+    let row = db::query!(
+        "SELECT concat_ws(' ', id, COALESCE(parent_id, '-'), user_id, \
+         to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS'), \
+         to_char(updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS')) \
+         FROM playlist_folders WHERE name = {name}"
+    )
+    .select_as::<String>()
+    .await
+    .unwrap();
+    assert_eq!(row.len(), 1);
+    row[0].split(' ').map(str::to_owned).collect()
+}
+
+#[laravel::test(app = create)]
+async fn store_creates_a_root_folder_and_audits_it(app: Application) {
+    seed_users().await;
+
+    let response = post_folder(&app, json!({ "name": " Jazz/Été " })).await;
+
+    response
+        .assert_status(201)
+        .assert_header("content-type", "application/json");
+    let row = folder_named("Jazz/Été").await;
+    let (id, created_at) = (&row[0], &row[3]);
+    assert_eq!(row[1..3], ["-", "1"]);
+    assert_eq!(created_at, &row[4]);
+    assert_eq!(id.len(), 36);
+    assert_eq!(id.as_bytes()[14], b'7');
+    assert_eq!(
+        response.text(),
+        format!(
+            r#"{{"type":"playlist-folders","id":"{id}","name":"Jazz\/\u00c9t\u00e9","parent_id":null,"user_id":1,"created_at":"{created_at}.000000Z"}}"#
+        ),
+    );
+    assert_eq!(
+        audits().await,
+        [format!(
+            "created App\\Models\\PlaylistFolder {id} App\\Models\\User 1 \
+             http://127.0.0.1:8014/api/playlist-folders Futago [] {}",
+            format_args!(
+                r#"{{"name":"Jazz\/\u00c9t\u00e9","parent_id":null,"user_id":1,"id":"{id}"}}"#
+            ),
+        )],
+    );
+}
+
+#[laravel::test(app = create)]
+async fn store_creates_a_nested_folder(app: Application) {
+    seed_users().await;
+    seed_folder_tree().await;
+
+    post_folder(&app, json!({ "name": "Live Sets", "parent_id": CHILD }))
+        .await
+        .assert_status(201)
+        .assert_json_path("name", "Live Sets")
+        .assert_json_path("parent_id", CHILD);
+
+    assert_eq!(folder_named("Live Sets").await[1], CHILD);
+}
+
+#[laravel::test(app = create)]
+async fn store_takes_an_empty_form_parent_as_the_root(app: Application) {
+    seed_users().await;
+
+    app.post("/api/playlist-folders")
+        .header("Host", "127.0.0.1:8014")
+        .header("Authorization", TOKEN_USER_1)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body("name=Top&parent_id=")
+        .await
+        .assert_status(201);
+
+    assert_eq!(folder_named("Top").await[1], "-");
+}
+
+#[laravel::test(app = create)]
+async fn store_refuses_invalid_input_with_phps_messages(app: Application) {
+    seed_users().await;
+    seed_folder_tree().await;
+    let invalid_parent = "The selected parent id is invalid.";
+    let not_a_uuid = "The parent id field must be a valid UUID.";
+    let required = "The name field is required.";
+
+    for (body, field, message) in [
+        (json!({}), "name", required),
+        (json!({ "name": "  " }), "name", required),
+        (json!({ "name": 12 }), "name", "The name must be a string."),
+        (
+            json!({ "name": "é".repeat(192) }),
+            "name",
+            "The name may not be greater than 191 characters.",
+        ),
+        (
+            json!({ "name": "Jazz", "parent_id": "nope" }),
+            "parent_id",
+            not_a_uuid,
+        ),
+        (
+            json!({ "name": "Jazz", "parent_id": DIRECT_PLAYLIST }),
+            "parent_id",
+            invalid_parent,
+        ),
+        (
+            json!({ "name": "Jazz", "parent_id": OTHERS_FOLDER }),
+            "parent_id",
+            invalid_parent,
+        ),
+    ] {
+        let response = post_folder(&app, body).await;
+
+        response
+            .assert_status(422)
+            .assert_header("content-type", "application/json");
+        assert_eq!(
+            response.text(),
+            format!(r#"{{"message":"{message}","errors":{{"{field}":["{message}"]}}}}"#),
+        );
+    }
+
+    let both = post_folder(&app, json!({ "parent_id": OTHERS_FOLDER })).await;
+    both.assert_status(422);
+    assert_eq!(
+        both.text(),
+        format!(
+            r#"{{"message":"{required} (and 1 more error)","errors":{{"name":["{required}"],"parent_id":["{invalid_parent}"]}}}}"#
+        ),
+    );
+
+    assert_eq!(folder_tree().await.len(), 4);
+    assert!(audits().await.is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn store_answers_a_guest_or_a_forged_token_with_401(app: Application) {
+    seed_users().await;
+
+    let guest = app
+        .post("/api/playlist-folders")
+        .header("Host", "127.0.0.1:8014")
+        .json(json!({ "name": "Jazz" }))
+        .await;
+    let forged = app
+        .post("/api/playlist-folders")
+        .header("Host", "127.0.0.1:8014")
+        .header("Authorization", "Bearer 1|futago-2")
+        .json(json!({ "name": "Jazz" }))
+        .await;
+
+    for response in [guest, forged] {
+        response
+            .assert_status(401)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), r#"{"error":"Unauthenticated."}"#);
+    }
+    assert!(folder_tree().await.is_empty());
+}
+
 #[laravel::test(app = create)]
 async fn update_renames_a_folder_keeps_its_parent_and_audits_it(app: Application) {
     seed_users().await;

@@ -7,6 +7,8 @@ use futago_laravel::json_api::json_date;
 use laravel::db;
 use laravel::http::{NoContent, StatusCode};
 use laravel::prelude::*;
+use laravel::str;
+use laravel::time::Timestamp;
 use serde_json::{Map, Value};
 
 use crate::http::guards;
@@ -45,6 +47,63 @@ pub async fn index(request: Request) -> laravel::Result<Response> {
 
     let resources = folders.into_iter().map(into_json).collect();
     Ok(PhpJson(StatusCode::OK, Value::Array(resources)).into_response())
+}
+
+/// `PlaylistFolderController::store` behind `auth`. The resource of a model just created answers
+/// 201. `createFolder()` checks the parent's owner again, which `exists` has already done.
+pub async fn store(request: Request) -> laravel::Result<Response> {
+    let Some(user_id) = guards::user_id(&request).await? else {
+        return Ok(unauthenticated().into_response());
+    };
+
+    let mut errors = Vec::new();
+    let name = match validated_name(&request) {
+        Ok(Some(name)) => name,
+        Ok(None) => {
+            errors.push(("name", vec![NAME_REQUIRED]));
+            String::new()
+        }
+        Err(messages) => {
+            errors.push(("name", messages));
+            String::new()
+        }
+    };
+    let parents = folders::parents_owned_by(user_id).await?;
+    let parent_id = match validated_parent_id(&request, &parents) {
+        Ok(parent_id) => parent_id.flatten(),
+        Err(message) => {
+            errors.push(("parent_id", vec![message]));
+            None
+        }
+    };
+    if !errors.is_empty() {
+        return Ok(validation_failed(errors));
+    }
+
+    // Eloquent keeps the timestamp in the column's format, without its microseconds.
+    let created_at = Timestamp::from_second(laravel::now().timestamp().as_second())?;
+    let folder = PlaylistFolder {
+        id: str::uuid7().to_string(),
+        name,
+        parent_id,
+        user_id,
+        created_at: Some(created_at),
+    };
+
+    // The `created` audit lists the attributes in the order Eloquent sets them.
+    let mut new_values = Map::new();
+    for (key, value) in [
+        ("name", Value::from(folder.name.as_str())),
+        ("parent_id", Value::from(folder.parent_id.as_deref())),
+        ("user_id", Value::from(folder.user_id)),
+        ("id", Value::from(folder.id.as_str())),
+    ] {
+        new_values.insert(key.to_owned(), value);
+    }
+    let audit = audit_context(&request, user_id);
+    folders::create(&folder, &encode_json(new_values), &audit).await?;
+
+    Ok(PhpJson(StatusCode::CREATED, into_json(folder)).into_response())
 }
 
 /// `Route::apiResource('playlist-folders', PlaylistFolderController::class)` behind `auth`: a

@@ -71,6 +71,7 @@ pub fn routes(route: &mut Router) {
         confirmation_options::show,
     );
     route.get("/playlist-folders", playlist_folder::index);
+    route.post("/playlist-folders", playlist_folder::store);
     route.get("/playlist-folders/{playlist_folder}", playlist_folder::show);
     route.on(
         &[Method::PUT, Method::PATCH],
