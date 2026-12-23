@@ -1,5 +1,8 @@
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use futago_laravel::cast::php_size;
+use futago_laravel::form_request::wrapped_input;
 use futago_laravel::json_api::json_date;
 use laravel::db;
 use laravel::http::{NoContent, StatusCode};
@@ -9,6 +12,15 @@ use serde_json::{Map, Value};
 use crate::http::guards;
 use crate::models::playlist_folder::{self as folders, PlaylistFolder};
 use crate::models::user::AuditContext;
+
+const NAME_MAX: usize = 191;
+const NAME_REQUIRED: &str = "The name field is required.";
+const NAME_NOT_A_STRING: &str = "The name must be a string.";
+const NAME_TOO_LONG: &str = "The name may not be greater than 191 characters.";
+/// Koel's language file has no `uuid` message, so Laravel's own applies.
+const PARENT_NOT_A_UUID: &str = "The parent id field must be a valid UUID.";
+const PARENT_INVALID: &str = "The selected parent id is invalid.";
+const CYCLE: &str = "A playlist folder cannot be moved into itself or one of its descendants.";
 
 /// `PlaylistFolderController::index`: `PlaylistFolderResource::collection($this->user->playlistFolders)`
 /// behind `auth`. The `hasMany` relation has no order, so rows come as the database returns them.
@@ -78,15 +90,217 @@ pub async fn destroy(request: Request) -> laravel::Result<Response> {
         ));
     }
 
-    let audit = AuditContext {
+    let audit = audit_context(&request, user_id);
+    folders::delete(&folder.id, &audited_values(&folder), &audit).await?;
+
+    Ok(NoContent.into_response())
+}
+
+/// `PlaylistFolderController::update` behind `auth`: `SubstituteBindings` answers a missing folder,
+/// then `PlaylistFolderUpdateRequest` validates, and only then does `authorize('own')` refuse
+/// another user's folder.
+pub async fn update(request: Request) -> laravel::Result<Response> {
+    let Some(user_id) = guards::user_id(&request).await? else {
+        return Ok(unauthenticated().into_response());
+    };
+
+    let folder_id = request.route("playlist_folder").unwrap_or_default();
+    let Some(mut folder) = folders::find(folder_id).await? else {
+        return Ok(exception_response(
+            StatusCode::NOT_FOUND,
+            &format!("No query results for model [App\\Models\\PlaylistFolder] {folder_id}"),
+        ));
+    };
+
+    let mut errors = Vec::new();
+    let name = match validated_name(&request) {
+        Ok(name) => name,
+        Err(messages) => {
+            errors.push(("name", messages));
+            None
+        }
+    };
+    let parents = folders::parents_owned_by(user_id).await?;
+    let parent_id = match validated_parent_id(&request, &parents) {
+        Ok(parent_id) => parent_id,
+        Err(message) => {
+            errors.push(("parent_id", vec![message]));
+            None
+        }
+    };
+    if !errors.is_empty() {
+        return Ok(validation_failed(errors));
+    }
+
+    if folder.user_id != user_id {
+        return Ok(exception_response(
+            StatusCode::FORBIDDEN,
+            "This action is unauthorized.",
+        ));
+    }
+    if let Some(Some(parent_id)) = &parent_id
+        && folders::moving_would_create_cycle(&folder.id, parent_id, &parents)
+    {
+        return Ok(validation_failed(vec![("parent_id", vec![CYCLE])]));
+    }
+
+    let mut old_values = Map::new();
+    let mut new_values = Map::new();
+    if let Some(name) = name
+        && name != folder.name
+    {
+        old_values.insert("name".to_owned(), Value::from(folder.name));
+        new_values.insert("name".to_owned(), Value::from(name.as_str()));
+        folder.name = name;
+    }
+    if let Some(parent_id) = parent_id
+        && parent_id != folder.parent_id
+    {
+        old_values.insert("parent_id".to_owned(), Value::from(folder.parent_id));
+        new_values.insert("parent_id".to_owned(), Value::from(parent_id.as_deref()));
+        folder.parent_id = parent_id;
+    }
+    if !new_values.is_empty() {
+        let audit = audit_context(&request, user_id);
+        folders::update(
+            &folder,
+            &encode_json(old_values),
+            &encode_json(new_values),
+            &audit,
+        )
+        .await?;
+    }
+
+    Ok(PhpJson(StatusCode::OK, into_json(folder)).into_response())
+}
+
+/// `name`: `sometimes`, `required`, `string`, `max:191`. `None` when it is absent; a failed
+/// `required` stops the other rules, whose errors add up.
+fn validated_name(request: &Request) -> Result<Option<String>, Vec<&'static str>> {
+    let name = match present_input(request, "name") {
+        None => return Ok(None),
+        Some(Value::Null) => return Err(vec![NAME_REQUIRED]),
+        Some(Value::Object(items)) if items.is_empty() => return Err(vec![NAME_REQUIRED]),
+        Some(name) => name,
+    };
+
+    let mut messages = Vec::new();
+    if !name.is_string() {
+        messages.push(NAME_NOT_A_STRING);
+    }
+    if php_size(&name) > NAME_MAX {
+        messages.push(NAME_TOO_LONG);
+    }
+    match name {
+        Value::String(name) if messages.is_empty() => Ok(Some(name)),
+        _ => Err(messages),
+    }
+}
+
+/// `parent_id`: `sometimes`, `nullable`, `uuid`, then `exists` among the signed-in user's folders,
+/// skipped after a failed `uuid`. `None` when it is absent, `Some(None)` to move to the root.
+fn validated_parent_id(
+    request: &Request,
+    parents: &HashMap<String, Option<String>>,
+) -> Result<Option<Option<String>>, &'static str> {
+    match present_input(request, "parent_id") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(id)) if folders::is_uuid(&id) => {
+            if parents.contains_key(&id) {
+                Ok(Some(Some(id)))
+            } else {
+                Err(PARENT_INVALID)
+            }
+        }
+        Some(_) => Err(PARENT_NOT_A_UUID),
+    }
+}
+
+/// `$request->input($field)`, `None` when the field is absent. An array comes as an object.
+/// `wrapped_input()` alone answers alike for a scalar and a list of one, and for an empty list,
+/// `null` and no input.
+fn present_input(request: &Request, field: &str) -> Option<Value> {
+    let mut input = wrapped_input(request, field);
+    match input_is_array(request, field) {
+        Some(true) => Some(Value::Object(input)),
+        None if input.is_empty() => None,
+        _ => Some(input.remove("0").unwrap_or_default()),
+    }
+}
+
+/// Whether the field is an array, `None` when it is absent. The body's field wins over the query
+/// string's.
+fn input_is_array(request: &Request, field: &str) -> Option<bool> {
+    let content_type = request.header("content-type").unwrap_or_default();
+    let body = request
+        .content()
+        .map(|bytes| bytes.as_ref())
+        .unwrap_or_default();
+
+    let from_body = if content_type.contains("/json") || content_type.contains("+json") {
+        serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|input| input.get(field).map(|v| v.is_array() || v.is_object()))
+    } else if content_type
+        .to_ascii_lowercase()
+        .starts_with("application/x-www-form-urlencoded")
+    {
+        last_field_is_array(&String::from_utf8_lossy(body), field)
+    } else {
+        None
+    };
+
+    from_body.or_else(|| last_field_is_array(request.uri().query().unwrap_or_default(), field))
+}
+
+/// Whether the last `field` of URL-encoded input is a `field[…]`, `None` when it has no `field`.
+fn last_field_is_array(input: &str, field: &str) -> Option<bool> {
+    input.rsplit('&').find_map(|pair| {
+        let name = pair.split('=').next().unwrap_or_default();
+        let name = name
+            .replace("%5B", "[")
+            .replace("%5b", "[")
+            .replace("%5D", "]")
+            .replace("%5d", "]");
+        match name.strip_prefix(field)? {
+            "" => Some(false),
+            rest => (rest.starts_with('[') && rest.contains(']')).then_some(true),
+        }
+    })
+}
+
+/// Laravel's `ValidationException` rendered as JSON.
+fn validation_failed(errors: Vec<(&str, Vec<&str>)>) -> Response {
+    let first = errors
+        .first()
+        .and_then(|(_, messages)| messages.first())
+        .copied()
+        .unwrap_or_default();
+    let count: usize = errors.iter().map(|(_, messages)| messages.len()).sum();
+    let message = match count {
+        0 | 1 => first.to_owned(),
+        2 => format!("{first} (and 1 more error)"),
+        _ => format!("{first} (and {} more errors)", count - 1),
+    };
+
+    let errors: Map<String, Value> = errors
+        .into_iter()
+        .map(|(field, messages)| (field.to_owned(), Value::from(messages)))
+        .collect();
+    let mut body = Map::new();
+    body.insert("message".to_owned(), Value::from(message));
+    body.insert("errors".to_owned(), Value::Object(errors));
+    PhpJson(StatusCode::UNPROCESSABLE_ENTITY, Value::Object(body)).into_response()
+}
+
+fn audit_context(request: &Request, user_id: i64) -> AuditContext {
+    AuditContext {
         user_id: Some(user_id),
         url: request.full_url(),
         ip_address: request.ip().to_string(),
         user_agent: Some(request.header("user-agent").unwrap_or_default().to_owned()),
-    };
-    folders::delete(&folder.id, &audited_values(&folder), &audit).await?;
-
-    Ok(NoContent.into_response())
+    }
 }
 
 /// The folder's attributes as its audits store them: in column order, without the timestamps.
@@ -100,6 +314,10 @@ fn audited_values(folder: &PlaylistFolder) -> String {
     ] {
         fields.insert(key.to_owned(), value);
     }
+    encode_json(fields)
+}
+
+fn encode_json(fields: Map<String, Value>) -> String {
     let mut json = String::new();
     write_json(&mut json, &Value::Object(fields));
     json

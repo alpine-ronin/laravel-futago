@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use laravel::db;
 use laravel::time::Timestamp;
 
@@ -37,6 +39,73 @@ pub async fn delete(id: &str, old_values: &str, audit: &AuditContext) -> laravel
         .update()
         .await?;
 
+    insert_audit("deleted", id, old_values, "[]", audit).await
+}
+
+/// `$folder->save()` of a changed name or parent, then the `updated` audit with the JSON of the
+/// changed attributes.
+pub async fn update(
+    folder: &PlaylistFolder,
+    old_values: &str,
+    new_values: &str,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let (id, name, parent_id) = (&folder.id, &folder.name, &folder.parent_id);
+    let seconds = laravel::now().timestamp().as_second();
+    db::query!(
+        "UPDATE playlist_folders SET name = {name}, parent_id = {parent_id}, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {id}"
+    )
+    .update()
+    .await?;
+
+    insert_audit("updated", id, old_values, new_values, audit).await
+}
+
+/// `PlaylistFolderRepository::getAllOwnedBy()`, as each folder's parent id by folder id.
+pub async fn parents_owned_by(user_id: i64) -> laravel::Result<HashMap<String, Option<String>>> {
+    let folders = db::query!(
+        "SELECT id, name, parent_id, user_id::bigint AS user_id, created_at \
+         FROM playlist_folders WHERE user_id = {user_id}"
+    )
+    .select_as::<PlaylistFolder>()
+    .await?;
+
+    Ok(folders
+        .into_iter()
+        .map(|folder| (folder.id, folder.parent_id))
+        .collect())
+}
+
+/// `PlaylistFolderService::movingFolderWouldCreateCycle()`: whether the folder is its new parent or
+/// one of that parent's ancestors. PHP never returns when the ancestors already form a cycle
+/// without the folder; this stops there.
+pub fn moving_would_create_cycle(
+    id: &str,
+    new_parent_id: &str,
+    parents: &HashMap<String, Option<String>>,
+) -> bool {
+    let mut visited = HashSet::new();
+    let mut ancestor = Some(new_parent_id);
+    while let Some(ancestor_id) = ancestor {
+        if ancestor_id == id {
+            return true;
+        }
+        if !visited.insert(ancestor_id) {
+            return false;
+        }
+        ancestor = parents.get(ancestor_id).and_then(Option::as_deref);
+    }
+    false
+}
+
+async fn insert_audit(
+    event: &str,
+    id: &str,
+    old_values: &str,
+    new_values: &str,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
     let seconds = laravel::now().timestamp().as_second();
     let user_type = audit.user_id.map(|_| USER_MORPH_TYPE);
     let (user_id, url, ip_address, user_agent) = (
@@ -48,7 +117,7 @@ pub async fn delete(id: &str, old_values: &str, audit: &AuditContext) -> laravel
     db::query!(
         "INSERT INTO audits (old_values, new_values, event, auditable_id, auditable_type, user_id, \
          user_type, tags, ip_address, user_agent, url, updated_at, created_at) \
-         VALUES ({old_values}, '[]', 'deleted', {id}, {MORPH_TYPE}, {user_id}, \
+         VALUES ({old_values}, {new_values}, {event}, {id}, {MORPH_TYPE}, {user_id}, \
          {user_type}, NULL, CAST({ip_address} AS inet), {user_agent}, {url}, \
          to_timestamp({seconds}) AT TIME ZONE 'UTC', to_timestamp({seconds}) AT TIME ZONE 'UTC')"
     )
@@ -104,7 +173,7 @@ pub async fn add_playlists(
 }
 
 /// `Str::isUuid()`.
-fn is_uuid(value: &str) -> bool {
+pub fn is_uuid(value: &str) -> bool {
     let groups: Vec<&str> = value.split('-').collect();
     groups.len() == 5
         && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, length)| {
