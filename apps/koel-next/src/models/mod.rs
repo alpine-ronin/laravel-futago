@@ -7,5 +7,6 @@ pub mod playlist;
 pub mod playlist_collaboration_token;
 pub mod playlist_folder;
 pub mod queue_state;
+pub mod setting;
 pub mod theme;
 pub mod user;

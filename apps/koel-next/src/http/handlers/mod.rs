@@ -44,5 +44,6 @@ pub mod remote;
 pub mod remote_manifest;
 pub mod reset_password;
 pub mod theme;
+pub mod update_you_tube_settings;
 pub mod user;
 pub mod user_invitation;
