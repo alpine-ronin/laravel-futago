@@ -8,7 +8,7 @@ use crate::http::handlers::{
     excerpt_search, fetch_demo_credits, fetch_duplicate_uploads, fetch_subfolders, forgot_password,
     get_lastfm_authorization_url, log_out_other_sessions, logout, move_favorite_songs, passkey,
     playlist, playlist_collaborator, playlist_folder, playlist_folder_playlist,
-    playlist_folder_playlists, playlist_songs, profile, queue_state, radio_station,
+    playlist_folder_playlists, playlist_songs, presign_upload, profile, queue_state, radio_station,
     regenerate_subsonic_api_key, theme, user, user_invitation,
 };
 
@@ -127,6 +127,7 @@ pub fn routes(route: &mut Router) {
     route.put("/queue/state", queue_state::update);
     route.get("/radio/stations/{station}", radio_station::show);
     route.get("/demo/credits", fetch_demo_credits::show);
+    route.post("/upload/presign", presign_upload::store);
     route.get("/duplicate-uploads", fetch_duplicate_uploads::index);
     route.get("/themes", theme::index);
     route.delete("/themes/{theme}", theme::destroy);

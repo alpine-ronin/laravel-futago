@@ -31,6 +31,7 @@ pub mod playlist_folder;
 pub mod playlist_folder_playlist;
 pub mod playlist_folder_playlists;
 pub mod playlist_songs;
+pub mod presign_upload;
 pub mod profile;
 pub mod queue_state;
 pub mod radio_station;
