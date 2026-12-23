@@ -10,7 +10,8 @@ use crate::http::handlers::{
     get_lastfm_authorization_url, log_out_other_sessions, logout, move_favorite_songs, passkey,
     playlist, playlist_collaborator, playlist_folder, playlist_folder_playlist,
     playlist_folder_playlists, playlist_songs, presign_upload, profile, queue_state, radio_station,
-    regenerate_recovery_codes, regenerate_subsonic_api_key, theme, user, user_invitation,
+    regenerate_recovery_codes, regenerate_subsonic_api_key, reset_password, theme, user,
+    user_invitation,
 };
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
@@ -150,6 +151,9 @@ pub fn routes(route: &mut Router) {
     route.get("/search", excerpt_search::index);
     route
         .post("/forgot-password", forgot_password::store)
+        .middleware(Throttle::per_minute(10));
+    route
+        .post("/reset-password", reset_password::store)
         .middleware(Throttle::per_minute(10));
     route
         .post("/email-change/confirm/{user}", confirm_email_change::store)

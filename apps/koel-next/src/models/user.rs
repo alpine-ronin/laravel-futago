@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use futago_laravel::json_api::json_date;
 use laravel::db;
 use serde_json::{Map, Value};
 
@@ -311,6 +312,86 @@ pub async fn change_email(
         new_values: audited_values([("email", Value::from(email))]),
     };
     insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
+}
+
+/// The user a password reset is for.
+#[derive(db::FromRow)]
+pub struct PasswordResetUser {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+    /// `HasUserAttributes::isProspect()`, a truthy `invitation_token`.
+    is_prospect: bool,
+    invitation_accepted_at: Option<String>,
+    /// `EmailChangeService::latestRequestCacheKey()`, an MD5 PostgreSQL computes.
+    pub latest_email_change_cache_key: String,
+}
+
+/// `PasswordBroker::getUser()`.
+pub async fn find_for_password_reset(email: &str) -> laravel::Result<Option<PasswordResetUser>> {
+    db::query!(
+        "SELECT id::bigint AS id, name, email, \
+         COALESCE(invitation_token NOT IN ('', '0'), false) AS is_prospect, \
+         invitation_accepted_at::text AS invitation_accepted_at, \
+         md5('koel-hash:latest email change request.' || id) AS latest_email_change_cache_key \
+         FROM users WHERE email = {email} LIMIT 1"
+    )
+    .select_one_as::<PasswordResetUser>()
+    .await
+}
+
+/// Saves the user's new password, a prospect accepting its invitation, then the `updated` audit,
+/// which `User::$auditExclude` leaves empty but for `invitation_accepted_at`.
+pub async fn reset_password(
+    user: &PasswordResetUser,
+    hashed_password: &str,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let id = user.id;
+    let now = laravel::now().timestamp();
+    let seconds = now.as_second();
+    let (old_values, new_values) = if user.is_prospect {
+        db::query!(
+            "UPDATE users SET password = {hashed_password}, invitation_token = NULL, \
+             invitation_accepted_at = to_timestamp({seconds}) AT TIME ZONE 'UTC', \
+             updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {id}"
+        )
+        .update()
+        .await?;
+        let previous = Value::from(user.invitation_accepted_at.as_deref());
+        (
+            audited_values([("invitation_accepted_at", previous)]),
+            // The attribute has no cast, so the audit encodes the Carbon instance itself.
+            audited_values([("invitation_accepted_at", json_date(Some(now)))]),
+        )
+    } else {
+        db::query!(
+            "UPDATE users SET password = {hashed_password}, \
+             updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {id}"
+        )
+        .update()
+        .await?;
+        ("[]".to_owned(), "[]".to_owned())
+    };
+
+    let entry = AuditEntry {
+        auditable_id: id.to_string(),
+        old_values,
+        new_values,
+    };
+    insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
+}
+
+/// `TokenManager::destroyTokens()`.
+pub async fn destroy_tokens(user_id: i64) -> laravel::Result<()> {
+    db::query!(
+        "DELETE FROM personal_access_tokens \
+         WHERE tokenable_type = {USER_MORPH_TYPE} AND tokenable_id = {user_id}"
+    )
+    .delete()
+    .await?;
+
+    Ok(())
 }
 
 /// What `UserService::createUser()` stores for a user created without SSO or avatar.
@@ -799,14 +880,7 @@ pub async fn request_deletion(
     };
     insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await?;
 
-    db::query!(
-        "DELETE FROM personal_access_tokens \
-         WHERE tokenable_type = {USER_MORPH_TYPE} AND tokenable_id = {id}"
-    )
-    .delete()
-    .await?;
-
-    Ok(())
+    destroy_tokens(id).await
 }
 
 /// A file location with the `SongStorageType` its song is stored under.
