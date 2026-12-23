@@ -107,6 +107,48 @@ pub async fn public_id(user_id: i64) -> laravel::Result<Option<String>> {
         .await
 }
 
+/// The signed-in user as the owner of an embed.
+#[derive(db::FromRow)]
+pub struct EmbedOwner {
+    pub id: i64,
+    pub public_id: Option<String>,
+    pub name: String,
+    pub organization_id: String,
+    preferences: Option<String>,
+}
+
+impl EmbedOwner {
+    /// `User::shouldIncludePublicMedia()` of a user who is not a guest: the preference, true by
+    /// default, through `FILTER_VALIDATE_BOOLEAN`.
+    pub fn includes_public_media(&self) -> bool {
+        let preferences: Value = self
+            .preferences
+            .as_deref()
+            .and_then(|stored| serde_json::from_str(stored).ok())
+            .unwrap_or(Value::Null);
+        match preferences.get("include_public_media") {
+            None | Some(Value::Null) => true,
+            Some(Value::Bool(include)) => *include,
+            Some(Value::Number(number)) => number.as_f64() == Some(1.0),
+            Some(Value::String(include)) => {
+                let include = include.trim().to_ascii_lowercase();
+                ["1", "true", "on", "yes"].contains(&include.as_str())
+            }
+            Some(_) => false,
+        }
+    }
+}
+
+/// The user as an embed's owner, `None` when it no longer exists.
+pub async fn find_embed_owner(user_id: i64) -> laravel::Result<Option<EmbedOwner>> {
+    db::query!(
+        "SELECT id::bigint AS id, public_id, name, organization_id, preferences \
+         FROM users WHERE id = {user_id}"
+    )
+    .select_one_as::<EmbedOwner>()
+    .await
+}
+
 /// `UserRepository::getAllInOrganization()`: no `ORDER BY`, as in PHP.
 pub async fn all_in_organization(organization_id: &str) -> laravel::Result<Vec<OrganizationUser>> {
     db::query!(

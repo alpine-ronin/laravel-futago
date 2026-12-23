@@ -5,11 +5,12 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     activate_license, album, album_songs, api, artist, artist_albums, artist_songs,
     confirm_email_change, confirmation_options, create_playlist_collaboration_token,
-    disconnect_from_lastfm, enroll, excerpt_search, fetch_demo_credits, fetch_duplicate_uploads,
-    fetch_subfolders, forgot_password, get_lastfm_authorization_url, log_out_other_sessions,
-    logout, move_favorite_songs, passkey, playlist, playlist_collaborator, playlist_folder,
-    playlist_folder_playlist, playlist_folder_playlists, playlist_songs, presign_upload, profile,
-    queue_state, radio_station, regenerate_subsonic_api_key, theme, user, user_invitation,
+    disconnect_from_lastfm, embed, enroll, excerpt_search, fetch_demo_credits,
+    fetch_duplicate_uploads, fetch_subfolders, forgot_password, get_lastfm_authorization_url,
+    log_out_other_sessions, logout, move_favorite_songs, passkey, playlist, playlist_collaborator,
+    playlist_folder, playlist_folder_playlist, playlist_folder_playlists, playlist_songs,
+    presign_upload, profile, queue_state, radio_station, regenerate_subsonic_api_key, theme, user,
+    user_invitation,
 };
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
@@ -153,4 +154,5 @@ pub fn routes(route: &mut Router) {
     );
     route.delete("/lastfm/disconnect", disconnect_from_lastfm::destroy);
     route.post("/licenses/activate", activate_license::store);
+    route.post("/embeds/resolve", embed::store);
 }

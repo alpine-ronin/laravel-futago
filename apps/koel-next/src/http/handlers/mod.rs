@@ -12,6 +12,7 @@ pub mod confirm_email_change;
 pub mod confirmation_options;
 pub mod create_playlist_collaboration_token;
 pub mod disconnect_from_lastfm;
+pub mod embed;
 pub mod enroll;
 pub mod excerpt_search;
 pub mod fetch_demo_credits;

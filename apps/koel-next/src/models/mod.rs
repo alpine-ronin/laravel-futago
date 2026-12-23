@@ -1,3 +1,4 @@
+pub mod embed;
 pub mod favorite;
 pub mod license;
 pub mod organization;
