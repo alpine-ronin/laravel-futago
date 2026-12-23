@@ -227,6 +227,50 @@ pub async fn find_id_by_email(email: &str) -> laravel::Result<Option<i64>> {
         .await
 }
 
+/// The user an email change link is for.
+#[derive(db::FromRow)]
+pub struct EmailChangeUser {
+    pub id: i64,
+    pub email: String,
+    pub sso_provider: Option<String>,
+    /// `EmailChangeService::latestRequestCacheKey()`, an MD5 PostgreSQL computes.
+    pub latest_request_cache_key: String,
+}
+
+/// Route binding by `public_id`.
+pub async fn find_for_email_change(public_id: &str) -> laravel::Result<Option<EmailChangeUser>> {
+    db::query!(
+        "SELECT id::bigint AS id, email, sso_provider, \
+         md5('koel-hash:latest email change request.' || id) AS latest_request_cache_key \
+         FROM users WHERE public_id = {public_id} LIMIT 1"
+    )
+    .select_one_as::<EmailChangeUser>()
+    .await
+}
+
+/// `$user->update(['email' => $email])`, then the `updated` audit.
+pub async fn change_email(
+    user: &EmailChangeUser,
+    email: &str,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let id = user.id;
+    let seconds = laravel::now().timestamp().as_second();
+    db::query!(
+        "UPDATE users SET email = {email}, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {id}"
+    )
+    .update()
+    .await?;
+
+    let entry = AuditEntry {
+        auditable_id: id.to_string(),
+        old_values: audited_values([("email", Value::from(user.email.as_str()))]),
+        new_values: audited_values([("email", Value::from(email))]),
+    };
+    insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
+}
+
 /// What `UserService::createUser()` stores for a user created without SSO or avatar.
 pub struct NewUser<'a> {
     pub name: &'a str,
