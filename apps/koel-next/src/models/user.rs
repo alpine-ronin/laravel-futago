@@ -715,6 +715,77 @@ pub async fn create_prospects(
     Ok(prospects)
 }
 
+/// The prospect who accepts an invitation.
+#[derive(db::FromRow)]
+pub struct InvitedUser {
+    pub id: i64,
+    name: String,
+    invitation_accepted_at: Option<String>,
+    /// `User::hasTwoFactorEnabled()`.
+    pub has_two_factor: bool,
+    pub is_pending_deletion: bool,
+    /// `EmailChangeService::latestRequestCacheKey()`, an MD5 PostgreSQL computes.
+    pub latest_email_change_cache_key: String,
+}
+
+/// `UserInvitationService::getUserProspectByToken()`, for an invitation sent since `cutoff`.
+pub async fn find_invited(token: &str, cutoff: &str) -> laravel::Result<Option<InvitedUser>> {
+    db::query!(
+        "SELECT id::bigint AS id, name, invitation_accepted_at::text AS invitation_accepted_at, \
+         two_factor_confirmed_at IS NOT NULL AS has_two_factor, \
+         deletion_requested_at IS NOT NULL AS is_pending_deletion, \
+         md5('koel-hash:latest email change request.' || id) AS latest_email_change_cache_key \
+         FROM users WHERE invitation_token = {token} \
+         AND invited_at >= CAST({cutoff} AS timestamp) ORDER BY id LIMIT 1"
+    )
+    .select_one_as::<InvitedUser>()
+    .await
+}
+
+/// The `$user->update()` of `UserInvitationService::accept()`, then the `updated` audit, without
+/// `User::$auditExclude` nor an unchanged name.
+pub async fn accept_invitation(
+    user: &InvitedUser,
+    name: &str,
+    hashed_password: &str,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let id = user.id;
+    let now = laravel::now().timestamp();
+    let seconds = now.as_second();
+    db::query!(
+        "UPDATE users SET name = {name}, password = {hashed_password}, invitation_token = NULL, \
+         invitation_accepted_at = to_timestamp({seconds}) AT TIME ZONE 'UTC', \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {id}"
+    )
+    .update()
+    .await?;
+
+    let old_accepted_at = (
+        "invitation_accepted_at",
+        Value::from(user.invitation_accepted_at.as_deref()),
+    );
+    // The attribute has no cast, so the audit encodes the Carbon instance itself.
+    let new_accepted_at = ("invitation_accepted_at", json_date(Some(now)));
+    let (old_values, new_values) = if user.name == name {
+        (
+            audited_values([old_accepted_at]),
+            audited_values([new_accepted_at]),
+        )
+    } else {
+        (
+            audited_values([("name", Value::from(user.name.as_str())), old_accepted_at]),
+            audited_values([("name", Value::from(name)), new_accepted_at]),
+        )
+    };
+    let entry = AuditEntry {
+        auditable_id: id.to_string(),
+        old_values,
+        new_values,
+    };
+    insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
+}
+
 /// The preferences `UserPreferencesCast` encrypts.
 const ENCRYPTED_PREFERENCES: &[&str] = &["lastfm_session_key", "listenbrainz_token"];
 

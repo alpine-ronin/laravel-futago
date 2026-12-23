@@ -1,9 +1,17 @@
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write as _};
 use std::path::{Component, Path};
+use std::time::Duration;
 
-use futago_laravel::form_request::wrapped_input;
+use futago_laravel::cast::{php_number_string, php_size};
+use futago_laravel::form_request::{regex_matches, wrapped_input};
 use futago_laravel::json_api::model_not_found;
+use futago_laravel::legacy_rate_limiter::{RateLimiter, sha1_hex};
+use futago_laravel::legacy_session::{self, LegacyConfig};
+use futago_laravel::php;
 use laravel::config::Section;
 use laravel::db;
+use laravel::hash::MAX_PASSWORD_BYTES;
 use laravel::http::{NoContent, StatusCode, client};
 use laravel::mail::{self, Mailable, Message};
 use laravel::prelude::*;
@@ -20,7 +28,9 @@ use super::user::SongFilesConfig;
 use crate::http::guards;
 use crate::models::license::{self, STATUS_CACHE_TTL, UNKNOWN_STATUS_CACHE_TTL};
 use crate::models::organization;
-use crate::models::user::{self as users, AuditContext, Invitation, OrphanedFiles, Prospect};
+use crate::models::user::{
+    self as users, AuditContext, Invitation, InvitedUser, OrphanedFiles, Prospect,
+};
 
 /// `ValidateLicenseRequest`'s endpoint on `LemonSqueezyConnector`.
 const VALIDATE_LICENSE_URL: &str = "https://licenses.koel.dev/v1/licenses/validate";
@@ -39,6 +49,18 @@ const USER_MORPH_TYPE: &str = "App\\Models\\User";
 
 /// The role `HasUserAttributes::role()` falls back to.
 const DEFAULT_ROLE: &str = "user";
+
+/// `NotPwnedVerifier`'s API.
+const PWNED_PASSWORDS_API: &str = "https://api.pwnedpasswords.com/range";
+
+/// `Cache::forever()`, which laravel-rust's cache lacks: ten years.
+const FOREVER: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
+
+/// The password in the query string, which `$request->input()` falls back to.
+#[laravel::query]
+struct PasswordQuery {
+    password: Option<Value>,
+}
 
 #[derive(db::FromRow)]
 struct UserProspect {
@@ -62,10 +84,7 @@ pub async fn show(
         Err(message) => return Ok(validation_failed("token", message)),
     };
 
-    let cutoff = laravel::now()
-        .checked_sub(INVITATION_LIFETIME_DAYS.days())?
-        .strftime("%Y-%m-%d %H:%M:%S")
-        .to_string();
+    let cutoff = invitation_cutoff()?;
     let Some(user) = db::query!(
         "SELECT id, public_id, name, email, avatar, invitation_token FROM users \
          WHERE invitation_token = {token} AND invited_at >= CAST({cutoff} AS timestamp) \
@@ -95,6 +114,14 @@ pub async fn show(
     }
 
     Ok(php_json_response(StatusCode::OK, &Value::Object(fields)))
+}
+
+/// `now()->subDays(User::INVITATION_LIFETIME_DAYS)`: older invitations have expired.
+fn invitation_cutoff() -> laravel::Result<String> {
+    Ok(laravel::now()
+        .checked_sub(INVITATION_LIFETIME_DAYS.days())?
+        .strftime("%Y-%m-%d %H:%M:%S")
+        .to_string())
 }
 
 /// The `UserInvite` mail.
@@ -468,6 +495,254 @@ async fn revoked_email(
     }
 
     Ok(Ok(email.clone()))
+}
+
+/// `AcceptUserInvitationRequest`'s fields as `accept(string $token, string $name, ?string
+/// $password)` takes them: `None` for an array, a `TypeError`.
+struct Acceptance {
+    token: Option<String>,
+    name: Option<String>,
+    password: String,
+}
+
+/// `UserInvitationController::accept`, a public route: the prospect gets its name and password,
+/// then is logged in with the API and audio tokens.
+pub async fn update(request: Request) -> laravel::Result<Response> {
+    // PHP's `throttle` middleware resolves the user, so a bearer token whose id part is not an
+    // integer fails the request.
+    let signed_in_id = guards::user_id(&request).await?;
+
+    let acceptance = match acceptance(&request).await? {
+        Ok(acceptance) => acceptance,
+        Err(errors) => return Ok(validation_errors(errors)),
+    };
+    let (Some(token), Some(name)) = (acceptance.token, acceptance.name) else {
+        return Ok(server_error());
+    };
+    let Some(user) = users::find_invited(&token, &invitation_cutoff()?).await? else {
+        return Ok(exception_response(
+            StatusCode::NOT_FOUND,
+            "The invitation token is invalid.",
+        ));
+    };
+
+    let audit = AuditContext {
+        user_id: signed_in_id,
+        url: request.full_url(),
+        ip_address: request.ip().to_string(),
+        user_agent: Some(request.header("user-agent").unwrap_or_default().to_owned()),
+    };
+    if let Err(error) = accept_invitation(&user, &name, &acceptance.password, &audit).await {
+        laravel::report(error);
+        return Ok(server_error());
+    }
+
+    // Past this point the invitation stays accepted, as in PHP, whether or not the login succeeds.
+    if user.has_two_factor {
+        // Nothing catches `RequiresTwoFactorException` here.
+        return Ok(server_error());
+    }
+    if user.is_pending_deletion {
+        return Ok(unauthenticated());
+    }
+
+    let api_token = users::create_token(user.id, r#"["*"]"#).await?;
+    let audio_token = users::create_token(user.id, r#"["audio"]"#).await?;
+    remember_audio_token(&api_token, &audio_token).await?;
+
+    let body = Map::from_iter([
+        ("token".to_owned(), Value::from(api_token)),
+        ("audio-token".to_owned(), Value::from(audio_token)),
+    ]);
+    Ok(php_json_response(StatusCode::OK, &Value::Object(body)))
+}
+
+/// `UserInvitationService::accept()`, then what `UserObserver::updated()` does of a changed
+/// password.
+async fn accept_invitation(
+    user: &InvitedUser,
+    name: &str,
+    password: &str,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    // PHP's bcrypt ignores the bytes after the 72nd, where `make()` refuses them. When a character
+    // straddles that limit the password is left whole, and refused, since no `str` gives the hash
+    // PHP would store.
+    let password = password.get(..MAX_PASSWORD_BYTES).unwrap_or(password);
+    let hashed_password = laravel::hash::make(password).await?.into_string();
+    users::accept_invitation(user, name, &hashed_password, audit).await?;
+
+    let key = &user.latest_email_change_cache_key;
+    match legacy_session::config() {
+        Some(config) => RateLimiter::new(config).clear(key)?,
+        None => {
+            laravel::cache::forget(key).await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// `Cache::forever("app.composite-tokens.$apiToken", $audioToken)`, in this app's cache for its
+/// logout routes, and in the PHP app's for the password change it still serves.
+async fn remember_audio_token(api_token: &str, audio_token: &str) -> laravel::Result<()> {
+    let key = format!("app.composite-tokens.{api_token}");
+    laravel::cache::put(&key, audio_token, FOREVER).await?;
+
+    if let Some(config) = legacy_session::config()
+        && let Err(error) = legacy_cache_forever(config, &key, audio_token)
+    {
+        laravel::report(error);
+    }
+
+    Ok(())
+}
+
+/// `Cache::forever()` on the PHP app's `file` store: the furthest 10-digit expiry, then the
+/// serialized value.
+fn legacy_cache_forever(config: &LegacyConfig, key: &str, value: &str) -> io::Result<()> {
+    let hash = sha1_hex(key);
+    let directory = config.cache().join(&hash[..2]).join(&hash[2..4]);
+    fs::create_dir_all(&directory)?;
+
+    let mut contents = b"9999999999".to_vec();
+    contents.extend(php::serialize(&php::Value::from(value)));
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(&hash))?;
+    file.lock()?;
+    file.set_len(0)?;
+    file.write_all(&contents)
+}
+
+/// `AcceptUserInvitationRequest`: the validated fields, or every message of each field that failed.
+/// The password doesn't go through `wrapped_input`, which trims it.
+async fn acceptance(
+    request: &Request,
+) -> laravel::Result<Result<Acceptance, Vec<(String, Vec<String>)>>> {
+    let mut errors = Vec::new();
+    for field in ["name", "token"] {
+        if wrapped_input(request, field).is_empty() {
+            errors.push((
+                field.to_owned(),
+                vec![format!("The {field} field is required.")],
+            ));
+        }
+    }
+
+    let mut body: Map<String, Value> = request.parse()?;
+    let query: PasswordQuery = request.query().await?;
+    let password = body
+        .remove("password")
+        .or(query.password)
+        .unwrap_or(Value::Null);
+    let messages = password_errors(&password).await?;
+    if !messages.is_empty() {
+        errors.push(("password".to_owned(), messages));
+    }
+
+    Ok(match password {
+        Value::String(password) if errors.is_empty() => Ok(Acceptance {
+            token: string_argument(request, "token"),
+            name: string_argument(request, "name"),
+            password,
+        }),
+        _ => Err(errors),
+    })
+}
+
+/// An input passed to a `string` parameter without strict types, `None` for a `TypeError`.
+fn string_argument(request: &Request, name: &str) -> Option<String> {
+    if input_is_array(request, name) {
+        return None;
+    }
+
+    match wrapped_input(request, name).remove("0")? {
+        Value::String(string) => Some(string),
+        Value::Number(number) => Some(php_number_string(&number)),
+        Value::Bool(true) => Some("1".to_owned()),
+        Value::Bool(false) => Some(String::new()),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    }
+}
+
+/// `required`, which stops the rules that follow, then `Password::defaults()` of
+/// `AuthServiceProvider`: `min(6)`, and in production
+/// `min(10)->letters()->numbers()->symbols()->uncompromised()`.
+async fn password_errors(password: &Value) -> laravel::Result<Vec<String>> {
+    let is_php_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\0' | '\x0B');
+    let is_blank = match password {
+        Value::Null => true,
+        Value::String(string) => string.chars().all(is_php_space),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        Value::Bool(_) | Value::Number(_) => false,
+    };
+    if is_blank {
+        return Ok(vec!["The password field is required.".to_owned()]);
+    }
+
+    let is_production = laravel::config().app.env.is_production();
+    let min = if is_production { 10 } else { 6 };
+    let mut errors = Vec::new();
+    if !password.is_string() {
+        errors.push("The password must be a string.".to_owned());
+    }
+    if php_size(password) < min {
+        errors.push(format!("The password must be at least {min} characters."));
+    }
+
+    let Some(string) = password.as_str().filter(|_| is_production) else {
+        return Ok(errors);
+    };
+    for (pattern, required) in [
+        (r"\p{L}", "letter"),
+        (r"\p{Z}|\p{S}|\p{P}", "symbol"),
+        (r"\p{N}", "number"),
+    ] {
+        if !regex_matches(pattern, string).await? {
+            errors.push(format!(
+                "The password field must contain at least one {required}."
+            ));
+        }
+    }
+    if errors.is_empty() && is_compromised(string).await {
+        errors.push(
+            "The given password has appeared in a data leak. Please choose a different password."
+                .to_owned(),
+        );
+    }
+
+    Ok(errors)
+}
+
+/// `NotPwnedVerifier`: only the first five characters of the SHA-1 are sent, and a password passes
+/// when the API doesn't answer.
+async fn is_compromised(password: &str) -> bool {
+    let hash = sha1_hex(password).to_uppercase();
+    let (prefix, suffix) = hash.split_at(5);
+
+    let response = client::get(format!("{PWNED_PASSWORDS_API}/{prefix}"))
+        .header("Add-Padding", "true")
+        .timeout(Duration::from_secs(30))
+        .await;
+    let response = match response {
+        Ok(response) if response.successful() => response,
+        Ok(_) => return false,
+        Err(error) => {
+            laravel::report(error);
+            return false;
+        }
+    };
+
+    response.text().lines().any(|line| {
+        line.trim().split_once(':').is_some_and(|(leaked, count)| {
+            leaked == suffix && count.parse::<u64>().is_ok_and(|count| count > 0)
+        })
+    })
 }
 
 async fn valid_email(email: &str) -> laravel::Result<bool> {

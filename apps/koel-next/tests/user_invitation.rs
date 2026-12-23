@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use app::http::handlers::user_invitation::UserInvite;
 use laravel::db::{self, values};
+use laravel::http::client;
 use laravel::mail;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -807,4 +808,247 @@ async fn invite_accepts_every_role_and_uses_the_organizations_branding_on_plus(a
         mails.sent::<UserInvite>()[0].subject(),
         "Invitation to join Flavio FM",
     );
+}
+
+const PASSWORD: &str = " SuperSecretPassword ";
+
+/// Without a database, which can't be refreshed in production.
+fn create_production() -> Application {
+    app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([("APP_ENV", "production"), ("APP_URL", "http://koel.test")])
+        .create()
+}
+
+fn acceptance() -> Value {
+    json!({ "token": TOKEN, "name": " Bruce Dickinson ", "password": PASSWORD })
+}
+
+async fn accept(app: &Application, body: &Value) -> TestResponse {
+    app.post("/api/invitations/accept")
+        .header("Host", "koel.test")
+        .header("User-Agent", "Futago")
+        .json(body)
+        .await
+}
+
+async fn is_still_prospect() -> bool {
+    db::query!(
+        "SELECT invitation_token IS NOT NULL AND name = '' AND password = '' \
+         AND invitation_accepted_at IS NULL FROM users WHERE id = 2"
+    )
+    .select_one_as::<bool>()
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+#[laravel::test(app = create)]
+async fn accept_names_the_prospect_and_logs_it_in_once(app: Application) {
+    seed_prospect(days_ago(6)).await;
+
+    let response = accept(&app, &acceptance()).await;
+
+    response
+        .assert_status(200)
+        .assert_header("content-type", "application/json");
+    let body: Value = serde_json::from_str(&response.text()).unwrap();
+    let (api_token, audio_token) = (
+        body["token"].as_str().unwrap(),
+        body["audio-token"].as_str().unwrap(),
+    );
+    assert_eq!(
+        response.text(),
+        format!(r#"{{"token":"{api_token}","audio-token":"{audio_token}"}}"#),
+    );
+    assert_eq!(
+        select_strings!(
+            "SELECT concat_ws(' ', id, tokenable_type, tokenable_id, abilities) \
+             FROM personal_access_tokens ORDER BY id"
+        ),
+        [
+            format!(
+                r#"{} App\Models\User 2 ["*"]"#,
+                api_token.split('|').next().unwrap()
+            ),
+            format!(
+                r#"{} App\Models\User 2 ["audio"]"#,
+                audio_token.split('|').next().unwrap()
+            ),
+        ],
+    );
+    app.get("/api/me")
+        .header("Authorization", format!("Bearer {api_token}"))
+        .await
+        .assert_status(200);
+
+    assert_eq!(
+        select_strings!(
+            "SELECT name FROM users WHERE id = 2 AND invitation_token IS NULL \
+             AND updated_at = invitation_accepted_at \
+             AND abs(extract(epoch FROM (now() AT TIME ZONE 'UTC') - invitation_accepted_at)) < 60"
+        ),
+        ["Bruce Dickinson"],
+    );
+    let hash = select_strings!("SELECT password FROM users WHERE id = 2").remove(0);
+    assert!(laravel::hash::check(PASSWORD, &hash).await);
+
+    let accepted_at = select_strings!(
+        "SELECT to_char(invitation_accepted_at, 'YYYY-MM-DD\"T\"HH24:MI:SS') FROM users WHERE id = 2"
+    )
+    .remove(0);
+    let audits = select_strings!(
+        "SELECT concat_ws(' ', event, auditable_id, coalesce(user_id::text, '-'), url, user_agent, \
+         old_values, new_values) FROM audits"
+    );
+    assert_eq!(audits.len(), 1);
+    assert!(
+        audits[0].starts_with(&format!(
+            r#"updated 2 - http://koel.test/api/invitations/accept Futago {{"name":"","invitation_accepted_at":null}} {{"name":"Bruce Dickinson","invitation_accepted_at":"{accepted_at}."#
+        )),
+        "{}",
+        audits[0],
+    );
+
+    let again = accept(&app, &acceptance()).await;
+    again.assert_status(404);
+    assert_eq!(again.text(), NOT_FOUND);
+}
+
+#[laravel::test(app = create)]
+async fn accept_answers_404_to_an_expired_or_unknown_token(app: Application) {
+    seed_prospect(days_ago(8)).await;
+    let mut unknown = acceptance();
+    unknown["token"] = json!(12);
+
+    for body in [acceptance(), unknown] {
+        let response = accept(&app, &body).await;
+
+        response
+            .assert_status(404)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), NOT_FOUND, "{body}");
+    }
+    assert!(is_still_prospect().await);
+}
+
+#[laravel::test(app = create)]
+async fn accept_validates_the_name_the_token_then_the_password(app: Application) {
+    for (body, expected) in [
+        (
+            json!({}),
+            r#"{"message":"The name field is required. (and 2 more errors)","errors":{"name":["The name field is required."],"token":["The token field is required."],"password":["The password field is required."]}}"#,
+        ),
+        (
+            json!({ "name": " ", "token": [], "password": "       " }),
+            r#"{"message":"The name field is required. (and 2 more errors)","errors":{"name":["The name field is required."],"token":["The token field is required."],"password":["The password field is required."]}}"#,
+        ),
+        (
+            json!({ "name": "Bruce", "token": TOKEN, "password": "éàüöï" }),
+            r#"{"message":"The password must be at least 6 characters.","errors":{"password":["The password must be at least 6 characters."]}}"#,
+        ),
+        (
+            json!({ "name": "Bruce", "token": TOKEN, "password": 123 }),
+            r#"{"message":"The password must be a string. (and 1 more error)","errors":{"password":["The password must be a string.","The password must be at least 6 characters."]}}"#,
+        ),
+    ] {
+        let response = accept(&app, &body).await;
+
+        response
+            .assert_status(422)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), expected, "{body}");
+    }
+}
+
+#[laravel::test(app = create)]
+async fn accept_fails_like_php_on_input_its_rules_let_through(app: Application) {
+    seed_prospect(days_ago(1)).await;
+
+    for (field, value) in [
+        ("token", json!([TOKEN])),
+        ("name", json!(["Bruce"])),
+        ("name", json!("a".repeat(192))),
+    ] {
+        let mut body = acceptance();
+        body[field] = value;
+        let response = accept(&app, &body).await;
+
+        response.assert_status(500);
+        assert_eq!(response.text(), SERVER_ERROR, "{body}");
+    }
+    assert!(is_still_prospect().await);
+}
+
+#[laravel::test(app = create)]
+async fn accept_takes_a_form_and_only_72_bytes_of_the_password(app: Application) {
+    seed_prospect(days_ago(1)).await;
+    let password = "a".repeat(80);
+
+    app.post("/api/invitations/accept")
+        .form([("token", TOKEN), ("name", "Bruce"), ("password", &password)])
+        .await
+        .assert_status(200);
+
+    let hash = select_strings!("SELECT password FROM users WHERE id = 2").remove(0);
+    assert!(laravel::hash::check(&password, &hash).await);
+}
+
+#[laravel::test(app = create)]
+async fn accept_issues_no_token_to_a_user_who_cannot_log_in(app: Application) {
+    seed_prospect(days_ago(1)).await;
+
+    db::query!("UPDATE users SET deletion_requested_at = now()")
+        .update()
+        .await
+        .unwrap();
+    let pending_deletion = accept(&app, &acceptance()).await;
+    pending_deletion.assert_status(401);
+    assert_eq!(pending_deletion.text(), r#"{"error":"Unauthenticated."}"#);
+
+    db::query!("UPDATE users SET invitation_token = {TOKEN}, two_factor_confirmed_at = now()")
+        .update()
+        .await
+        .unwrap();
+    let two_factor = accept(&app, &acceptance()).await;
+    two_factor.assert_status(500);
+    assert_eq!(two_factor.text(), SERVER_ERROR);
+
+    assert!(select_strings!("SELECT token FROM personal_access_tokens").is_empty());
+}
+
+#[laravel::test(app = create_production)]
+async fn accept_requires_a_strong_password_that_never_leaked_in_production(app: Application) {
+    let hash = futago_laravel::legacy_rate_limiter::sha1_hex("password-1").to_uppercase();
+    let http = client::fake().with(
+        "api.pwnedpasswords.com/*",
+        client::response().body(format!("{}:3\r\n", &hash[5..])),
+    );
+    let mut body = acceptance();
+
+    body["password"] = json!("été");
+    let weak = accept(&app, &body).await;
+    weak.assert_status(422);
+    assert_eq!(
+        weak.text(),
+        r#"{"message":"The password must be at least 10 characters. (and 2 more errors)","errors":{"password":["The password must be at least 10 characters.","The password field must contain at least one symbol.","The password field must contain at least one number."]}}"#,
+    );
+    http.assert_nothing_sent();
+
+    body["password"] = json!("password-1");
+    let leaked = accept(&app, &body).await;
+    leaked.assert_status(422);
+    assert_eq!(
+        leaked.text(),
+        r#"{"message":"The given password has appeared in a data leak. Please choose a different password.","errors":{"password":["The given password has appeared in a data leak. Please choose a different password."]}}"#,
+    );
+}
+
+#[laravel::test(app = create)]
+async fn accept_throttles_the_eleventh_request_in_a_minute(app: Application) {
+    for _ in 0..10 {
+        accept(&app, &json!({})).await.assert_status(422);
+    }
+
+    accept(&app, &json!({})).await.assert_status(429);
 }

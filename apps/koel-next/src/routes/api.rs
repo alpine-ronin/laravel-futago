@@ -180,6 +180,9 @@ pub fn routes(route: &mut Router) {
     route.get("/invitations", user_invitation::show);
     route.post("/invitations", user_invitation::store);
     route.delete("/invitations", user_invitation::destroy);
+    route
+        .post("/invitations/accept", user_invitation::update)
+        .middleware(Throttle::per_minute(10));
     route.get(
         "/lastfm/authorization-url",
         get_lastfm_authorization_url::show,
