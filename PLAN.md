@@ -205,6 +205,14 @@ and measures how many routes reach parity with no hand edit.
   the user's choice of the next batch's size and cap (whether to retry batch 2's 4 failed routes), then run it,
   replay and score.
 
+- Handoff (2026-12-23, group 3 batch 4): spend `$38.27` (cap `$56`; plan total about `$146.24` of `$290`). Of the 36
+  routes: 15 ready in 1 run each and committed unedited (`PUT|PATCH /api/playlist-folders/{playlist_folder}` to `PATCH
+  /api/me/preferences`, last commit `bfc1d7c`), `POST /api/me` `blocked` (`$1.11`), then the other 20 ended `blocked` at
+  `$0`: most likely the Claude usage limit (the session hit it right after), which the runner's grep did not catch.
+  Logs in the session scratchpad (lost on reboot). Freeze held, tree clean. Not done: held-out replay and score.
+  Next action: rerun the 21 routes from `POST /api/me` (about `$32`, the user's yes first) with a runner that also
+  stops on a `blocked` result at `$0`; then fresh `env up`, replay with `--allow-writes`, `futago score`.
+
 ## Step 5: Result
 - Goal: say how unattended the pipeline is, and what Plan 6 should fix.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` on the fourth app; Ping CRM
