@@ -78,6 +78,7 @@ pub fn routes(route: &mut Router) {
         regenerate_subsonic_api_key::store,
     );
     route.get("/user", user::index);
+    route.post("/user", user::store);
     route.delete("/user/{user}", user::destroy);
     route.get("/users", user::index);
     route.delete("/users/{user}", user::destroy);

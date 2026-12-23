@@ -1,8 +1,14 @@
 use std::path::{Component, Path};
+use std::time::Duration;
 
+use futago_laravel::cast::{php_number_string, php_size};
+use futago_laravel::form_request::regex_matches;
+use futago_laravel::legacy_rate_limiter::sha1_hex;
 use laravel::config::Section;
-use laravel::http::{NoContent, StatusCode};
+use laravel::hash::MAX_PASSWORD_BYTES;
+use laravel::http::{NoContent, StatusCode, client};
 use laravel::prelude::*;
+use laravel::validation::{Rule, Rules, ValidationError};
 use serde_json::{Map, Value};
 
 use super::playlist::ImagesDisk;
@@ -12,12 +18,29 @@ use super::profile::{
 };
 use super::remote::KoelGlobals;
 use crate::http::guards;
+use crate::models::license::{self, STATUS_CACHE_TTL, UNKNOWN_STATUS_CACHE_TTL};
+use crate::models::organization;
 use crate::models::user::{
-    self as users, AuditContext, DeletableUser, OrganizationUser, OrphanedFiles,
+    self as users, AuditContext, DeletableUser, NewUser, OrganizationUser, OrphanedFiles,
 };
 
 /// `Permission::MANAGE_USERS`.
 const MANAGE_USERS: &str = "manage users";
+
+/// `App\Enums\Acl\Role`.
+const ROLES: [&str; 4] = ["admin", "manager", "user", "guest"];
+
+/// The roles that don't require Koel Plus.
+const COMMUNITY_ROLES: [&str; 2] = ["admin", "user"];
+
+/// `ValidateLicenseRequest`'s endpoint on `LemonSqueezyConnector`.
+const VALIDATE_LICENSE_URL: &str = "https://licenses.koel.dev/v1/licenses/validate";
+
+/// `NotPwnedVerifier`'s API.
+const PWNED_PASSWORDS_API: &str = "https://api.pwnedpasswords.com/range";
+
+/// The messages of each field that failed, in the order of the rules.
+type FieldErrors = Vec<(&'static str, Vec<String>)>;
 
 /// `UserController::index`: behind `auth`, `authorize('manage', User::class)`, then
 /// `UserResource::collection()` of every user of the signed-in user's organization.
@@ -63,6 +86,382 @@ pub async fn index(
     }
 
     Ok(php_json_response(StatusCode::OK, &Value::Array(resources)))
+}
+
+/// The fields of the query string, which `$request->input()` falls back to.
+#[laravel::query]
+struct UserQuery {
+    name: Option<Value>,
+    email: Option<Value>,
+    password: Option<Value>,
+    role: Option<Value>,
+}
+
+/// `UserStoreRequest`'s input, without the password's trimming `wrapped_input` does.
+struct UserInput {
+    name: Value,
+    email: Value,
+    password: Value,
+    role: Value,
+}
+
+impl UserInput {
+    async fn read(request: &Request) -> laravel::Result<Self> {
+        let mut body: Map<String, Value> = request.parse()?;
+        let query: UserQuery = request.query().await?;
+        let mut input = |field: &str, fallback: Option<Value>| {
+            body.remove(field).or(fallback).unwrap_or_default()
+        };
+
+        Ok(Self {
+            name: input("name", query.name),
+            email: input("email", query.email),
+            password: input("password", query.password),
+            role: input("role", query.role),
+        })
+    }
+}
+
+/// `UserController::store` behind `auth`: `UserStoreRequest` validates before
+/// `authorize('manage', User::class)`. The request never carries an avatar to
+/// `UserService::createUser()`, so no image is stored.
+pub async fn store(
+    koel: Section<KoelGlobals>,
+    profile: Section<ProfileConfig>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(current_user_id) = guards::user_id(&request).await? else {
+        return Ok(unauthenticated());
+    };
+
+    let input = UserInput::read(&request).await?;
+    let role = match &input.role {
+        role if is_blank(role) => None,
+        Value::String(role) if ROLES.contains(&role.as_str()) => Some(role.as_str()),
+        // `Role::from()` throws in the rules that follow `Rule::enum()`, which doesn't stop them.
+        _ => return Ok(server_error()),
+    };
+    let errors = store_errors(&input, role, current_user_id).await?;
+    let (Some(role), Some(email), Some(password), true) = (
+        role,
+        input.email.as_str(),
+        input.password.as_str(),
+        errors.is_empty(),
+    ) else {
+        return Ok(validation_failed(errors));
+    };
+
+    if !users::has_permission_to(current_user_id, MANAGE_USERS).await? {
+        return Ok(exception_response(
+            StatusCode::FORBIDDEN,
+            "This action is unauthorized.",
+        ));
+    }
+    let Some(name) = string_argument(&input.name) else {
+        return Ok(server_error());
+    };
+
+    let audit = AuditContext {
+        user_id: Some(current_user_id),
+        url: request.full_url(),
+        ip_address: request.ip().to_string(),
+        user_agent: Some(request.header("user-agent").unwrap_or_default().to_owned()),
+    };
+    let user = match create_user(&name, email, password, role, &audit).await {
+        Ok(user) => user,
+        Err(error) => {
+            laravel::report(error);
+            return Ok(server_error());
+        }
+    };
+
+    // The new user is in the current user's organization, with a role the validation has checked
+    // they can manage.
+    let resource = other_user_resource(user, role.to_owned(), true, &koel, &profile);
+    Ok(php_json_response(StatusCode::CREATED, &resource))
+}
+
+/// `UserService::createUser()`, without a transaction, as in PHP.
+async fn create_user(
+    name: &str,
+    email: &str,
+    password: &str,
+    role: &str,
+    audit: &AuditContext,
+) -> laravel::Result<OrganizationUser> {
+    let organization = organization::current(audit.user_id).await?;
+    let new_user = NewUser {
+        name,
+        email,
+        // PHP's bcrypt ignores the bytes after the 72nd, where `make()` refuses them. When a
+        // character straddles that limit the password is left whole, and refused, since no `str`
+        // gives the hash PHP would store.
+        plain_text_password: password.get(..MAX_PASSWORD_BYTES).unwrap_or(password),
+        organization_id: &organization.id,
+    };
+    let id = users::create(&new_user, audit).await?;
+    organization::claim_ownership(&organization, id).await?;
+    users::sync_role(id, role).await?;
+
+    Ok(OrganizationUser {
+        id,
+        public_id: users::public_id(id).await?,
+        name: name.to_owned(),
+        email: email.to_owned(),
+        avatar: None,
+        invitation_token: None,
+        sso_provider: None,
+        sso_id: None,
+    })
+}
+
+/// `UserStoreRequest::rules()`, for a missing or known role.
+async fn store_errors(
+    input: &UserInput,
+    role: Option<&str>,
+    current_user_id: i64,
+) -> laravel::Result<FieldErrors> {
+    let name_errors = if is_blank(&input.name) {
+        vec!["The name field is required.".to_owned()]
+    } else {
+        Vec::new()
+    };
+
+    let mut errors = vec![
+        ("name", name_errors),
+        ("email", email_errors(&input.email).await?),
+        ("password", password_errors(&input.password).await?),
+        ("role", role_errors(role, current_user_id).await?),
+    ];
+    errors.retain(|(_, messages)| !messages.is_empty());
+    Ok(errors)
+}
+
+/// `required`, `email`, then `unique:users`, each failure stopping the next rule.
+async fn email_errors(email: &Value) -> laravel::Result<Vec<String>> {
+    if is_blank(email) {
+        return Ok(vec!["The email field is required.".to_owned()]);
+    }
+
+    let email = match email.as_str() {
+        Some(email) if valid_email(email).await? => email,
+        _ => return Ok(vec!["The email must be a valid email address.".to_owned()]),
+    };
+    if users::taken_emails(&[email]).await?.is_empty() {
+        Ok(Vec::new())
+    } else {
+        Ok(vec!["The email has already been taken.".to_owned()])
+    }
+}
+
+async fn valid_email(email: &str) -> laravel::Result<bool> {
+    let input = Map::from_iter([("email".to_owned(), Value::from(email))]);
+
+    match Rules::new()
+        .field("email", [Rule::email()])
+        .validate(&input)
+        .await
+    {
+        Ok(()) => Ok(true),
+        Err(ValidationError::Invalid(_)) => Ok(false),
+        Err(ValidationError::Failed(error)) => Err(error),
+    }
+}
+
+/// `required`, which stops the rules that follow, then `Password::defaults()` of
+/// `AuthServiceProvider`: `min(6)`, and in production
+/// `min(10)->letters()->numbers()->symbols()->uncompromised()`.
+async fn password_errors(password: &Value) -> laravel::Result<Vec<String>> {
+    if is_blank(password) {
+        return Ok(vec!["The password field is required.".to_owned()]);
+    }
+
+    let is_production = laravel::config().app.env.is_production();
+    let min = if is_production { 10 } else { 6 };
+    let mut errors = Vec::new();
+    if !password.is_string() {
+        errors.push("The password must be a string.".to_owned());
+    }
+    if php_size(password) < min {
+        errors.push(format!("The password must be at least {min} characters."));
+    }
+
+    let Some(password) = password.as_str().filter(|_| is_production) else {
+        return Ok(errors);
+    };
+    for (pattern, required) in [
+        (r"\p{L}", "letter"),
+        (r"\p{Z}|\p{S}|\p{P}", "symbol"),
+        (r"\p{N}", "number"),
+    ] {
+        if !regex_matches(pattern, password).await? {
+            errors.push(format!(
+                "The password field must contain at least one {required}."
+            ));
+        }
+    }
+    if errors.is_empty() && is_compromised(password).await {
+        errors.push(
+            "The given password has appeared in a data leak. Please choose a different password."
+                .to_owned(),
+        );
+    }
+
+    Ok(errors)
+}
+
+/// `NotPwnedVerifier`: only the first five characters of the SHA-1 are sent, and a password passes
+/// when the API doesn't answer.
+async fn is_compromised(password: &str) -> bool {
+    let hash = sha1_hex(password).to_uppercase();
+    let (prefix, suffix) = hash.split_at(5);
+
+    let response = client::get(format!("{PWNED_PASSWORDS_API}/{prefix}"))
+        .header("Add-Padding", "true")
+        .timeout(Duration::from_secs(30))
+        .await;
+    let response = match response {
+        Ok(response) if response.successful() => response,
+        Ok(_) => return false,
+        Err(error) => {
+            laravel::report(error);
+            return false;
+        }
+    };
+
+    response.text().lines().any(|line| {
+        line.trim().split_once(':').is_some_and(|(leaked, count)| {
+            leaked == suffix && count.parse::<u64>().is_ok_and(|count| count > 0)
+        })
+    })
+}
+
+/// `ValidatesRole::roleRule()` for a missing or known role: `AvailableRole` and
+/// `UserCanManageRole` add up.
+async fn role_errors(role: Option<&str>, current_user_id: i64) -> laravel::Result<Vec<String>> {
+    let Some(role) = role else {
+        return Ok(vec!["The role field is required.".to_owned()]);
+    };
+
+    let mut errors = Vec::new();
+    if !COMMUNITY_ROLES.contains(&role) && !is_plus().await? {
+        errors.push(format!("Invalid role {role}."));
+    }
+    let current_role = users::role(current_user_id).await?;
+    if users::role_level(&current_role) < users::role_level(role) {
+        errors.push(format!(
+            "The role {role} is not manageable by the current user's role {current_role}."
+        ));
+    }
+    Ok(errors)
+}
+
+/// `LicenseService::isPlus()`, as `activate_license` checks it: whether the latest license is
+/// valid, asking the license API when its status is not cached.
+async fn is_plus() -> laravel::Result<bool> {
+    let Some(license) = license::latest().await? else {
+        return Ok(false);
+    };
+    if let Some(is_valid) = license::cached_status(license.id).await? {
+        return Ok(is_valid);
+    }
+
+    let Ok(serialized_key) = license.decrypt_key() else {
+        license::cache_status(license.id, false, STATUS_CACHE_TTL).await?;
+        return Ok(false);
+    };
+    let (key, instance_id) = match license.credentials(&serialized_key) {
+        Ok(credentials) => credentials,
+        Err(error) => {
+            laravel::report(error);
+            return Ok(false);
+        }
+    };
+
+    let validation = client::post(VALIDATE_LICENSE_URL)
+        .header("accept", "application/json")
+        .form([
+            ("license_key", key.as_str()),
+            ("instance_id", instance_id.as_str()),
+        ])
+        .ensure_successful()
+        .await;
+    let response = match validation {
+        Ok(response) => response,
+        Err(client::Error::Status(response)) if matches!(response.status().as_u16(), 400 | 404) => {
+            license::cache_status(license.id, false, STATUS_CACHE_TTL).await?;
+            return Ok(false);
+        }
+        Err(error) => {
+            laravel::report(error);
+            license::cache_status(license.id, false, UNKNOWN_STATUS_CACHE_TTL).await?;
+            return Ok(false);
+        }
+    };
+
+    match store_validated(&response).await {
+        Ok(license_id) => {
+            license::cache_status(license_id, true, STATUS_CACHE_TTL).await?;
+            Ok(true)
+        }
+        Err(error) => {
+            laravel::report(error);
+            Ok(false)
+        }
+    }
+}
+
+async fn store_validated(response: &client::Response) -> laravel::Result<i64> {
+    license::update_or_create(&response.json()?).await
+}
+
+/// What `required` refuses.
+fn is_blank(value: &Value) -> bool {
+    let is_php_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\0' | '\x0B');
+    match value {
+        Value::Null => true,
+        Value::String(string) => string.chars().all(is_php_space),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+/// A value passed to a `string` parameter without strict types, `None` for a `TypeError`.
+fn string_argument(value: &Value) -> Option<String> {
+    match value {
+        Value::String(string) => Some(string.clone()),
+        Value::Number(number) => Some(php_number_string(number)),
+        Value::Bool(true) => Some("1".to_owned()),
+        Value::Bool(false) => Some(String::new()),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    }
+}
+
+/// Laravel's `ValidationException` rendered as JSON.
+fn validation_failed(errors: FieldErrors) -> Response {
+    let mut messages = errors.iter().flat_map(|(_, messages)| messages);
+    let first = messages.next().cloned().unwrap_or_default();
+    let message = match messages.count() {
+        0 => first,
+        1 => format!("{first} (and 1 more error)"),
+        others => format!("{first} (and {others} more errors)"),
+    };
+
+    let errors = errors
+        .into_iter()
+        .map(|(field, messages)| (field.to_owned(), Value::from(messages)))
+        .collect();
+    let body = Map::from_iter([
+        ("message".to_owned(), Value::from(message)),
+        ("errors".to_owned(), Value::Object(errors)),
+    ]);
+    php_json_response(StatusCode::UNPROCESSABLE_ENTITY, &Value::Object(body))
+}
+
+/// Laravel's non-debug JSON for an unexpected exception.
+fn server_error() -> Response {
+    exception_response(StatusCode::INTERNAL_SERVER_ERROR, "Server Error")
 }
 
 /// `config('koel.storage_driver')` and `config('koel.backup_on_delete')`.

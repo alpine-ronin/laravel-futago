@@ -1,5 +1,9 @@
+use std::time::Duration;
+
 use laravel::db::{self, values};
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use serde_json::{Value, json};
 
 /// User 1's Sanctum token, as `app::testing::seed_sanctum_token(1)` stores it.
 const TOKEN_USER_1: &str = "Bearer 1|futago-1";
@@ -650,6 +654,264 @@ async fn destroy_hands_over_the_scanned_library_and_removes_everything_else(app:
             r#"{"id":"station-2","user_id":2,"name":"FM","url":"https:\/\/fm.test\/2","#,
             r#""logo":"logo.webp","description":null,"is_public":false,"homepage_url":null}"#,
         )],
+    );
+}
+
+const SERVER_ERROR: &str = "{\n    \"message\": \"Server Error\"\n}";
+
+/// `seed_admin()` and `seed_other_users()`, whose ids the sequence doesn't know of.
+async fn seed_organization() {
+    seed_admin().await;
+    seed_other_users().await;
+    db::query!("ALTER SEQUENCE users_id_seq RESTART WITH 100")
+        .update()
+        .await
+        .unwrap();
+    db::table("roles")
+        .insert([
+            values! { id: 2, name: "manager", guard_name: "web" },
+            values! { id: 3, name: "user", guard_name: "web" },
+        ])
+        .await
+        .unwrap();
+}
+
+fn new_user() -> Value {
+    json!({
+        "name": " Zoé / Foo ",
+        "email": " bar@baz.com ",
+        "password": " secret ",
+        "role": "admin",
+    })
+}
+
+async fn store(app: &Application, token: &str, body: &Value) -> TestResponse {
+    app.post("/api/user")
+        .header("Host", HOST)
+        .header("User-Agent", "Futago")
+        .header("Authorization", token)
+        .json(body)
+        .await
+}
+
+async fn assert_nobody_created() {
+    assert_eq!(select_strings!("SELECT name FROM users").len(), 6);
+    assert!(select_strings!("SELECT event FROM audits").is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn store_creates_the_user_with_its_role_and_audits_it(app: Application) {
+    seed_organization().await;
+
+    let response = store(&app, TOKEN_USER_1, &new_user()).await;
+
+    response
+        .assert_status(201)
+        .assert_header("content-type", "application/json");
+    let public_id = select_strings!("SELECT public_id FROM users WHERE id = 100").remove(0);
+    let body: Value = serde_json::from_str(&response.text()).unwrap();
+    let avatar = body["avatar"].as_str().unwrap().replace('/', "\\/");
+    assert!(avatar.starts_with("https:\\/\\/www.gravatar.com\\/avatar\\/"));
+    assert_eq!(
+        response.text(),
+        format!(
+            "{{\"type\":\"users\",\"id\":\"{public_id}\",\"name\":\"Zo\\u00e9 \\/ Foo\",\
+             \"email\":\"bar@baz.com\",\"avatar\":\"{avatar}\",\"is_prospect\":false,\
+             \"sso_provider\":null,\"sso_id\":null,\"is_admin\":true,\"role\":\"admin\",\
+             \"permissions\":{{\"edit\":true,\"delete\":true}}}}"
+        ),
+    );
+
+    assert_eq!(
+        select_strings!(
+            "SELECT concat_ws('|', name, email, organization_id, avatar) FROM users WHERE id = 100"
+        ),
+        [format!("Zoé / Foo|bar@baz.com|{ORGANIZATION_ID}")],
+    );
+    let password = select_strings!("SELECT password FROM users WHERE id = 100").remove(0);
+    assert!(laravel::hash::check(" secret ", password).await);
+    assert_eq!(
+        select_strings!("SELECT role_id::text FROM model_has_roles WHERE model_id = 100"),
+        ["1"],
+    );
+    assert_eq!(
+        select_strings!("SELECT owner_id::text FROM organizations"),
+        ["100"],
+    );
+
+    assert_eq!(
+        select_strings!(
+            "SELECT concat_ws(' ', event, auditable_type, auditable_id, user_id, url, user_agent, \
+             old_values) FROM audits"
+        ),
+        [format!(
+            "created App\\Models\\User 100 1 http://{HOST}/api/user Futago []"
+        )],
+    );
+    let audited = select_strings!("SELECT new_values FROM audits").remove(0);
+    assert!(audited.starts_with(&format!(
+        "{{\"name\":\"Zo\\u00e9 \\/ Foo\",\"email\":\"bar@baz.com\",\"avatar\":null,\
+         \"sso_id\":null,\"sso_provider\":null,\"organization_id\":\"{ORGANIZATION_ID}\",\
+         \"public_id\":\"{public_id}\",\"subsonic_api_key\":"
+    )));
+    assert!(!audited.contains("password"));
+}
+
+#[laravel::test(app = create)]
+async fn store_reads_a_form_and_keeps_the_organizations_owner(app: Application) {
+    seed_organization().await;
+    db::query!("UPDATE organizations SET owner_id = 1")
+        .update()
+        .await
+        .unwrap();
+    // PHP's bcrypt ignores what follows the 72nd byte.
+    let password = "a".repeat(80);
+
+    let response = app
+        .post("/api/user?role=user")
+        .header("Host", HOST)
+        .header("Authorization", TOKEN_USER_1)
+        .form([
+            ("name", "12"),
+            ("email", "bar@baz.com"),
+            ("password", password.as_str()),
+        ])
+        .await;
+
+    response.assert_status(201);
+    let body: Value = serde_json::from_str(&response.text()).unwrap();
+    assert_eq!(body["name"], "12");
+    assert_eq!(body["role"], "user");
+    assert_eq!(body["is_admin"], false);
+    let hash = select_strings!("SELECT password FROM users WHERE id = 100").remove(0);
+    assert!(laravel::hash::check(&password[..72], hash).await);
+    assert_eq!(
+        select_strings!("SELECT owner_id::text FROM organizations"),
+        ["1"],
+    );
+}
+
+#[laravel::test(app = create)]
+async fn store_answers_guests_and_forged_tokens_with_401(app: Application) {
+    seed_organization().await;
+
+    for request in [
+        app.post("/api/user"),
+        app.post("/api/user")
+            .header("Authorization", "Bearer 1|futago-2"),
+    ] {
+        let response = request.header("Host", HOST).json(new_user()).await;
+
+        response
+            .assert_status(401)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), r#"{"error":"Unauthenticated."}"#);
+    }
+    assert_nobody_created().await;
+}
+
+#[laravel::test(app = create)]
+async fn store_validates_before_it_authorizes(app: Application) {
+    seed_organization().await;
+    app::testing::seed_sanctum_token(2).await.unwrap();
+
+    for (token, body, expected) in [
+        (
+            TOKEN_USER_2,
+            json!({}),
+            r#"{"message":"The name field is required. (and 3 more errors)","errors":{"name":["The name field is required."],"email":["The email field is required."],"password":["The password field is required."],"role":["The role field is required."]}}"#,
+        ),
+        (
+            TOKEN_USER_1,
+            json!({ "name": " ", "email": "foo", "password": "   ", "role": "" }),
+            r#"{"message":"The name field is required. (and 3 more errors)","errors":{"name":["The name field is required."],"email":["The email must be a valid email address."],"password":["The password field is required."],"role":["The role field is required."]}}"#,
+        ),
+        (
+            TOKEN_USER_1,
+            json!({ "name": "Foo", "email": ["bar@baz.com"], "password": 12, "role": "manager" }),
+            r#"{"message":"The email must be a valid email address. (and 3 more errors)","errors":{"email":["The email must be a valid email address."],"password":["The password must be a string.","The password must be at least 6 characters."],"role":["Invalid role manager."]}}"#,
+        ),
+        (
+            TOKEN_USER_2,
+            json!({ "name": "Foo", "email": "admin@koel.test", "password": "secret", "role": "admin" }),
+            r#"{"message":"The email has already been taken. (and 1 more error)","errors":{"email":["The email has already been taken."],"role":["The role admin is not manageable by the current user's role user."]}}"#,
+        ),
+    ] {
+        let response = store(&app, token, &body).await;
+
+        response
+            .assert_status(422)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), expected, "{body}");
+    }
+    assert_nobody_created().await;
+}
+
+#[laravel::test(app = create)]
+async fn store_refuses_a_user_who_cannot_manage_users(app: Application) {
+    seed_organization().await;
+    app::testing::seed_sanctum_token(2).await.unwrap();
+    let mut body = new_user();
+    body["role"] = json!("user");
+
+    // PHP authorizes before the name's `TypeError`.
+    for name in [json!("Foo"), json!(["Foo"])] {
+        body["name"] = name;
+        let response = store(&app, TOKEN_USER_2, &body).await;
+
+        response
+            .assert_status(403)
+            .assert_header("content-type", "application/json");
+        assert_eq!(
+            response.text(),
+            "{\n    \"message\": \"This action is unauthorized.\"\n}",
+        );
+    }
+    assert_nobody_created().await;
+}
+
+#[laravel::test(app = create)]
+async fn store_fails_like_php_on_input_its_rules_let_through(app: Application) {
+    seed_organization().await;
+
+    for (field, value) in [
+        ("role", json!("owner")),
+        ("role", json!(["admin"])),
+        ("name", json!(["Foo"])),
+    ] {
+        let mut body = new_user();
+        body[field] = value;
+        let response = store(&app, TOKEN_USER_1, &body).await;
+
+        response
+            .assert_status(500)
+            .assert_header("content-type", "application/json");
+        assert_eq!(response.text(), SERVER_ERROR, "{body}");
+    }
+    assert_nobody_created().await;
+}
+
+#[laravel::test(app = create)]
+async fn store_accepts_every_role_on_plus(app: Application) {
+    seed_organization().await;
+    db::table("licenses")
+        .insert(values! { id: 100, key: "unread", hash: "hash", instance: "{}", meta: "{}" })
+        .await
+        .unwrap();
+    app::models::license::cache_status(100, true, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let mut body = new_user();
+    body["role"] = json!("manager");
+
+    let response = store(&app, TOKEN_USER_1, &body).await;
+
+    response.assert_status(201);
+    let created: Value = serde_json::from_str(&response.text()).unwrap();
+    assert_eq!(created["role"], "manager");
+    assert_eq!(
+        select_strings!("SELECT role_id::text FROM model_has_roles WHERE model_id = 100"),
+        ["2"],
     );
 }
 

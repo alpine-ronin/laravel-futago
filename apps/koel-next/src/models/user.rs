@@ -526,7 +526,7 @@ pub async fn create(user: &NewUser<'_>, audit: &AuditContext) -> laravel::Result
         return Err(laravel::Error::msg("the users insert returned no id"));
     };
 
-    let new_values = php_json_object(&[
+    let new_values = audited_values([
         ("name", serde_json::Value::from(name)),
         ("email", serde_json::Value::from(email)),
         ("avatar", serde_json::Value::Null),
@@ -1712,16 +1712,6 @@ pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     outer.update(&outer_pad);
     outer.update(inner.finalize());
     outer.finalize().into()
-}
-
-/// PHP's `json_encode()` of an associative array: keys in order, `/` escaped as `\/`.
-fn php_json_object(entries: &[(&str, serde_json::Value)]) -> String {
-    let body = entries
-        .iter()
-        .map(|(key, value)| format!("{}:{value}", serde_json::Value::from(*key)))
-        .collect::<Vec<_>>()
-        .join(",");
-    format!("{{{body}}}").replace('/', "\\/")
 }
 
 #[cfg(test)]
