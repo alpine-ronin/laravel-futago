@@ -82,6 +82,7 @@ pub fn routes(route: &mut Router) {
         regenerate_recovery_codes::store,
     );
     route.patch("/me/preferences", update_user_preference::update);
+    route.post("/me/equalizer-presets", equalizer_preset::store);
     route.delete("/me/equalizer-presets/{id}", equalizer_preset::destroy);
     route.get("/me/passkeys", passkey::index);
     route.post("/me/passkeys", passkey::store);
