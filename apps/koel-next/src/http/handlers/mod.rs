@@ -1,3 +1,4 @@
+pub mod accept_playlist_collaboration_invite;
 pub mod activate_license;
 pub mod album;
 pub mod album_songs;

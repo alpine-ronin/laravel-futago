@@ -1,5 +1,10 @@
 use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::Path;
 
+use futago_laravel::legacy_rate_limiter::sha1_hex;
+use futago_laravel::legacy_session;
 use laravel::db;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value};
@@ -509,6 +514,71 @@ pub async fn delete(playlist: &Playlist, audit: &AuditContext) -> laravel::Resul
     Ok(())
 }
 
+/// `$playlist->users()->attach($user, ['role' => 'collaborator'])`.
+pub async fn add_collaborator(playlist_id: &str, user_id: i64) -> laravel::Result<()> {
+    let seconds = laravel::now().timestamp().as_second();
+    db::query!(
+        "INSERT INTO playlist_user (playlist_id, user_id, role, created_at, updated_at) \
+         VALUES ({playlist_id}, {user_id}, 'collaborator', \
+         to_timestamp({seconds}) AT TIME ZONE 'UTC', to_timestamp({seconds}) AT TIME ZONE 'UTC')"
+    )
+    .update()
+    .await?;
+
+    Ok(())
+}
+
+/// The `MakePlaylistSongsPublic` listener, i.e. `PlaylistService::makePlaylistContentPublic()`:
+/// publishes the owner's private songs in the playlist, then invalidates the library summaries.
+pub async fn make_content_public(playlist_id: &str, owner_id: i64) -> laravel::Result<()> {
+    let seconds = laravel::now().timestamp().as_second();
+    db::query!(
+        "UPDATE songs SET is_public = true, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' \
+         WHERE owner_id = {owner_id} AND is_public = false \
+         AND id IN (SELECT song_id FROM playlist_song WHERE playlist_id = {playlist_id})"
+    )
+    .update()
+    .await?;
+
+    mark_legacy_library_changed().await
+}
+
+/// `LibrarySummaryService::markLibraryChanged()` in the PHP app's file cache: only that app caches
+/// library summaries. The key is `cache_key('library changed at')`, an MD5 PostgreSQL computes.
+async fn mark_legacy_library_changed() -> laravel::Result<()> {
+    let Some(config) = legacy_session::config() else {
+        return Ok(());
+    };
+    let key = db::query!("SELECT md5('koel-hash:library changed at')")
+        .select_one_as::<String>()
+        .await?
+        .unwrap_or_default();
+    let changed_at = laravel::now().timestamp().as_microsecond();
+    if let Err(error) = cache_forever(&config.cache(), &key, changed_at) {
+        laravel::report(error);
+    }
+
+    Ok(())
+}
+
+/// `Cache::forever()` on the PHP app's `file` store: the furthest 10-digit expiry, then the
+/// serialized value.
+fn cache_forever(directory: &Path, key: &str, value: i64) -> std::io::Result<()> {
+    let hash = sha1_hex(key);
+    let directory = directory.join(&hash[..2]).join(&hash[2..4]);
+    std::fs::create_dir_all(&directory)?;
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(hash))?;
+    file.lock()?;
+    file.set_len(0)?;
+    file.write_all(format!("9999999999i:{value};").as_bytes())
+}
+
 /// Each playlist's `owner`, from the eager-loaded `users` relation, keyed by playlist id.
 pub async fn owners(playlist_ids: &[String]) -> laravel::Result<HashMap<String, Owner>> {
     if playlist_ids.is_empty() {
@@ -556,4 +626,21 @@ pub async fn folder_ids_of_user(
         folder_ids.entry(row.playlist_id).or_insert(row.folder_id);
     }
     Ok(folder_ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_forever_replaces_the_entry_of_phps_file_store() {
+        let directory = std::env::temp_dir().join(format!("koel-cache-{}", laravel::str::uuid()));
+        for value in [1_234_567, 89] {
+            cache_forever(&directory, "abc", value).unwrap();
+        }
+
+        let entry = directory.join("a9/99/a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(std::fs::read_to_string(entry).unwrap(), "9999999999i:89;");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }
