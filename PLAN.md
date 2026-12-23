@@ -213,6 +213,17 @@ and measures how many routes reach parity with no hand edit.
   Next action: rerun the 21 routes from `POST /api/me` (about `$32`, the user's yes first) with a runner that also
   stops on a `blocked` result at `$0`; then fresh `env up`, replay with `--allow-writes`, `futago score`.
 
+- Handoff (2026-12-23, group 3 batch 4 rerun, replay): on the user's choice, the rerun stayed within the `$17.73`
+  left of the batch cap: 8 routes run, 6 ready and committed unedited (`POST /api/me` to `POST /api/invitations/accept`,
+  last commit `96148f5`), `PUT /api/me/password` `blocked` (`$2.65`, agent reported done: tool gap 8 likely),
+  `POST /api/me/two-factor-challenge` cut by the cap (`$0.43`). Batch 4: 21 of 36 ready, spend `$56.23` (cap `$56`,
+  `$0.23` overrun); plan total about `$164.20` of `$290`. Held-out replay (fresh `env up`, `--allow-writes`): `futago
+  score` **`255/645` (`39.5 %`)**, coverage `590/784`, 30 upstream failures. Freeze held, tree clean. Runner now stops
+  on a `blocked` result at `$0`; remember `LC_ALL=C` for any ledger sum. Group 3 left: 13 routes never run (from `POST
+  /api/me/passkeys/registration-options`) plus the cap-cut `POST /api/me/two-factor-challenge`, about `$35` at
+  `$2.50` per route. Next action: the user's yes and cap for those 14 (and whether to retry `PUT /api/me/password`),
+  then run, replay and score.
+
 ## Step 5: Result
 - Goal: say how unattended the pipeline is, and what Plan 6 should fix.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` on the fourth app; Ping CRM
