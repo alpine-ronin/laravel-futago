@@ -382,6 +382,54 @@ pub async fn reset_password(
     insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
 }
 
+/// The user who logs in with a password.
+#[derive(db::FromRow)]
+pub struct LoginUser {
+    pub id: i64,
+    pub password: Option<String>,
+    /// `User::hasTwoFactorEnabled()`.
+    pub has_two_factor: bool,
+    pub is_pending_deletion: bool,
+    /// `EmailChangeService::latestRequestCacheKey()`, an MD5 PostgreSQL computes.
+    pub latest_email_change_cache_key: String,
+}
+
+/// `UserRepository::findFirstWhere('email', $email)`.
+pub async fn find_for_login(email: &str) -> laravel::Result<Option<LoginUser>> {
+    db::query!(
+        "SELECT id::bigint AS id, password, \
+         two_factor_confirmed_at IS NOT NULL AS has_two_factor, \
+         deletion_requested_at IS NOT NULL AS is_pending_deletion, \
+         md5('koel-hash:latest email change request.' || id) AS latest_email_change_cache_key \
+         FROM users WHERE email = {email} LIMIT 1"
+    )
+    .select_one_as::<LoginUser>()
+    .await
+}
+
+/// `$user->password = $password; $user->save()`, then the `updated` audit, which
+/// `User::$auditExclude` leaves empty.
+pub async fn save_password(
+    user_id: i64,
+    hashed_password: &str,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let seconds = laravel::now().timestamp().as_second();
+    db::query!(
+        "UPDATE users SET password = {hashed_password}, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {user_id}"
+    )
+    .update()
+    .await?;
+
+    let entry = AuditEntry {
+        auditable_id: user_id.to_string(),
+        old_values: "[]".to_owned(),
+        new_values: "[]".to_owned(),
+    };
+    insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
+}
+
 /// `TokenManager::destroyTokens()`.
 pub async fn destroy_tokens(user_id: i64) -> laravel::Result<()> {
     db::query!(
