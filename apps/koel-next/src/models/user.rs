@@ -458,6 +458,67 @@ pub struct TwoFactor {
     recovery_codes: Option<String>,
 }
 
+impl TwoFactor {
+    /// `$user->two_factor_secret`.
+    pub fn secret(&self) -> laravel::Result<Option<String>> {
+        match self.secret.as_deref() {
+            Some(secret) => Ok(Some(laravel::crypt::decrypt_string(secret)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// `$user->two_factor_recovery_codes ?? []`: null and invalid JSON are no codes; another
+    /// scalar fails, as `array_search()` does on it.
+    pub fn recovery_codes(&self) -> laravel::Result<Vec<Value>> {
+        let Some(stored) = self.recovery_codes.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let decrypted = laravel::crypt::decrypt_string(stored)?;
+        match serde_json::from_str(&decrypted).unwrap_or(Value::Null) {
+            Value::Null => Ok(Vec::new()),
+            Value::Array(codes) => Ok(codes),
+            Value::Object(codes) => Ok(codes.into_iter().map(|(_, code)| code).collect()),
+            _ => Err(laravel::Error::msg(
+                "The stored two-factor recovery codes are not an array.",
+            )),
+        }
+    }
+}
+
+/// `$user->two_factor_recovery_codes = $codes; $user->save()`: stored `encrypted:array`, then the
+/// `updated` audit. `stored` follows, so that it can be saved again.
+pub async fn save_recovery_codes(
+    user_id: i64,
+    stored: &mut TwoFactor,
+    codes: Value,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    // Eloquent decrypts the stored codes to compare them with the new ones, so unreadable ones
+    // fail the save, unless previous keys are configured.
+    if laravel::config().app.previous_keys.is_empty()
+        && let Some(stored) = stored.recovery_codes.as_deref()
+    {
+        laravel::crypt::decrypt_string(stored)?;
+    }
+
+    let encrypted = laravel::crypt::encrypt_string(&php_json_encode(&codes))?;
+    let seconds = laravel::now().timestamp().as_second();
+    db::query!(
+        "UPDATE users SET two_factor_recovery_codes = {encrypted}, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {user_id}"
+    )
+    .update()
+    .await?;
+
+    let previous = stored.recovery_codes.replace(encrypted.clone());
+    let entry = AuditEntry {
+        auditable_id: user_id.to_string(),
+        old_values: audited_values([("two_factor_recovery_codes", Value::from(previous))]),
+        new_values: audited_values([("two_factor_recovery_codes", Value::from(encrypted))]),
+    };
+    insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
+}
+
 /// The user's two-factor state, `None` when the user no longer exists.
 pub async fn two_factor(user_id: i64) -> laravel::Result<Option<TwoFactor>> {
     db::query!(
