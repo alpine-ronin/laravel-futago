@@ -532,9 +532,11 @@ pub async fn save_preferences(
 /// A user's two-factor state, its secrets as stored.
 #[derive(db::FromRow)]
 pub struct TwoFactor {
+    pub name: String,
     pub email: String,
     /// `User::hasTwoFactorEnabled()`.
     pub confirmed: bool,
+    confirmed_at: Option<String>,
     secret: Option<String>,
     recovery_codes: Option<String>,
 }
@@ -603,9 +605,9 @@ pub async fn save_recovery_codes(
 /// The user's two-factor state, `None` when the user no longer exists.
 pub async fn two_factor(user_id: i64) -> laravel::Result<Option<TwoFactor>> {
     db::query!(
-        "SELECT email, two_factor_confirmed_at IS NOT NULL AS confirmed, \
-         two_factor_secret AS secret, two_factor_recovery_codes AS recovery_codes \
-         FROM users WHERE id = {user_id}"
+        "SELECT name, email, two_factor_confirmed_at IS NOT NULL AS confirmed, \
+         two_factor_confirmed_at::text AS confirmed_at, two_factor_secret AS secret, \
+         two_factor_recovery_codes AS recovery_codes FROM users WHERE id = {user_id}"
     )
     .select_one_as::<TwoFactor>()
     .await
@@ -643,6 +645,46 @@ pub async fn enroll_two_factor(
     let entry = AuditEntry {
         auditable_id: user_id.to_string(),
         old_values,
+        new_values,
+    };
+    insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
+}
+
+/// `TwoFactorAuthenticator::disable()` before its notice: clears the two-factor columns, then the
+/// `updated` audit of those that were set.
+pub async fn disable_two_factor(
+    user_id: i64,
+    stored: &TwoFactor,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let cleared: Vec<(String, Value)> = [
+        ("two_factor_secret", &stored.secret),
+        ("two_factor_recovery_codes", &stored.recovery_codes),
+        ("two_factor_confirmed_at", &stored.confirmed_at),
+    ]
+    .into_iter()
+    .filter_map(|(column, value)| Some((column.to_owned(), Value::from(value.as_deref()?))))
+    .collect();
+    if cleared.is_empty() {
+        return Ok(());
+    }
+
+    let seconds = laravel::now().timestamp().as_second();
+    db::query!(
+        "UPDATE users SET two_factor_secret = NULL, two_factor_recovery_codes = NULL, \
+         two_factor_confirmed_at = NULL, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {user_id}"
+    )
+    .update()
+    .await?;
+
+    let nulls = cleared
+        .iter()
+        .map(|(column, _)| (column.clone(), Value::Null));
+    let new_values = php_json_encode(&Value::Object(nulls.collect()));
+    let entry = AuditEntry {
+        auditable_id: user_id.to_string(),
+        old_values: php_json_encode(&Value::Object(cleared.into_iter().collect())),
         new_values,
     };
     insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await

@@ -5,8 +5,8 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     accept_playlist_collaboration_invite, activate_license, album, album_songs, api, artist,
     artist_albums, artist_songs, confirm_email_change, confirmation_options,
-    create_playlist_collaboration_token, disconnect_from_lastfm, embed, enroll, excerpt_search,
-    fetch_demo_credits, fetch_duplicate_uploads, fetch_subfolders, forgot_password,
+    create_playlist_collaboration_token, disable, disconnect_from_lastfm, embed, enroll,
+    excerpt_search, fetch_demo_credits, fetch_duplicate_uploads, fetch_subfolders, forgot_password,
     get_lastfm_authorization_url, log_out_other_sessions, logout, move_favorite_songs, passkey,
     playlist, playlist_collaborator, playlist_folder, playlist_folder_playlist,
     playlist_folder_playlists, playlist_songs, presign_upload, profile, queue_state, radio_station,
@@ -67,6 +67,7 @@ pub fn routes(route: &mut Router) {
     route.get("/users", user::index);
     route.delete("/users/{user}", user::destroy);
     route.post("/me/two-factor", enroll::store);
+    route.delete("/me/two-factor", disable::destroy);
     route.post(
         "/me/two-factor/recovery-codes",
         regenerate_recovery_codes::store,
