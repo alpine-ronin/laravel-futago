@@ -17,10 +17,10 @@ const MORPH_TYPE: &str = "playlist";
 const USER_MORPH_TYPE: &str = "App\\Models\\User";
 
 /// `SmartPlaylistLimitUnit` values.
-const LIMIT_UNITS: &[&str] = &["songs", "minutes", "hours"];
+pub const LIMIT_UNITS: &[&str] = &["songs", "minutes", "hours"];
 
 /// `SmartPlaylistOrder` values.
-const ORDERS: &[&str] = &[
+pub const ORDERS: &[&str] = &[
     "random",
     "most_played",
     "least_played",
@@ -66,7 +66,7 @@ const RULE_OPERATORS: &[&str] = &[
 ];
 
 /// The columns `PlaylistResource` reads from `playlists`.
-#[derive(db::FromRow)]
+#[derive(Clone, db::FromRow)]
 pub struct Playlist {
     pub id: String,
     pub name: String,
@@ -127,7 +127,7 @@ impl Playlist {
 
     /// The raw attributes as the playlist's audits store them: in column order, without the
     /// timestamps.
-    fn audited_values(&self) -> String {
+    fn audited_values(&self) -> Map<String, Value> {
         let mut fields = Map::new();
         for (key, value) in [
             ("id", Value::from(self.id.as_str())),
@@ -144,12 +144,12 @@ impl Playlist {
         ] {
             fields.insert(key.to_owned(), value);
         }
-        php_json_encode(&Value::Object(fields))
+        fields
     }
 }
 
 /// `json_encode()` with its default flags, which escape `/` and everything but ASCII.
-fn php_json_encode(value: &Value) -> String {
+pub fn php_json_encode(value: &Value) -> String {
     let mut encoded = String::new();
     for character in value.to_string().chars() {
         match character {
@@ -174,6 +174,12 @@ fn enum_value<'a>(value: &'a str, cases: &[&str], enum_class: &str) -> laravel::
             "\"{value}\" is not a valid backing value for enum {enum_class}"
         )))
     }
+}
+
+/// `SmartPlaylistRulesCast::set()`: the rules' JSON as the column stores it, `None` when
+/// `SmartPlaylistRuleGroupCollection::create()` refuses them.
+pub fn encode_rules(rules: Value) -> Option<String> {
+    rule_groups(rules).map(|groups| php_json_encode(&groups))
 }
 
 /// `rescue(fn () => SmartPlaylistRuleGroupCollection::create(json_decode($value, true)))`:
@@ -299,7 +305,7 @@ fn integerish(value: &Value) -> Option<f64> {
 }
 
 /// PHP's `is_numeric()`, with the number it reads.
-fn php_numeric(value: &Value) -> Option<f64> {
+pub fn php_numeric(value: &Value) -> Option<f64> {
     match value {
         Value::Number(number) => number.as_f64(),
         Value::String(string) => numeric_string(string),
@@ -492,7 +498,85 @@ pub async fn delete(playlist: &Playlist, audit: &AuditContext) -> laravel::Resul
         .update()
         .await?;
 
-    let old_values = playlist.audited_values();
+    insert_audit("deleted", id, playlist.audited_values(), None, audit).await
+}
+
+/// `$playlist->update()`, then the `updated` audit of the changed attributes. Does nothing when
+/// none changed.
+pub async fn update(
+    playlist: &Playlist,
+    updated: &Playlist,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let mut old_values = playlist.audited_values();
+    let mut new_values = updated.audited_values();
+    new_values.retain(|key, value| old_values.get(key) != Some(&*value));
+    old_values.retain(|key, _| new_values.contains_key(key));
+    if new_values.is_empty() {
+        return Ok(());
+    }
+
+    let Playlist {
+        name,
+        description,
+        rules,
+        cover,
+        smart_limit,
+        smart_limit_unit,
+        smart_order,
+        ..
+    } = updated;
+    let (id, seconds) = (&playlist.id, laravel::now().timestamp().as_second());
+    db::query!(
+        "UPDATE playlists SET name = {name}, description = {description}, rules = {rules}, \
+         cover = {cover}, smart_limit = {smart_limit}, smart_limit_unit = {smart_limit_unit}, \
+         smart_order = {smart_order}, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {id}"
+    )
+    .update()
+    .await?;
+
+    insert_audit("updated", id, old_values, Some(new_values), audit).await
+}
+
+/// Takes the playlist out of all the user's folders, then puts it in the given one, if any.
+pub async fn move_to_folder(
+    playlist_id: &str,
+    user_id: i64,
+    folder_id: Option<&str>,
+) -> laravel::Result<()> {
+    db::transaction(async |_| {
+        db::query!(
+            "DELETE FROM playlist_playlist_folder WHERE playlist_id = {playlist_id} \
+             AND folder_id IN (SELECT id FROM playlist_folders WHERE user_id = {user_id})"
+        )
+        .delete()
+        .await?;
+
+        if let Some(folder_id) = folder_id {
+            db::table("playlist_playlist_folder")
+                .insert(db::values! { folder_id: folder_id, playlist_id: playlist_id })
+                .await?;
+        }
+
+        Ok(())
+    })
+    .await
+}
+
+/// An audit of the playlist. PHP encodes the lacking `new_values` as an empty list.
+async fn insert_audit(
+    event: &str,
+    id: &str,
+    old_values: Map<String, Value>,
+    new_values: Option<Map<String, Value>>,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let old_values = php_json_encode(&Value::Object(old_values));
+    let new_values = new_values.map_or_else(
+        || "[]".to_owned(),
+        |values| php_json_encode(&Value::Object(values)),
+    );
     let seconds = laravel::now().timestamp().as_second();
     let user_type = audit.user_id.map(|_| USER_MORPH_TYPE);
     let (user_id, url, ip_address, user_agent) = (
@@ -504,7 +588,7 @@ pub async fn delete(playlist: &Playlist, audit: &AuditContext) -> laravel::Resul
     db::query!(
         "INSERT INTO audits (old_values, new_values, event, auditable_id, auditable_type, user_id, \
          user_type, tags, ip_address, user_agent, url, updated_at, created_at) \
-         VALUES ({old_values}, '[]', 'deleted', {id}, {MORPH_TYPE}, {user_id}, \
+         VALUES ({old_values}, {new_values}, {event}, {id}, {MORPH_TYPE}, {user_id}, \
          {user_type}, NULL, CAST({ip_address} AS inet), {user_agent}, {url}, \
          to_timestamp({seconds}) AT TIME ZONE 'UTC', to_timestamp({seconds}) AT TIME ZONE 'UTC')"
     )

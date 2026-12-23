@@ -143,6 +143,11 @@ pub fn routes(route: &mut Router) {
     );
     route.get("/playlists", playlist::index);
     route.get("/playlists/{playlist}", playlist::show);
+    route.on(
+        &[Method::PUT, Method::PATCH],
+        "/playlists/{playlist}",
+        playlist::update,
+    );
     route.delete("/playlists/{playlist}", playlist::destroy);
     route.get(
         "/playlists/{playlist}/collaborators",
