@@ -5,8 +5,8 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     accept_playlist_collaboration_invite, activate_license, album, album_songs, api, artist,
     artist_albums, artist_songs, confirm, confirm_email_change, confirmation_options,
-    create_playlist_collaboration_token, disable, disconnect_from_lastfm, embed, enroll,
-    equalizer_preset, excerpt_search, fetch_demo_credits, fetch_duplicate_uploads,
+    create_playlist_collaboration_token, disable, discard_duplicate_upload, disconnect_from_lastfm,
+    embed, enroll, equalizer_preset, excerpt_search, fetch_demo_credits, fetch_duplicate_uploads,
     fetch_subfolders, forgot_password, get_lastfm_authorization_url, log_out_other_sessions,
     login_with_credentials, login_with_one_time_token, logout, move_favorite_songs, passkey,
     playlist, playlist_collaborator, playlist_folder, playlist_folder_playlist,
@@ -153,6 +153,10 @@ pub fn routes(route: &mut Router) {
     route.get("/demo/credits", fetch_demo_credits::show);
     route.post("/upload/presign", presign_upload::store);
     route.get("/duplicate-uploads", fetch_duplicate_uploads::index);
+    route.delete(
+        "/duplicate-uploads/{duplicateUpload}",
+        discard_duplicate_upload::destroy,
+    );
     route.get("/themes", theme::index);
     route.delete("/themes/{theme}", theme::destroy);
     // PHP excludes `update` from the `themes` resource: its router answers 405.

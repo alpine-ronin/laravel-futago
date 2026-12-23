@@ -14,6 +14,7 @@ pub mod confirm_email_change;
 pub mod confirmation_options;
 pub mod create_playlist_collaboration_token;
 pub mod disable;
+pub mod discard_duplicate_upload;
 pub mod disconnect_from_lastfm;
 pub mod embed;
 pub mod enroll;

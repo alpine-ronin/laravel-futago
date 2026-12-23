@@ -1,3 +1,4 @@
+pub mod duplicate_upload;
 pub mod embed;
 pub mod favorite;
 pub mod license;
