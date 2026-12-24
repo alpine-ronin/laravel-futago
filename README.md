@@ -42,7 +42,7 @@ The crates, the `futago` binary, `futago.toml`, the `FUTAGO_*` environment varia
 | Laravel CLI | `0.5.0` |
 | Node.js / npm | `v26.14.0` (LTS Lithium) / `11.21.3`, Node installed with nvm |
 | PHP / Composer | `8.3.37` / `2.10.3`, in the `legacy` Docker image (`pdo_pgsql`, `gd`, `exif` enabled) |
-| phpgraph | `2.5.0-1-gb7f0ae2`: local build of branch `fix/laravel-resource-only-except` (`Route::resource()->only()/->except()`), not released; `2.5.0` kept as `~/.local/bin/phpgraph-2.5.0` |
+| phpgraph | `2.6.1`, release binary in `~/.local/bin` |
 | Kekkai | `0.1.0` |
 | bento-mcp / Laravel Rust | `0.2.0` / `0.2.0`; bento's public `KIT_VERSION.md` still targets `0.1.4` |
 | oha / k6 | `1.17.0` / `v2.4.0` |
