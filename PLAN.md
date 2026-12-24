@@ -242,6 +242,14 @@ and measures how many routes reach parity with no hand edit.
   `81/81`, RealWorld `58/58` and Chirper still hold; `FINDINGS.md` records held-out parity, coverage, routes at parity
   with no hand edit (count and `%` of portable routes), hand edits per route against Chirper's 4 of 25, spend per
   route against `$1.42`, and the tool gaps found during the freeze, ordered by the routes they cost.
+- Handoff (2026-12-24, Step 5 done, Plan 5 done): spend `$0` (plan total about `$201.41` of `$290`). Earlier apps
+  hold (release binary, fresh `env up`, held-out `--allow-writes`): Ping CRM `82/82`, RealWorld `58/58`, Chirper
+  `75/76` (the known Step 1 miss); koel `286/645`, coverage `590/784` from Step 4's last replay. koel: 72 of 114
+  portable routes at parity with no hand edit (`63.2 %`), hand edits on 12 (Chirper 4 of 25), `$2.03` per ready route
+  (Chirper `$1.42`). Gap ranking in `FINDINGS.md` "Plan 5, Step 5": gap 1 (11 routes), 8 (5), 5, 9, 4 (3 each), 6 (2),
+  7, 10 (1), 3 and 2 (0). Files touched: `FINDINGS.md`, `PLAN.md`, `README.md`. Pending decision: Plan 6's step order
+  (recommendation: Step 3 before Step 2) and where gaps 9 and 10 go. Next action: Plan 6 Step 1, the user's release
+  decision (new session).
 
 # Plan 6: fix the tool gaps, then release futago
 

@@ -948,3 +948,52 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - **Tool gap 10 (dry-run leaves files):** `futago port --dry-run` for `GET /api/embeds/{embed}/{options}` writes `apps/koel-next/tests/php/get-api-embeds-embed-options/` and leaves it, so the real port right after refuses the dirty tree (`$0`). Runner bug alongside: with no new report, it printed the previous route's status and cost. Fix: the dry-run writes nothing to the tree (or cleans up), and the runner reads the report named in futago's log.
 - Held-out after batch 5 (2026-12-24, fresh `env down`/`env up`, `replay --split held-out --allow-writes`, release binary): 664 requests, 288 matched, 376 mismatched, 30 upstream failures, 434 writes. `futago score` **`286/645` (`44.3 %`)**, koel `286/642`, coverage `590/784` (`75.3 %`); no earlier route lost parity (+31 = the new routes); the same three framework `keep_legacy` proposals, not applied. Batch 5 ready routes: `POST /api/me/two-factor-challenge` `3/3`, `POST /api/me/passkeys/registration-options` `3/3`, `DELETE /api/duplicate-uploads` `2/2`, `POST /api/me/passkey-login` `3/3`, `POST /api/user` `5/5`, `POST /api/users` `4/4`, `PUT|PATCH /api/user/{user}` `4/4`, `PUT|PATCH /api/users/{user}` `4/4` (**8/9 at full parity with no hand edit**); `PUT|PATCH /api/playlists/{playlist}` `3/4`. Failed routes: `POST /api/ai/prompt` `0/5`, `POST /api/themes` `0/4`, `PUT /api/me` `0/4`, `PUT /api/settings/branding` `0/4`, `GET /api/embeds/{embed}/{options}` `1/2` (unported).
 - Step 4 end state: all 114 portable routes run; **99 ready** (group 1 16, group 2 17, group 3 batches 1–5: 20, 6, 10, 21, 9), **15 failed with a recorded cause** (group 2: `/api/me/passkey-login-options`, `/api/one-time-token`, `/auth/oidc/callback`; `GET /lastfm/callback`; batch 1 `POST /api/broadcasting/auth`; batch 2's 4; batch 4 `PUT /api/me/password`; batch 5's 5). `git diff plan5-freeze -- crates templates scripts` empty. Checks on HEAD `4519f33`: workspace build, clippy `-D warnings`, fmt, workspace tests (14 binaries) pass; koel-next 586 tests in 56 binaries pass. Port spend Plan 5 about `$201.41` of `$290`.
+
+## Plan 5, Step 5 — Result: how unattended the pipeline is
+
+- Measured 2026-12-24, `$0`. Koel figures from Step 4's last fresh `env up`, held-out replay with `--allow-writes` and
+  `futago score` (after batch 5, HEAD `4519f33`; no koel code changed since). Per-route parity read from
+  `.futago/koel/corpus/held-out-results.jsonl`; spend from the plan ledger.
+- Earlier apps (release binary, fresh `env up`, held-out `--allow-writes`, `score`, `env down` between apps): Ping CRM
+  `82/82`, coverage `123/139`; RealWorld `58/58`, `77/79`; Chirper `75/76` (the known slot-whitespace miss), `84/85`.
+  All unchanged since Step 1 (the plan's `81/81` and `68/68` predate Step 1's added probes).
+
+| | koel (Plan 5, tool frozen) | Chirper (Plan 4) |
+|---|---|---|
+| Held-out parity | `286/645` (`44.3 %`) | `75/76` |
+| Coverage | `590/784` (`75.3 %`) | `84/85` |
+| Portable routes | 114 of 207 (92 blocked by `DB::raw`, 15 `keep_legacy`) | 25 of 25 |
+| Ready and committed | 99 (`86.8 %`) | 25 |
+| At full held-out parity | 84 | 25 |
+| **At parity with no hand edit** | **72/114 (`63.2 %`)** | 21/25 (`84 %`) |
+| Routes with a hand edit | 12/114 (`10.5 %`): 11 by one shared Sanctum guard (gap 1), `GET /api/invitations` (3-line clippy fix) | 4/25 (`16 %`) |
+| Spend | `$201.41` | `$35.43` |
+| Spend per route | `$1.77` per route run, `$2.03` per ready route, `$2.80` per route at parity with no hand edit | `$1.42` |
+
+- Not at full parity among the 99 ready: 15 routes (e.g. `PUT /api/settings/youtube` `1/3`,
+  `DELETE /api/me/equalizer-presets/{id}` `1/3`, `GET /auth/google/redirect` `0/1`, one header); their mismatches were
+  not read, so they are not attributed to a gap below.
+- Tool gaps found during the freeze, ordered by the routes they cost (a failed route counted under every gap that
+  contributed; the 15 failed routes are those of Step 4's end state):
+
+| Rank | Gap | Routes cost | Routes |
+|---|---|---|---|
+| 1 | 1 bearer auth in the prompt | 11 hand-edited | the 11 signed-in reads of group 1 |
+| 2 | 8 `blocked` read from prose | 5 failed (sole cause on 2) | `PUT /api/me/password`, `POST /api/ai/prompt`; stopped retries on `DELETE /api/listenbrainz/token`, `POST /api/embed-options`, `POST /api/lastfm/session-key` |
+| 3 | 5 raw-string / inline body refused | 3 failed | `/api/one-time-token`, `POST /api/broadcasting/auth`, `POST /api/lastfm/session-key` |
+| 3 | 9 no new dependency in a port | 3 failed | `PUT /api/settings/branding`, `POST /api/themes`, `PUT /api/me` |
+| 3 | 4 fmt failure read as `blocked` | 3 failed (sole cause on 1) | `/api/me/passkey-login-options`; attempts of `/api/one-time-token`, `POST /api/broadcasting/auth` |
+| 6 | 6 resource-action naming | 2 failed | `POST /api/broadcasting/auth`, `POST /api/embed-options` |
+| 7 | 7 placeholder left in a probe | 1 failed | `GET /lastfm/callback` |
+| 7 | 10 dry-run leaves files | 1 failed | `GET /api/embeds/{embed}/{options}` |
+| 9 | 3 usage limit read as `blocked` | 0 lost (24 reruns: 2 in group 1, 20 in batch 4, 2 in batch 5) | |
+| 9 | 2 stale prompt line | 0 measured | |
+
+- Not tool gaps: 2 routes cut by a spend cap (`GET /auth/oidc/callback`, `POST /api/listenbrainz/token`), and the
+  flaky koel-next `tests/user.rs` under `DELETE /api/listenbrainz/token`. The `GET /api/invitations` hand edit was
+  generated code committed with clippy warnings in its tests; it has no gap number.
+- Verdict: with the tool frozen, the pipeline took 114 routes unattended to 99 ready and 72 at full parity untouched,
+  at about `$2` per ready route. One prompt gap (1) caused every hand edit; outcome classification (gaps 3, 4, 8) cost
+  the most failed routes and reruns.
+- For Plan 6: by routes cost, Step 3 (gaps 1, 2) first, then Step 2 (gaps 3, 4, 8), then Step 4 (gaps 5, 6, 7). Gaps 9
+  and 10 have no Plan 6 step yet. The order of Plan 6 is left to the user (recommendation only).
