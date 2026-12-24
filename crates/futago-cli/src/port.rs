@@ -11,7 +11,7 @@ use futago_graph::{PhpGraph, RouteAnalysis, plan_routes};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    app::{AppConfig, Frontend},
+    app::{AppConfig, AuthMode, Frontend},
     inline_route::InlineRoute,
 };
 
@@ -829,9 +829,24 @@ fn agent_prompt(
         )
         }
     };
+    let bearer_header = app
+        .token_header()
+        .map(|(name, value)| format!("{name}: {value}"));
+    let signed_in = match (&app.auth, &bearer_header) {
+        (AuthMode::Bearer, Some(header)) => format!("signed in with the `{header}` header"),
+        _ => "signed in through the identity header".to_owned(),
+    };
+    let identity_rule = match (&app.auth, &bearer_header) {
+        (AuthMode::Bearer, Some(header)) => format!(
+            "Authenticate as the PHP guard does: replay signs each user in with the `{header}` header, where `{{token}}` is what PHP's `{command}` returns for that user, and sends no identity header. Read the user through the app's bearer guard: reuse the one in `{next}/src` (named in `{next}/AGENTS.md` when it exists), or implement `futago_laravel::bearer::BearerGuard` for the PHP guard's token format when there is none; never `futago_laravel::identity` or `legacy_auth`. Tests sign in with that header and a token stored as PHP stores it, and keep PHP's answer to a missing or invalid token.",
+            command = app.token_command.as_deref().unwrap_or_default(),
+            next = app.next.display(),
+        ),
+        _ => "Preserve signed identity behavior.".to_owned(),
+    };
     let answers_rule = php_answers.map_or_else(String::new, |directory| {
         format!(
-            " The PHP app's answers to this route's probes are stored in `{}`: each `<id>.json` gives the request (`method`, `host`, which PHP's absolute URLs use, so send it as the `Host` header, `target`, `user_id` signed in through the identity header) and the `status`, and `body` names the file with PHP's exact bytes. For each `2xx` answer, add a test that sends the same request with the rows the page shows and compares the whole body with `futago_laravel::php_page::assert_same(&response.text(), include_str!(...))`, not only some elements: it compares as replay does (CSRF tags and whitespace between tags ignored), so one byte of other difference fails replay too.",
+            " The PHP app's answers to this route's probes are stored in `{}`: each `<id>.json` gives the request (`method`, `host`, which PHP's absolute URLs use, so send it as the `Host` header, `target`, `user_id` {signed_in}) and the `status`, and `body` names the file with PHP's exact bytes. For each `2xx` answer, add a test that sends the same request with the rows the page shows and compares the whole body with `futago_laravel::php_page::assert_same(&response.text(), include_str!(...))`, not only some elements: it compares as replay does (CSRF tags and whitespace between tags ignored), so one byte of other difference fails replay too.",
             directory.display()
         )
     });
@@ -839,7 +854,7 @@ fn agent_prompt(
         "Port `{route}` from `{legacy}` to `{next}`. This is attempt {attempt}/{ATTEMPT_CAP}.\n\
          Before editing, inspect this route and its source/tests with the phpgraph MCP tools, then use bento MCP tools for the exact `laravel-rust` version in `{next}/Cargo.lock`. Read `{next}/AGENTS.md` when it exists and follow the existing conventions: handlers in `src/http/handlers/<resource>.rs`, models in `src/models/<model>.rs`, each declared in its folder's `mod.rs`. `DATABASE_URL` and `FUTAGO_TEST_DATABASE_URL` name the PostgreSQL test database (`{next}/.env.testing`). When `{next}` has no migrations, its tests build the PHP app's tables from `{next}/tests/php/schema.sql` with `.refresh_database().seed_once(app::testing::legacy_schema)`: never create a table in a test, so a column the PHP table lacks fails the test. Read, list and search files with the Read, Glob and Grep tools: Bash allows only `cargo`, `kekkai`, `phpgraph`, `npm`, `git diff` and `git status`.\n\
          phpgraph handler: {}; models: {}; reachable methods: {}.\n\
-         Implement only this route inside the Kekkai-declared scope. Do not edit `crates/futago-cli/`; those paths are temporarily included only because this step is modifying the generator itself. Add or extend focused feature tests{answers_rule} Preserve signed identity behavior, and do not add dependencies, migrations, or unrelated routes. {response_rule} Run the relevant tests and review your diff. Do not commit.\n\
+         Implement only this route inside the Kekkai-declared scope. Do not edit `crates/futago-cli/`. Add or extend focused feature tests{answers_rule} {identity_rule} Do not add dependencies, migrations, or unrelated routes. {response_rule} Run the relevant tests and review your diff. Do not commit.\n\
          If the route is implemented, reviewed, and its relevant tests pass, end your response with the exact line `FUTAGO_PORT_READY`. If tool permissions or Kekkai scope prevent progress, stop immediately and end with `FUTAGO_PORT_BLOCKED`. Otherwise end with `FUTAGO_PORT_NEEDS_WORK` and state the remaining blockers.\n\
          {feedback}",
         handler,
@@ -1111,6 +1126,79 @@ mod tests {
         assert!(prompt.contains("futago_laravel::php_page::assert_same"));
         assert!(prompt.contains("seed_once(app::testing::legacy_schema)"));
         assert!(prompt.contains("never create a table in a test"));
+    }
+
+    /// Compares `actual` with `src/snapshots/<name>.txt`; `FUTAGO_UPDATE_SNAPSHOTS=1` rewrites it.
+    fn assert_snapshot(name: &str, actual: &str) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/snapshots")
+            .join(format!("{name}.txt"));
+        if std::env::var_os("FUTAGO_UPDATE_SNAPSHOTS").is_some() {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, actual).unwrap();
+        }
+        let expected = fs::read_to_string(&path)
+            .unwrap_or_else(|_| panic!("missing snapshot {}", path.display()));
+        assert_eq!(actual, expected, "prompt differs from {}", path.display());
+    }
+
+    #[test]
+    fn bearer_prompt_signs_in_with_the_token_header() {
+        let app = AppConfig {
+            legacy: "apps/koel".into(),
+            next: "apps/koel-next".into(),
+            frontend: crate::app::Frontend::Json,
+            routes_file: "src/routes/api.rs".into(),
+            auth: crate::app::AuthMode::Bearer,
+            token_command: Some(
+                "App\\Models\\User::findOrFail({user_id})->createToken('futago')->plainTextToken"
+                    .to_owned(),
+            ),
+            token_header: Some("Authorization: Bearer {token}".to_owned()),
+            ..AppConfig::default()
+        };
+        let analysis = route_analysis(
+            "GET /api/me",
+            "App\\Http\\Controllers\\API\\ProfileController",
+            "App\\Http\\Controllers\\API\\ProfileController::show",
+        );
+        let answers = Path::new("apps/koel-next/tests/php/get-api-me");
+
+        let prompt = agent_prompt(&app, "GET /api/me", &analysis, None, Some(answers), 1, None);
+
+        assert!(
+            prompt.contains("`user_id` signed in with the `Authorization: Bearer {token}` header")
+        );
+        assert!(prompt.contains("futago_laravel::bearer::BearerGuard"));
+        assert!(!prompt.contains("identity header)"));
+        assert!(!prompt.contains("Preserve signed identity behavior"));
+        assert!(!prompt.contains("temporarily included"));
+        assert_snapshot("prompt_bearer_json", &prompt);
+    }
+
+    #[test]
+    fn session_prompt_signs_in_through_the_identity_header() {
+        let app = AppConfig {
+            legacy: "apps/chirper".into(),
+            next: "apps/chirper-next".into(),
+            frontend: crate::app::Frontend::Blade,
+            routes_file: "src/routes/web.rs".into(),
+            ..AppConfig::default()
+        };
+        let analysis = route_analysis(
+            "GET /chirps",
+            "App\\Http\\Controllers\\ChirpController",
+            "App\\Http\\Controllers\\ChirpController::index",
+        );
+        let answers = Path::new("apps/chirper-next/tests/php/get-chirps");
+
+        let prompt = agent_prompt(&app, "GET /chirps", &analysis, None, Some(answers), 1, None);
+
+        assert!(prompt.contains("`user_id` signed in through the identity header"));
+        assert!(prompt.contains("Preserve signed identity behavior."));
+        assert!(!prompt.contains("BearerGuard` for the PHP guard"));
+        assert!(!prompt.contains("temporarily included"));
+        assert_snapshot("prompt_session_blade", &prompt);
     }
 
     #[test]

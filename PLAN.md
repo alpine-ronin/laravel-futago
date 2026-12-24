@@ -339,7 +339,21 @@ an estimate.
   "`crates/futago-cli/` is temporarily included" line (gap 2).
 - Done when: a prompt snapshot test for a bearer app and a session app; `futago port <koel route> --dry-run` shows the
   new text. `$0`.
-- Handoff:
+- Handoff (2026-12-24, Step 3 done): spend `$0`. `agent_prompt` (`crates/futago-cli/src/port.rs`): for `auth =
+  "bearer"` the stored answers' `user_id` is "signed in with the `<token_header>` header", and the identity rule
+  names the header, the PHP `token_command` that makes `{token}`, "no identity header", the app's own bearer guard
+  (`{next}/src`, `AGENTS.md`) or `futago_laravel::bearer::BearerGuard` when there is none, never `identity` or
+  `legacy_auth`, and tests that sign in with the token and keep PHP's missing or invalid token answer. Identity apps
+  keep "Preserve signed identity behavior." The "temporarily included" clause is gone (gap 2). Snapshot tests
+  `bearer_prompt_signs_in_with_the_token_header` and `session_prompt_signs_in_through_the_identity_header` compare
+  with `crates/futago-cli/src/snapshots/*.txt` (`FUTAGO_UPDATE_SNAPSHOTS=1` rewrites them; no new dependency). Check
+  list green: build, clippy `-D warnings`, fmt, 217 tests. Real run: release `futago port 'GET /api/users' --dry-run`
+  on koel prints the new text. Its answers rewrite changed only `host` (`127.0.0.1:8001` → `8014`, the env's port
+  today) in 3 committed files, reverted; that's gap 10, Step 5. Not run: the held-out replays of the four apps,
+  since the change only touches prompt text that replay never reads (no app or `templates/` change). Gap 1's other
+  half (a test helper that signs with a token) isn't done: koel has `app::testing::seed_sanctum_token`, and the
+  prompt points to the app's guard. Files touched: `port.rs`, `snapshots/`, `PLAN.md`. Next action: Step 4,
+  outcome classification (gaps 3, 4, 8), in a new session.
 
 ## Step 4: Port outcome classification (gaps 3, 4, 8)
 - Goal: an attempt is `blocked` only on the `FUTAGO_PORT_BLOCKED` marker or the CLI's own scope or permission error,
