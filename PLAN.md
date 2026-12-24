@@ -361,7 +361,26 @@ an estimate.
   that fails only `cargo fmt --check` runs `cargo fmt` or gets another attempt (gap 4).
 - Done when: unit tests in `crates/futago-cli` cover each case, including the batch 2 and batch 4 replies (`POST
   /api/embed-options`, `PUT /api/me/password`); `cargo test --workspace` passes. `$0`.
-- Handoff:
+- Handoff (2026-12-24, Step 4 done): spend `$0`. `crates/futago-cli/src/port.rs`: `agent_outcome` classifies each
+  agent call from its final marker line and Claude Code's own JSON fields only (`AgentOutcome`: `ready`,
+  `needs_iteration`, `blocked`, `usage_limit`, `agent_error`); `is_blocked` and its phrase list are gone. `blocked` =
+  final line `FUTAGO_PORT_BLOCKED` or a non-empty `permission_denials` (new `ClaudeResponse` field, serde default;
+  the refused tool names are appended to the attempt's response as "Claude Code refused: …"). A ready reply that then
+  fails validation is retried, whatever its prose (gap 8). `usage_limit`: first line names "hit your … limit" or
+  "usage limit reached" and the call errored or the reply is that one line; the attempt and the report get status
+  `usage_limit`, the diff and report are saved, and `futago port` exits with "Claude usage limit reached porting
+  <route>: <answer>; stop the batch …" (gap 3). Gap 4: `verify_candidate` runs `rustfmt --edition <package edition>`
+  on the port's changed files that `cargo fmt --check` lists (`format_changed_files`), checks again, and the response
+  notes "futago ran rustfmt on the port's files: …"; untouched scaffold files stay as they are. Report JSON format
+  unchanged apart from the new status values. Tests: the batch 2 and batch 4 replies (`POST /api/embed-options`, `PUT
+  /api/me/password`) are `ready`, not `blocked`; marker and refusals block; prose that mentions rate, usage limits or
+  scope stays `needs_iteration`; the koel `5-hour` answer and the older `usage limit reached|…` form are
+  `usage_limit`; a scratch crate's unformatted changed file is formatted and the scaffold file is not. Check that
+  the installed Claude Code 2.1.358 emits `permission_denials` and the "hit your … limit" texts: done (strings in its
+  binary). Check list: build, clippy `-D warnings`, fmt, 220 tests; release binary rebuilt. Not run: a real `futago
+  port` attempt (paid; the changed paths only run after an agent call) and the four apps' held-out replays (no app or
+  `templates/` change, replay never reads this code). Files touched: `port.rs`, `PLAN.md`. Next action: Step 5,
+  convention checks, corpus probes, allowed crates and dry-run (gaps 5, 6, 7, 9, 10), in a new session.
 
 ## Step 5: Convention checks, corpus probes, allowed crates and dry-run (gaps 5, 6, 7, 9, 10)
 - Goal: `laravel-rust-conventions` accepts a plain-string or inline response when PHP sends one (gap 5) and a closure

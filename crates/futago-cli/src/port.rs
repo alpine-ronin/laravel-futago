@@ -108,41 +108,43 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
             previous_feedback.as_deref(),
         );
         let invocation = invoke_agent(&root, &mcp_config, &prompt, &test_database_url, &cargo);
-        let (mut attempt_report, agent_ready) = match invocation {
+        let (mut attempt_report, outcome) = match invocation {
             Ok((process_succeeded, response)) => {
-                let ready = process_succeeded && !response.is_error && is_ready(&response.result);
-                let attempt_status = if ready {
-                    "ready"
-                } else if process_succeeded && !response.is_error {
-                    "needs_iteration"
-                } else {
-                    "agent_error"
-                };
-                let feedback = response.result.clone();
-                let cost = response.total_cost_usd.unwrap_or_default();
+                let outcome = agent_outcome(process_succeeded, &response);
+                let mut feedback = response.result.clone();
+                let refused = refused_tools(&response);
+                if !refused.is_empty() {
+                    feedback.push_str(&format!("\nClaude Code refused: {}", refused.join(", ")));
+                }
                 (
                     PortAttemptReport {
                         attempt,
-                        status: attempt_status.to_owned(),
-                        cost_usd: cost,
-                        response: feedback.clone(),
+                        status: outcome.status().to_owned(),
+                        cost_usd: response.total_cost_usd.unwrap_or_default(),
+                        response: feedback,
                     },
-                    ready,
+                    outcome,
                 )
             }
             Err(error) => (
                 PortAttemptReport {
                     attempt,
-                    status: "agent_error".to_owned(),
+                    status: AgentOutcome::AgentError.status().to_owned(),
                     cost_usd: 0.0,
                     response: format!("{error:#}"),
                 },
-                false,
+                AgentOutcome::AgentError,
             ),
         };
-        let ready = if agent_ready {
+        let ready = if outcome == AgentOutcome::Ready {
             match verify_candidate(&root, &app, &test_database_url, &cargo) {
-                Ok(()) => {
+                Ok(formatted) => {
+                    if !formatted.is_empty() {
+                        attempt_report.response.push_str(&format!(
+                            "\nfutago ran rustfmt on the port's files: {}.",
+                            display_paths(&formatted)
+                        ));
+                    }
                     attempt_report.response.push_str(&format!(
                         "\nExternal validation passed: {} cargo test and Laravel Rust conventions.",
                         app.next.display()
@@ -160,10 +162,8 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
         } else {
             false
         };
-        let blocked = !ready && is_blocked(&attempt_report.response);
-        if blocked {
-            attempt_report.status = "blocked".to_owned();
-        }
+        let blocked = outcome == AgentOutcome::Blocked;
+        let usage_limit = outcome == AgentOutcome::UsageLimit;
 
         report.total_cost_usd += attempt_report.cost_usd;
         report.attempts.push(attempt_report.clone());
@@ -176,8 +176,8 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
         })?;
         if ready {
             report.status = "ready_for_human_review".to_owned();
-        } else if blocked {
-            report.status = "blocked".to_owned();
+        } else if blocked || usage_limit {
+            report.status = outcome.status().to_owned();
         } else if attempt == ATTEMPT_CAP {
             report.status = "attempt_cap_reached".to_owned();
         }
@@ -192,6 +192,14 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
                 report_path.display()
             );
             return Ok(());
+        }
+        if usage_limit {
+            bail!(
+                "Claude usage limit reached porting {route}: {}; stop the batch and rerun after it resets (${:.6} total); report: {}",
+                attempt_report.response.trim(),
+                report.total_cost_usd,
+                report_path.display()
+            );
         }
         if blocked {
             break;
@@ -642,20 +650,10 @@ fn verify_candidate(
     app: &AppConfig,
     test_database_url: &str,
     cargo: &Path,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<PathBuf>> {
     let app_directory = root.join(&app.next);
     let changed = changed_rust_files(root, &app.next)?;
-    let unformatted = unformatted_files(cargo, &app_directory, &changed)?;
-    ensure!(
-        unformatted.is_empty(),
-        "cargo fmt --check failed on the port's files (run `cargo fmt` in {}): {}",
-        app.next.display(),
-        unformatted
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
+    let unformatted = format_changed_files(cargo, &app_directory, &changed)?;
     let test_output = Command::new(cargo)
         .current_dir(&app_directory)
         .arg("test")
@@ -688,7 +686,69 @@ fn verify_candidate(
         String::from_utf8_lossy(&convention_output.stdout),
         String::from_utf8_lossy(&convention_output.stderr)
     );
-    Ok(())
+    Ok(unformatted)
+}
+
+/// Runs `rustfmt` on the files of `changed` that `cargo fmt --check` would rewrite, so a port
+/// whose only fault is formatting does not cost another attempt. Returns the files it formatted.
+fn format_changed_files(
+    cargo: &Path,
+    app_directory: &Path,
+    changed: &[PathBuf],
+) -> anyhow::Result<Vec<PathBuf>> {
+    let unformatted = unformatted_files(cargo, app_directory, changed)?;
+    if unformatted.is_empty() {
+        return Ok(unformatted);
+    }
+    let rustfmt = cargo.with_file_name("rustfmt");
+    let rustfmt = if rustfmt.is_file() {
+        rustfmt
+    } else {
+        PathBuf::from("rustfmt")
+    };
+    let output = Command::new(&rustfmt)
+        .current_dir(app_directory)
+        .arg("--edition")
+        .arg(package_edition(app_directory)?)
+        .args(&unformatted)
+        .output()
+        .with_context(|| format!("could not run `rustfmt` in {}", app_directory.display()))?;
+    ensure!(
+        output.status.success(),
+        "rustfmt failed on the port's files ({}): {}",
+        display_paths(&unformatted),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let left = unformatted_files(cargo, app_directory, changed)?;
+    ensure!(
+        left.is_empty(),
+        "cargo fmt --check still fails on the port's files after rustfmt: {}",
+        display_paths(&left)
+    );
+    Ok(unformatted)
+}
+
+/// The `[package] edition` of the crate in `directory`, Cargo's `2015` when it names none.
+fn package_edition(directory: &Path) -> anyhow::Result<String> {
+    let manifest_path = directory.join("Cargo.toml");
+    let manifest = fs::read_to_string(&manifest_path)
+        .with_context(|| format!("could not read {}", manifest_path.display()))?;
+    let manifest: toml::Table = toml::from_str(&manifest)
+        .with_context(|| format!("could not parse {}", manifest_path.display()))?;
+    Ok(manifest
+        .get("package")
+        .and_then(|package| package.get("edition"))
+        .and_then(|edition| edition.as_str())
+        .unwrap_or("2015")
+        .to_owned())
+}
+
+fn display_paths(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The `[app]` test database on the compose PostgreSQL, unless `FUTAGO_TEST_DATABASE_URL` names one.
@@ -872,29 +932,84 @@ fn parse_agent_response(output: &str) -> anyhow::Result<ClaudeResponse> {
     serde_json::from_str(&output[json_start..]).context("could not parse Claude Code JSON output")
 }
 
-fn is_ready(response: &str) -> bool {
+/// How one agent call ended, read only from its final marker line and Claude Code's own fields,
+/// never from the prose: a reply that discusses rate limiting or scope is not blocked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentOutcome {
+    Ready,
+    NeedsIteration,
+    Blocked,
+    UsageLimit,
+    AgentError,
+}
+
+impl AgentOutcome {
+    fn status(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::NeedsIteration => "needs_iteration",
+            Self::Blocked => "blocked",
+            Self::UsageLimit => "usage_limit",
+            Self::AgentError => "agent_error",
+        }
+    }
+}
+
+fn agent_outcome(process_succeeded: bool, response: &ClaudeResponse) -> AgentOutcome {
+    let answered = process_succeeded && !response.is_error;
+    if answered && is_ready(&response.result) {
+        AgentOutcome::Ready
+    } else if is_usage_limit(answered, &response.result) {
+        AgentOutcome::UsageLimit
+    } else if final_line(&response.result) == Some("FUTAGO_PORT_BLOCKED")
+        || !response.permission_denials.is_empty()
+    {
+        AgentOutcome::Blocked
+    } else if answered {
+        AgentOutcome::NeedsIteration
+    } else {
+        AgentOutcome::AgentError
+    }
+}
+
+fn final_line(response: &str) -> Option<&str> {
     response
         .lines()
         .rev()
-        .find(|line| !line.trim().is_empty())
-        .is_some_and(|line| line.trim() == "FUTAGO_PORT_READY")
+        .map(str::trim)
+        .find(|line| !line.is_empty())
 }
 
-fn is_blocked(response: &str) -> bool {
-    let response = response.to_ascii_lowercase();
-    [
-        "futago_port_blocked",
-        "lack of approval",
-        "auto-denied",
-        "auto denied",
-        "outside the port scope",
-        "outside the declared scope",
-        "hit your 5-hour limit",
-        "usage limit",
-        "rate limit",
-    ]
-    .iter()
-    .any(|blocker| response.contains(blocker))
+fn is_ready(response: &str) -> bool {
+    final_line(response) == Some("FUTAGO_PORT_READY")
+}
+
+/// Claude Code's own usage-limit answer ("You've hit your 5-hour limit · resets …", "Claude AI
+/// usage limit reached|…"): an error, or a one-line reply, never a line inside an agent's report.
+fn is_usage_limit(answered: bool, response: &str) -> bool {
+    let mut lines = response.lines().filter(|line| !line.trim().is_empty());
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    let first = first.to_ascii_lowercase();
+    let names_limit = (first.contains("hit your") && first.contains("limit"))
+        || first.contains("usage limit reached");
+    names_limit && (!answered || lines.next().is_none())
+}
+
+/// The tools Claude Code refused in the call: its permission or scope errors, not the agent's.
+fn refused_tools(response: &ClaudeResponse) -> Vec<String> {
+    response
+        .permission_denials
+        .iter()
+        .map(|denial| {
+            denial
+                .get("tool_name")
+                .and_then(|name| name.as_str())
+                .unwrap_or("unknown tool")
+                .to_owned()
+        })
+        .collect()
 }
 
 fn save_artifacts(
@@ -1023,6 +1138,8 @@ struct ClaudeResponse {
     total_cost_usd: Option<f64>,
     #[serde(default)]
     is_error: bool,
+    #[serde(default)]
+    permission_denials: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1056,9 +1173,10 @@ mod tests {
     use futago_graph::{GraphNode, RouteAnalysis};
 
     use super::{
-        AppConfig, agent_prompt, blocking_changes, inertia_component_for_action, inertia_page_path,
-        is_blocked, is_ready, is_test_database_url, mcp_config_for_app, parse_agent_response,
-        route_scope, route_slug, unformatted_files,
+        AgentOutcome, AppConfig, ClaudeResponse, agent_outcome, agent_prompt, blocking_changes,
+        format_changed_files, inertia_component_for_action, inertia_page_path, is_ready,
+        is_test_database_url, mcp_config_for_app, parse_agent_response, refused_tools, route_scope,
+        route_slug, unformatted_files,
     };
 
     fn route_analysis(route: &str, controller: &str, handler: &str) -> RouteAnalysis {
@@ -1256,14 +1374,85 @@ mod tests {
         assert!(blocking_changes(" M crates/futago-cli/src/port.rs\n").is_empty());
     }
 
+    fn claude_response(result: &str, is_error: bool, denials: serde_json::Value) -> ClaudeResponse {
+        parse_agent_response(
+            &serde_json::json!({
+                "result": result,
+                "total_cost_usd": 1.0,
+                "is_error": is_error,
+                "permission_denials": denials,
+            })
+            .to_string(),
+        )
+        .expect("parse Claude response")
+    }
+
     #[test]
-    fn stops_retries_on_permission_or_scope_blockers() {
-        assert!(is_blocked("MCP tools were refused for lack of approval"));
-        assert!(is_blocked("Kekkai flagged files outside the port scope"));
-        assert!(is_blocked(
-            "You've hit your 5-hour limit · resets 7:30pm (Europe/Paris)"
-        ));
-        assert!(!is_blocked("The relevant test failed and needs a code fix"));
+    fn a_ready_reply_that_discusses_rate_limits_or_scope_is_not_blocked() {
+        // Batch 2's `POST /api/embed-options` and batch 4's `PUT /api/me/password` replies: both
+        // ready, both classed `blocked` by their prose, so a fixable check got no retry.
+        let embed_options = "`POST /api/embed-options` is ported to `apps/koel-next`.\n\n**Known differences from PHP**\n- **Rate limiting:** the Rust limiter frees up capacity gradually, while PHP resets once a minute.\n\nFUTAGO_PORT_READY";
+        let me_password = "`PUT /api/me/password` is ported to `apps/koel-next`.\n- **Duplicated code:** the password rules, leak check and cache reader are copied from other handlers, because those files are outside the declared scope.\n\nFUTAGO_PORT_READY";
+        for reply in [embed_options, me_password] {
+            let response = claude_response(reply, false, serde_json::json!([]));
+            assert_eq!(agent_outcome(true, &response), AgentOutcome::Ready);
+        }
+        let needs_work = claude_response(
+            "Rate limit and usage limit handling copied; the helper is outside the declared scope.\nFUTAGO_PORT_NEEDS_WORK",
+            false,
+            serde_json::json!([]),
+        );
+        assert_eq!(
+            agent_outcome(true, &needs_work),
+            AgentOutcome::NeedsIteration
+        );
+    }
+
+    #[test]
+    fn blocks_only_on_the_marker_or_claude_codes_refusals() {
+        let marked = claude_response(
+            "Kekkai refused the edit.\nFUTAGO_PORT_BLOCKED\n",
+            false,
+            serde_json::json!([]),
+        );
+        assert_eq!(agent_outcome(true, &marked), AgentOutcome::Blocked);
+
+        let refused = claude_response(
+            "The test needs a fix.\nFUTAGO_PORT_NEEDS_WORK",
+            false,
+            serde_json::json!([{"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {}}]),
+        );
+        assert_eq!(agent_outcome(true, &refused), AgentOutcome::Blocked);
+        assert_eq!(refused_tools(&refused), ["Bash"]);
+
+        let failed = claude_response("The process crashed", true, serde_json::json!([]));
+        assert_eq!(agent_outcome(false, &failed), AgentOutcome::AgentError);
+    }
+
+    #[test]
+    fn names_claude_codes_usage_limit_answer() {
+        let limit = "You've hit your 5-hour limit · resets 12:30pm (Europe/Paris)";
+        for (succeeded, is_error) in [(true, false), (true, true), (false, false)] {
+            let response = claude_response(limit, is_error, serde_json::json!([]));
+            assert_eq!(
+                agent_outcome(succeeded, &response),
+                AgentOutcome::UsageLimit
+            );
+        }
+        let legacy = claude_response(
+            "Claude AI usage limit reached|1798014576",
+            true,
+            serde_json::json!([]),
+        );
+        assert_eq!(agent_outcome(false, &legacy), AgentOutcome::UsageLimit);
+        assert_eq!(AgentOutcome::UsageLimit.status(), "usage_limit");
+
+        let report = claude_response(
+            "You've hit your limit check in the route: it now matches PHP.\nThe test still fails.\nFUTAGO_PORT_NEEDS_WORK",
+            false,
+            serde_json::json!([]),
+        );
+        assert_eq!(agent_outcome(true, &report), AgentOutcome::NeedsIteration);
     }
 
     #[test]
@@ -1292,6 +1481,44 @@ mod tests {
         fs::write(&generated, "pub fn answer() -> u8 {\n    42\n}\n").unwrap();
         assert!(
             unformatted_files(&cargo(), &directory, &[generated])
+                .unwrap()
+                .is_empty()
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn formats_only_the_ports_unformatted_files() {
+        let directory = scratch_directory("fmt-fix");
+        fs::create_dir_all(directory.join("src")).unwrap();
+        fs::write(
+            directory.join("Cargo.toml"),
+            "[package]\nname = \"fmt-fix-probe\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        fs::write(
+            directory.join("src/lib.rs"),
+            "mod generated;\nmod scaffold;\n",
+        )
+        .unwrap();
+        let generated = directory.join("src/generated.rs");
+        let scaffold = directory.join("src/scaffold.rs");
+        fs::write(&generated, "pub fn  answer( )->u8{42}\n").unwrap();
+        fs::write(&scaffold, "pub fn  scaffold( ){}\n").unwrap();
+
+        let formatted =
+            format_changed_files(&cargo(), &directory, std::slice::from_ref(&generated)).unwrap();
+        assert_eq!(formatted, vec![generated.clone()]);
+        assert_eq!(
+            fs::read_to_string(&generated).unwrap(),
+            "pub fn answer() -> u8 {\n    42\n}\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&scaffold).unwrap(),
+            "pub fn  scaffold( ){}\n"
+        );
+        assert!(
+            format_changed_files(&cargo(), &directory, &[generated])
                 .unwrap()
                 .is_empty()
         );
