@@ -288,7 +288,19 @@ an estimate.
 - Done when: the phpgraph release is tagged on `origin`; `README.md`'s version table names only released, latest
   versions; `cargo metadata` shows no path dependency outside the workspace; the check list passes and the four apps
   still hold (Ping CRM, RealWorld, Chirper, koel `286/645`). `$0`.
-- Handoff:
+- Decision (2026-12-24): laravel-rust's latest is `0.5.0` (2026-12-22), bento's latest kit `v0.3.0` targets `0.3.0`; the
+  user chose to bring bento up to `0.5.0` first, in its own repository, then move futago to `0.5` with a matching kit.
+- Handoff (2026-12-24, in progress): spend `$0`. phpgraph: `fix/laravel-resource-only-except` rebased on `v2.6.0`
+  (`16795d6`) plus a `2.6.1` commit (`a20de75`: CHANGELOG entry, `server.json`), `composer check` green (470
+  tests); on koel the graph drops 14 routes Laravel does not serve (221 → 207) and loses none it serves (against
+  `artisan route:list`). PR https://github.com/alpine-ronin/phpgraph/pull/48 open, waiting for the user's merge;
+  then tag `v2.6.1` on `origin`, install it in place of `~/.local/bin/phpgraph` (`2.5.0-1-gb7f0ae2` today) and fix
+  `README.md`'s phpgraph row. Survey: `cargo metadata` shows no path or git dependency outside the workspace; the
+  four apps resolve laravel-rust `0.2.0` (`version = "0.2"`); bento-mcp installed `0.2.0`, bento `origin/main` is
+  `v0.3.0`; Kekkai installed `0.1.0`, latest `v0.2.0` (local clone 1 commit behind). Not done: the bento `0.5.0`
+  update, the laravel-rust and Kekkai bumps, `cargo update` and manifest bumps, the check list and the four app
+  scores. Files touched: `PLAN.md` (phpgraph repository: the branch above). Next action: merge PR #48 (user), tag
+  and install `v2.6.1`; then the bento `0.5.0` update in `../bento`, as its own session.
 
 ## Step 3: Prompt and bearer auth (gaps 1, 2)
 - Goal: the port prompt gives the right identity and probe guidance for `auth = "bearer"` (gap 1) and drops the stale
