@@ -307,8 +307,14 @@ an estimate.
     `~/.local/bin/phpgraph-2.5.0-1-gb7f0ae2`), koel graph 207 routes as with the branch; `README.md` row updated.
     bento Step 17 (retarget to 0.5.0) planned in bento's `PLAN.md`, 17.1 done and pushed (`39d851f`, CI green): kit
     pinned to 0.5.0, `one_of` and `JobId` fixed.
-  - Next action: bento 17.2 (citations re-checked in the 0.5.0 sources), then 17.3 and the `v0.5.0` tag, each in a
-    new session; then back here for laravel-rust 0.5, Kekkai 0.2.0 and `cargo update`.
+  - bento 17.2 done and pushed (`f16cd14`, CI green): 288 citations re-anchored to 0.5.0, no claim changed, no new
+    traps (user decision).
+  - bento 17.3 done (`6e33dfc`): docs, installers and `bento-mcp` on 0.5.0; `eval/base` synced with the skeleton's
+    `v0.5.0` (skills, `AGENTS.md`, sessions migration; user decision); bento checks and `eval/validate.sh` green.
+    Tag `v0.5.0` pushed (user decision); release run 51647192773 green, 10 assets (5 binaries); CI green.
+  - Next action: install `bento-mcp` 0.5.0 from the release in place of `0.2.0`; then laravel-rust `0.5` in the four
+    apps and the templates (laravel-rust's `docs/upgrade.md`, as in bento 17.1: `one_of([..])`, `Option<JobId>`),
+    Kekkai `v0.2.0`, `cargo update` and manifest bumps, the check list and the four app scores; in a new session.
 
 ## Step 3: Prompt and bearer auth (gaps 1, 2)
 - Goal: the port prompt gives the right identity and probe guidance for `auth = "bearer"` (gap 1) and drops the stale
