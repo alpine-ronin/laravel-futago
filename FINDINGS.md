@@ -997,3 +997,9 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
   the most failed routes and reruns.
 - For Plan 6: by routes cost, Step 3 (gaps 1, 2) first, then Step 2 (gaps 3, 4, 8), then Step 4 (gaps 5, 6, 7). Gaps 9
   and 10 have no Plan 6 step yet. The order of Plan 6 is left to the user (recommendation only).
+
+## Plan 6, Step 5: convention checks, corpus probes, allowed crates, dry-run
+
+- Gaps 5 and 6 were mostly false positives of a whole-file check: the refused code was a public helper returning `String` (`cache_key`), a literal in a private helper (`Ok("1".to_owned())`) and an unwired public helper (`ensure_embeds_enabled`). The checker now holds only route-wired public async functions to the action names and response rules. Bodies PHP sends as they are use `futago_laravel::php_response::{PhpJson, PhpText}`. A closure route gets a handler file named after its static path segments and its HTTP method's action, named in the prompt.
+- Gap 7's "builder error" came from a corpus target without a leading `/` (`lastfm/callback?…`, which Laravel tests allow), not only from `$state`. `join_url` adds the `/`; interpolated double-quoted targets are dropped from new corpora and skipped with a warning in old ones. koel has 26 train and 15 held-out probes without a leading `/` that replay could not send before: its held-out score may move in Plan 6 Step 7.
+- Gap 9: allowed crates `image` 0.25 (AVIF, GIF, JPEG, PNG, WebP) and `ammonia` 4, re-exported by `futago_laravel`. Gap 10: `--dry-run` writes only under `.futago/dry-run/`. Four koel dry-runs leave `apps/` clean.

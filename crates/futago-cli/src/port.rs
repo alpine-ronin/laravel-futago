@@ -36,11 +36,21 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
     if !dry_run {
         ensure_clean_working_tree(&root)?;
     }
-    crate::environment::write_testing_setup(&root, &app)?;
+    // A dry-run leaves the tree as it was, so the real port after it finds it clean.
+    let setup_directory = if dry_run {
+        let scratch = root.join(DRY_RUN_DIRECTORY);
+        if scratch.exists() {
+            fs::remove_dir_all(&scratch)
+                .with_context(|| format!("could not clear {}", scratch.display()))?;
+        }
+        scratch
+    } else {
+        root.join(&app.next)
+    };
+    crate::environment::write_testing_setup(&root, &app, &setup_directory)?;
     let answers_directory = app.next.join("tests/php").join(route_slug(route));
-    let answers =
-        crate::corpus::store_php_answers(&root, &app, route, &root.join(&answers_directory))
-            .await?;
+    let stored_directory = setup_directory.join("tests/php").join(route_slug(route));
+    let answers = crate::corpus::store_php_answers(&root, &app, route, &stored_directory).await?;
     if dry_run {
         let inline = analysis
             .handler
@@ -48,7 +58,8 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
             .then(|| InlineRoute::read(&root.join(&app.legacy), &analysis.route))
             .flatten();
         println!(
-            "{answers} PHP answer(s) stored in {}\n\n{}",
+            "{answers} PHP answer(s) stored in {} (the port stores them in {})\n\n{}",
+            stored_directory.display(),
             answers_directory.display(),
             agent_prompt(
                 &app,
@@ -245,18 +256,22 @@ fn load_route(root: &Path, app: &AppConfig, label: &str) -> anyhow::Result<Route
         .with_context(|| format!("phpgraph has no route `{label}`"))
 }
 
-fn route_scope(
-    root: &Path,
-    app: &AppConfig,
-    analysis: &RouteAnalysis,
-) -> anyhow::Result<Vec<PathBuf>> {
-    let next = &app.next;
-    let route_path = analysis
-        .route
-        .label
-        .split_whitespace()
-        .nth(1)
-        .context("phpgraph route has no path")?;
+/// The handler file stem and function a route's port uses. A controller action keeps its
+/// controller and method; a route handled in the route file (a closure, `Route::view`…) has
+/// neither, so it is named after its static path segments and takes its HTTP method's resource
+/// action, which the convention check accepts.
+fn handler_name(analysis: &RouteAnalysis) -> anyhow::Result<(String, String)> {
+    let mut label = analysis.route.label.split_whitespace();
+    let method = label.next().unwrap_or_default();
+    let route_path = label.next().context("phpgraph route has no path")?;
+    let static_segments = || {
+        route_path
+            .trim_matches('/')
+            .split('/')
+            .filter(|segment| !segment.is_empty() && !segment.starts_with('{'))
+            .map(snake_case)
+            .filter(|segment| !segment.is_empty())
+    };
     let resource = analysis
         .controller
         .as_deref()
@@ -265,12 +280,12 @@ fn route_scope(
         .map(snake_case)
         .filter(|resource| !resource.is_empty())
         .or_else(|| {
-            route_path
-                .trim_matches('/')
-                .split('/')
-                .find(|segment| !segment.starts_with('{'))
-                .map(snake_case)
-                .filter(|resource| !resource.is_empty())
+            let segments = if analysis.handler.is_some() {
+                static_segments().take(1).collect::<Vec<_>>()
+            } else {
+                static_segments().collect::<Vec<_>>()
+            };
+            (!segments.is_empty()).then(|| segments.join("_"))
         })
         // The site root has no segment to name its handler after: Laravel's `/` page is the home page.
         .or_else(|| (route_path.trim_matches('/').is_empty()).then(|| "home".to_owned()))
@@ -278,8 +293,33 @@ fn route_scope(
     let action = analysis
         .handler
         .as_deref()
-        .and_then(|handler| handler.rsplit_once("::").map(|(_, action)| action))
-        .unwrap_or("show");
+        .and_then(|handler| {
+            handler
+                .rsplit_once("::")
+                .map(|(_, action)| action.to_owned())
+        })
+        .unwrap_or_else(|| {
+            match method.split('|').next().unwrap_or_default() {
+                "POST" => "store",
+                "PUT" | "PATCH" => "update",
+                "DELETE" => "destroy",
+                _ => "show",
+            }
+            .to_owned()
+        });
+    Ok((resource, action))
+}
+
+/// Where `futago port --dry-run` writes the testing setup and PHP answers, outside the app.
+const DRY_RUN_DIRECTORY: &str = ".futago/dry-run";
+
+fn route_scope(
+    root: &Path,
+    app: &AppConfig,
+    analysis: &RouteAnalysis,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let next = &app.next;
+    let (resource, action) = handler_name(analysis)?;
     let component = pascal_case(&resource);
     let get_route = analysis
         .route
@@ -312,7 +352,7 @@ fn route_scope(
         } else {
             next.join(format!(
                 "resources/js/pages/{component}/{}.tsx",
-                pascal_case(action)
+                pascal_case(&action)
             ))
         };
         paths.insert(page_path);
@@ -861,11 +901,19 @@ fn agent_prompt(
 ) -> String {
     let handler = match (analysis.handler.as_deref(), inline) {
         (Some(handler), _) => handler.to_owned(),
-        (None, Some(inline)) => format!(
-            "none, the route is handled in the route file ({}), port it as a handler: `{}`",
-            inline.label(),
-            inline.source
-        ),
+        (None, Some(inline)) => {
+            let name = handler_name(analysis).map_or_else(
+                |_| String::new(),
+                |(resource, action)| {
+                    format!(" named `{action}` in `src/http/handlers/{resource}.rs`")
+                },
+            );
+            format!(
+                "none, the route is handled in the route file ({}), port it as a handler{name}: `{}`",
+                inline.label(),
+                inline.source
+            )
+        }
         (None, None) => "unresolved".to_owned(),
     };
     let feedback = previous_feedback.map_or_else(
@@ -883,7 +931,7 @@ fn agent_prompt(
         ),
         Frontend::Json => {
         format!(
-            "This is a JSON API with no frontend: match the PHP response's status, JSON body (keys, order, null fields, error shape) and authentication behaviour exactly. Register the route in `{}/{}`. Use the shared code of the `futago_laravel` crate (source in `crates/futago-laravel/src/`, read only) instead of writing your own: `json_api::{{json_date, model_not_found}}` for dates and the `404` body, `cast::{{php_int, php_string_to_int, php_size}}` for PHP casts and sizes, `form_request::{{wrapped_input, regex_matches, valid_url}}` for FormRequest input and rules, and `bearer::BearerGuard` for a token guard.",
+            "This is a JSON API with no frontend: match the PHP response's status, JSON body (keys, order, null fields, error shape) and authentication behaviour exactly. Register the route in `{}/{}`. Use the shared code of the `futago_laravel` crate (source in `crates/futago-laravel/src/`, read only) instead of writing your own: `json_api::{{json_date, model_not_found}}` for dates and the `404` body, `php_response::{{PhpJson, PhpText}}` for a body PHP sends as it is (`json_encode` escaping, or a plain string), `cast::{{php_int, php_string_to_int, php_size}}` for PHP casts and sizes, `form_request::{{wrapped_input, regex_matches, valid_url}}` for FormRequest input and rules, and `bearer::BearerGuard` for a token guard.",
             app.next.display(),
             app.routes_file.display()
         )
@@ -912,7 +960,7 @@ fn agent_prompt(
     });
     format!(
         "Port `{route}` from `{legacy}` to `{next}`. This is attempt {attempt}/{ATTEMPT_CAP}.\n\
-         Before editing, inspect this route and its source/tests with the phpgraph MCP tools, then use bento MCP tools for the exact `laravel-rust` version in `{next}/Cargo.lock`. Read `{next}/AGENTS.md` when it exists and follow the existing conventions: handlers in `src/http/handlers/<resource>.rs`, models in `src/models/<model>.rs`, each declared in its folder's `mod.rs`. `DATABASE_URL` and `FUTAGO_TEST_DATABASE_URL` name the PostgreSQL test database (`{next}/.env.testing`). When `{next}` has no migrations, its tests build the PHP app's tables from `{next}/tests/php/schema.sql` with `.refresh_database().seed_once(app::testing::legacy_schema)`: never create a table in a test, so a column the PHP table lacks fails the test. Read, list and search files with the Read, Glob and Grep tools: Bash allows only `cargo`, `kekkai`, `phpgraph`, `npm`, `git diff` and `git status`.\n\
+         Before editing, inspect this route and its source/tests with the phpgraph MCP tools, then use bento MCP tools for the exact `laravel-rust` version in `{next}/Cargo.lock`. Read `{next}/AGENTS.md` when it exists and follow the existing conventions: handlers in `src/http/handlers/<resource>.rs`, models in `src/models/<model>.rs`, each declared in its folder's `mod.rs`. `DATABASE_URL` and `FUTAGO_TEST_DATABASE_URL` name the PostgreSQL test database (`{next}/.env.testing`). When `{next}` has no migrations, its tests build the PHP app's tables from `{next}/tests/php/schema.sql` with `.refresh_database().seed_once(app::testing::legacy_schema)`: never create a table in a test, so a column the PHP table lacks fails the test. Read, list and search files with the Read, Glob and Grep tools: Bash allows only `cargo`, `kekkai`, `phpgraph`, `npm`, `git diff` and `git status`. Do not edit `Cargo.toml`: besides the app's dependencies, the only crates allowed are `futago_laravel::image` (decode, resize and encode images, as `intervention/image`) and `futago_laravel::ammonia` (sanitize HTML or SVG with an allowlist, as HTMLPurifier or `enshrined/svg-sanitize`).\n\
          phpgraph handler: {}; models: {}; reachable methods: {}.\n\
          Implement only this route inside the Kekkai-declared scope. Do not edit `crates/futago-cli/`. Add or extend focused feature tests{answers_rule} {identity_rule} Do not add dependencies, migrations, or unrelated routes. {response_rule} Run the relevant tests and review your diff. Do not commit.\n\
          If the route is implemented, reviewed, and its relevant tests pass, end your response with the exact line `FUTAGO_PORT_READY`. If tool permissions or Kekkai scope prevent progress, stop immediately and end with `FUTAGO_PORT_BLOCKED`. Otherwise end with `FUTAGO_PORT_NEEDS_WORK` and state the remaining blockers.\n\
@@ -1174,9 +1222,9 @@ mod tests {
 
     use super::{
         AgentOutcome, AppConfig, ClaudeResponse, agent_outcome, agent_prompt, blocking_changes,
-        format_changed_files, inertia_component_for_action, inertia_page_path, is_ready,
-        is_test_database_url, mcp_config_for_app, parse_agent_response, refused_tools, route_scope,
-        route_slug, unformatted_files,
+        format_changed_files, handler_name, inertia_component_for_action, inertia_page_path,
+        is_ready, is_test_database_url, mcp_config_for_app, parse_agent_response, refused_tools,
+        route_scope, route_slug, unformatted_files,
     };
 
     fn route_analysis(route: &str, controller: &str, handler: &str) -> RouteAnalysis {
@@ -1756,6 +1804,52 @@ class ExampleController
 
         assert!(paths.contains(&"apps/next/src/http/handlers/home.rs".to_owned()));
         assert!(paths.contains(&"apps/next/tests/home.rs".to_owned()));
+    }
+
+    #[test]
+    fn a_route_file_handler_takes_its_path_and_method_action() {
+        let mut analysis = route_analysis("POST /api/broadcasting/auth", "", "");
+        analysis.controller = None;
+        analysis.handler = None;
+        assert_eq!(
+            handler_name(&analysis).expect("name"),
+            ("api_broadcasting_auth".to_owned(), "store".to_owned())
+        );
+        for (route, action) in [
+            ("GET /lastfm/callback", "show"),
+            ("PUT|PATCH /api/queue/{state}", "update"),
+            ("DELETE /api/me/sessions/others", "destroy"),
+        ] {
+            let mut analysis = route_analysis(route, "", "");
+            analysis.controller = None;
+            analysis.handler = None;
+            assert_eq!(handler_name(&analysis).expect("name").1, action, "{route}");
+        }
+
+        let inline = crate::inline_route::InlineRoute {
+            kind: crate::inline_route::InlineKind::Closure,
+            location: "routes/api.base.php:162".to_owned(),
+            source: "Route::post('broadcasting/auth', static fn (Request $request): mixed => Broadcast::auth($request));".to_owned(),
+        };
+        let app = AppConfig {
+            frontend: crate::app::Frontend::Json,
+            ..AppConfig::default()
+        };
+        let prompt = agent_prompt(
+            &app,
+            "POST /api/broadcasting/auth",
+            &analysis,
+            Some(&inline),
+            None,
+            1,
+            None,
+        );
+        assert!(prompt.contains("named `store` in `src/http/handlers/api_broadcasting_auth.rs`"));
+        assert!(prompt.contains("php_response::{PhpJson, PhpText}"));
+        assert!(
+            prompt.contains("`futago_laravel::image`")
+                && prompt.contains("`futago_laravel::ammonia`")
+        );
     }
 
     #[test]

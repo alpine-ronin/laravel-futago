@@ -4,7 +4,8 @@
 //! both apps serve the same browser, with the steps every Blade form route repeats on it
 //! ([`legacy_form`]). `futago scaffold` wires it into a new app.
 //!
-//! For JSON APIs: Eloquent's date format and the `404` body ([`json_api`]), PHP's casts and sizes
+//! For JSON APIs: Eloquent's date format and the `404` body ([`json_api`]), a body PHP sends as
+//! it is ([`php_response`]), PHP's casts and sizes
 //! ([`cast`]), a FormRequest's wrapped input and the `regex`/`url` rules ([`form_request`]), and a
 //! token guard an app implements for its own token format ([`bearer`]). For apps whose users verify
 //! their email, PHP's signed verification email ([`verify_email`]); for password resets, PHP's
@@ -30,6 +31,7 @@ pub mod legacy_schema;
 pub mod legacy_session;
 pub mod php;
 pub mod php_page;
+pub mod php_response;
 pub mod redirects;
 pub mod reset_password;
 pub mod sanctum;
@@ -43,6 +45,14 @@ use laravel::http::middleware::TokenMismatch;
 use laravel::prelude::*;
 
 pub use redirects::laravel_redirects;
+
+/// The crates a port may use besides the app's own dependencies: its scope excludes
+/// `Cargo.toml`, so these are reached as `futago_laravel::image` and `futago_laravel::ammonia`.
+/// `image` decodes, resizes and encodes PNG, JPEG, GIF, WebP and AVIF (a re-encoded image keeps
+/// no EXIF data), as `intervention/image` does; `ammonia` sanitizes HTML, as HTMLPurifier does,
+/// and SVG with an SVG tag and attribute allowlist, as `enshrined/svg-sanitize` does.
+pub use ammonia;
+pub use image;
 
 /// Registers the routes Laravel packages add to every app: `GET /sanctum/csrf-cookie`.
 pub fn routes(route: &mut Router) {

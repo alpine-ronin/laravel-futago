@@ -9,6 +9,7 @@ description = "Laravel PHP behaviour every laravel-rust port needs to match its 
 
 [dependencies]
 aes = "0.9"
+ammonia = "4"
 base64 = "0.23"
 cbc = { version = "0.2", features = ["alloc"] }
 form_urlencoded = "1"
@@ -16,6 +17,7 @@ futago-diff = { path = "../futago-diff" }
 hex = "0.4"
 hmac = "0.13"
 httpdate = "1"
+image = { version = "0.25", default-features = false, features = ["avif", "gif", "jpeg", "png", "webp"] }
 laravel-rust = { version = "0.5", features = ["database-postgres"] }
 md-5 = "0.11"
 rand = "0.10"

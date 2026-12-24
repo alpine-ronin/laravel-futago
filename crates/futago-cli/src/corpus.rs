@@ -2143,6 +2143,14 @@ fn collect_files(
     Ok(())
 }
 
+/// Whether a double-quoted PHP string interpolates a variable: `$name` or `{$…}`.
+pub(crate) fn has_php_interpolation(text: &str) -> bool {
+    text.as_bytes().windows(2).any(|pair| {
+        pair[0] == b'$' && (pair[1] == b'_' || pair[1] == b'{' || pair[1].is_ascii_alphabetic())
+            || pair == b"{$"
+    })
+}
+
 fn php_http_calls(source: &str) -> Vec<(String, String, usize)> {
     let bytes = source.as_bytes();
     let mut calls = Vec::new();
@@ -2203,7 +2211,10 @@ fn php_http_calls(source: &str) -> Vec<(String, String, usize)> {
                 .filter(|byte| *byte == b'\n')
                 .count()
                 + 1;
-            calls.push((method.to_owned(), target, line));
+            // A variable PHP fills in at test time (`"…state=$state"`) has no value here.
+            if !(quote == b'"' && has_php_interpolation(&target)) {
+                calls.push((method.to_owned(), target, line));
+            }
         }
         cursor = index.saturating_add(1).max(arrow + 2);
     }
@@ -3148,7 +3159,17 @@ pub(crate) async fn store_php_answers(
 
     fs::create_dir_all(directory)
         .with_context(|| format!("could not create {}", directory.display()))?;
+    let mut stored = 0;
     for record in &records {
+        // Corpora built before interpolated targets were dropped still hold them.
+        if has_php_interpolation(&record.target) {
+            eprintln!(
+                "warning: skipping PHP answer {} for {} {}: its target holds an unfilled PHP variable",
+                record.id, record.method, record.target
+            );
+            continue;
+        }
+        stored += 1;
         let mut request = record.clone();
         if let Some(key) = app_key.as_deref().filter(|_| signed(record)) {
             request.target = signed_target(&record.target, &host, key);
@@ -3202,7 +3223,7 @@ pub(crate) async fn store_php_answers(
         fs::write(&body_path, &answer.response.body)
             .with_context(|| format!("could not write {}", body_path.display()))?;
     }
-    Ok(records.len())
+    Ok(stored)
 }
 
 /// Whether the corpus route `GET|HEAD /chirps` is phpgraph's `GET /chirps`: the same path, and
@@ -3351,8 +3372,10 @@ fn public_host(base_url: &str) -> anyhow::Result<HeaderValue> {
     HeaderValue::from_str(&authority).context("legacy upstream host is not a valid header value")
 }
 
+/// A PHP test may call `$this->get('lastfm/callback')`: Laravel reads it from the site root.
 fn join_url(base_url: &str, target: &str) -> String {
-    format!("{}{}", base_url.trim_end_matches('/'), target)
+    let separator = if target.starts_with('/') { "" } else { "/" };
+    format!("{}{separator}{target}", base_url.trim_end_matches('/'))
 }
 
 fn request_representation(record: &CorpusRecord) -> &'static str {
@@ -3692,6 +3715,32 @@ mod tests {
         assert_eq!(calls[0].1, "/contacts?search=Martin");
         assert_eq!(calls[1].0, "POST");
         assert_eq!(calls[1].1, "/login");
+    }
+
+    #[test]
+    fn drops_test_calls_whose_target_php_interpolates() {
+        let calls = php_http_calls(
+            "$this->get(\"lastfm/callback?token=lastfm-token&state=$state\");\n\
+             $this->get(\"lastfm/callback?state={$flow->state}\");\n\
+             $this->get('lastfm/callback?state=$state');\n\
+             $this->get(\"lastfm/callback?token=lastfm-token&state=unknown\");",
+        );
+
+        let targets: Vec<_> = calls.iter().map(|call| call.1.as_str()).collect();
+        assert_eq!(
+            targets,
+            [
+                "lastfm/callback?state=$state",
+                "lastfm/callback?token=lastfm-token&state=unknown"
+            ]
+        );
+        assert_eq!(
+            super::join_url("http://127.0.0.1:8014/", "lastfm/callback?state=unknown"),
+            "http://127.0.0.1:8014/lastfm/callback?state=unknown"
+        );
+        assert_eq!(super::join_url("http://php", "/login"), "http://php/login");
+        assert!(super::has_php_interpolation("a?state=$state"));
+        assert!(!super::has_php_interpolation("a?price=5$"));
     }
 
     #[test]

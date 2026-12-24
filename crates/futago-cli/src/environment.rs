@@ -46,16 +46,17 @@ pub(crate) fn run(action: EnvAction, root: &Path) -> anyhow::Result<()> {
         EnvAction::Reset => reset(root, &app),
         EnvAction::Down => down(root, &app),
         EnvAction::Check => check(root, &app),
-        EnvAction::Testing => write_testing_setup(root, &app),
+        EnvAction::Testing => write_testing_setup(root, &app, &root.join(&app.next)),
     }
 }
 
 /// What `cargo test` in the Rust app needs without `futago port`: `.env.testing` naming the test
 /// database (laravel-rust reads it under `for_testing`), and the PHP database's schema, which
 /// the tests load with `futago_laravel::legacy_schema` instead of creating their own tables.
-pub(crate) fn write_testing_setup(root: &Path, app: &AppConfig) -> anyhow::Result<()> {
+/// `next` is where they go: the app, or a scratch folder for `futago port --dry-run`.
+pub(crate) fn write_testing_setup(root: &Path, app: &AppConfig, next: &Path) -> anyhow::Result<()> {
     let url = crate::port::test_database_url(root, app)?;
-    let next = root.join(&app.next);
+    fs::create_dir_all(next).with_context(|| format!("could not create {}", next.display()))?;
     let env_path = next.join(".env.testing");
     fs::write(
         &env_path,

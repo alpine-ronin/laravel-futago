@@ -390,7 +390,30 @@ an estimate.
 - Done when: tests for each case; dry-runs of `POST /api/broadcasting/auth`, `POST /api/one-time-token`, `GET
   /lastfm/callback` and `GET /api/embeds/{embed}/{options}` pass with `git status` clean after them; the allowed-crate
   list is recorded here. `$0`.
-- Handoff:
+- Handoff (2026-12-24, Step 5 done): spend `$0`. Gap 5: `scripts/check-next-conventions.py` applies the action-name
+  and response rules only to the public async functions a route module uses (any identifier in a `routes/` file);
+  the two refusals that cost routes were helpers (`pub fn cache_key(..) -> String`, `Ok("1".to_owned())` in a
+  private fn), now accepted; new `futago_laravel::php_response::{PhpJson, PhpText, json_encode}` (PHP's
+  `json_encode` escaping of `/` and non-ASCII, `text/html; charset=UTF-8` for a string), named in the checker's
+  messages and the JSON prompt. Gap 6: an unwired public helper (`ensure_embeds_enabled`) keeps its name; a route with
+  no controller action gets `handler_name`: file `src/http/handlers/<static segments joined>.rs`, action from the HTTP
+  method (GET `show`, POST `store`, PUT/PATCH `update`, DELETE `destroy`), named in the prompt (`POST
+  /api/broadcasting/auth` → `store` in `api_broadcasting_auth.rs`). Gap 7: `php_http_calls` drops a double-quoted
+  target that interpolates a variable, `store_php_answers` skips one in an older corpus with a warning; the real
+  "builder error" was a target without a leading `/` (`lastfm/callback?…`), fixed in `join_url` (koel has 26 train
+  and 15 held-out such probes, none in the three earlier apps). Gap 9, allowed crates (user's choice), re-exported by
+  `futago_laravel` and named in the prompt: `image` 0.25 (`avif`, `gif`, `jpeg`, `png`, `webp`) and `ammonia` 4
+  (HTML; SVG with an allowlist); no SVG helper written. Gap 10: `--dry-run` writes `.env.testing`, `schema.sql` and
+  the answers under `.futago/dry-run/` (cleared each run). Real dry-runs (release binary, koel): `POST
+  /api/broadcasting/auth` 0 answers, `GET /api/one-time-token` 2 (the route is GET, not POST), `GET /lastfm/callback`
+  3 (the `$state` probe skipped), `GET /api/embeds/{embed}/{options}` 2; `git status` on `apps/` clean after each.
+  Check list: build, clippy `-D warnings`, fmt, 226 tests, checker self-test 15 cases, checker passes on the four
+  apps. Not run: the three earlier apps' held-out replays (replay reads only `join_url` of this change, and their
+  corpora have no target without `/`, so their requests are unchanged); koel's replay, whose 15 formerly unbuildable
+  probes now get sent (Step 7). Files touched: `scripts/check-next-conventions.py`, `port.rs`, `corpus.rs`,
+  `environment.rs`, prompt snapshots, `futago-laravel` (`Cargo.toml`, `lib.rs`, `php_response.rs`,
+  `tests/allowed_crates.rs`), `Cargo.lock`, `README.md`, `FINDINGS.md`, `PLAN.md`. Next action: Step 6, the decision on
+  PHP answers for write routes, in a new session.
 
 ## Step 6: PHP answers for write routes
 - Goal: decide, then (if chosen) let `store_php_answers` record PHP answers for write probes on fresh database copies,
