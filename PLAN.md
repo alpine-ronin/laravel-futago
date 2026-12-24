@@ -254,7 +254,8 @@ and measures how many routes reach parity with no hand edit.
 # Plan 6: fix the tool gaps, then release futago
 
 Starts once Plan 5 Steps 4 and 5 are done: Step 5's ranking of the tool gaps by the routes they cost sets the order of
-Steps 2–5 below (Step 1 put gaps 1 and 2 first, and gaps 9 and 10 in Step 4). The tool freeze (tag `plan5-freeze`) ends with Plan 5. Same rules as "How to run this plan" above:
+Steps 3–6 below (Step 1 put the dependencies first, then gaps 1 and 2, and gaps 9 and 10 in Step 5). The tool
+freeze (tag `plan5-freeze`) ends with Plan 5. Same rules as "How to run this plan" above:
 one step per session, kekkai scope first, the full check list at the end of each step, and Ping CRM `81/81`, RealWorld
 `58/58`, Chirper `68/68` held after any change to `crates/` or `templates/`. Paid runs still need the user's yes with
 an estimate.
@@ -268,19 +269,35 @@ an estimate.
   install --git`), not published on crates.io. First version `0.1.0`, tag `v0.1.0`. All five crates ship in the
   repository; only `futago-cli` (the `futago` binary) is the installed product, the others stay internal path crates
   (`publish = false`). Step order: gaps 1 and 2 (11 routes) before gaps 3, 4 and 8, so the old Steps 2 and 3 are
-  swapped; gaps 9 and 10 join Step 4.
-- Handoff (2026-12-24, Step 1 done): spend `$0`. Release target recorded above; Steps 2–4 reordered, gaps 9 and 10
-  added to Step 4, Steps 7–9 adjusted to a public source release. Files touched: `PLAN.md`. Next action: Step 2
-  (prompt and bearer auth, gaps 1 and 2) in a new session.
+  swapped; gaps 9 and 10 join the convention-checks step. Then, at the user's request, the dependencies step moves to
+  Step 2: phpgraph released and every dependency on its latest version before any tool fix.
+- Handoff (2026-12-24, Step 1 done): spend `$0`. Release target recorded above; Plan 6 reordered: Step 2
+  dependencies (phpgraph release, all dependencies latest), Step 3 prompt and bearer auth, Step 4 outcome
+  classification, Step 5 convention checks with gaps 9 and 10; Steps 8–9 adjusted to a public source release. phpgraph:
+  `v2.6.0` is out on `origin`, the resource fix `b7f0ae2` is only on its branch. Files touched: `PLAN.md`. Next
+  action: Step 2, open the phpgraph PR for `fix/laravel-resource-only-except` (user's yes first), in a new session.
 
-## Step 2: Prompt and bearer auth (gaps 1, 2)
+## Step 2: Dependencies first
+- Goal: run Plan 6 on released, latest versions before any tool fix: merge phpgraph's `fix/laravel-resource-only-except`
+  (`b7f0ae2`, not in `v2.6.0`) upstream and release it; laravel-rust and the bento kit on their latest matching versions
+  (bento still declares `0.1.4` against `0.2.0`); Kekkai pinned to its latest release; every Cargo dependency of the
+  workspace and of the four Rust apps on its latest release (`cargo update`, then the manifests' version
+  requirements); every dependency resolves from a public source (no local `path` outside the workspace), so `cargo
+  install --git` works on a fresh machine. The phpgraph PR, its merge and its release tag are outward-facing: the
+  user's yes at that time.
+- Done when: the phpgraph release is tagged on `origin`; `README.md`'s version table names only released, latest
+  versions; `cargo metadata` shows no path dependency outside the workspace; the check list passes and the four apps
+  still hold (Ping CRM, RealWorld, Chirper, koel `286/645`). `$0`.
+- Handoff:
+
+## Step 3: Prompt and bearer auth (gaps 1, 2)
 - Goal: the port prompt gives the right identity and probe guidance for `auth = "bearer"` (gap 1) and drops the stale
   "`crates/futago-cli/` is temporarily included" line (gap 2).
 - Done when: a prompt snapshot test for a bearer app and a session app; `futago port <koel route> --dry-run` shows the
   new text. `$0`.
 - Handoff:
 
-## Step 3: Port outcome classification (gaps 3, 4, 8)
+## Step 4: Port outcome classification (gaps 3, 4, 8)
 - Goal: an attempt is `blocked` only on the `FUTAGO_PORT_BLOCKED` marker or the CLI's own scope or permission error,
   never on the agent's prose (gap 8); a Claude usage-limit answer is named and stops the batch (gap 3); a ready attempt
   that fails only `cargo fmt --check` runs `cargo fmt` or gets another attempt (gap 4).
@@ -288,7 +305,7 @@ an estimate.
   /api/embed-options`, `PUT /api/me/password`); `cargo test --workspace` passes. `$0`.
 - Handoff:
 
-## Step 4: Convention checks, corpus probes, dependencies and dry-run (gaps 5, 6, 7, 9, 10)
+## Step 5: Convention checks, corpus probes, allowed crates and dry-run (gaps 5, 6, 7, 9, 10)
 - Goal: `laravel-rust-conventions` accepts a plain-string or inline response when PHP sends one (gap 5) and a closure
   route's handler name (gap 6); the corpus fills or drops unfilled placeholders such as `$state` (gap 7); a port may
   use a reviewed list of allowed crates (an image crate, an HTML/SVG sanitizer) from the shared layer (gap 9);
@@ -298,27 +315,18 @@ an estimate.
   list is recorded here. `$0`.
 - Handoff:
 
-## Step 5: PHP answers for write routes
+## Step 6: PHP answers for write routes
 - Goal: decide, then (if chosen) let `store_php_answers` record PHP answers for write probes on fresh database copies,
   as replay already does, so a write route's agent no longer works from the PHP code alone.
 - Done when: the decision is recorded here; if built, a koel write route's dry-run stores more than 0 answers and the
   three earlier apps still hold. `$0`.
 - Handoff:
 
-## Step 6: Re-measure on koel
+## Step 7: Re-measure on koel
 - Goal: retry the koel routes that failed or never ran (gap-caused failures from `FINDINGS.md`) with the fixed tool,
   and measure how many reach parity with no hand edit.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` recorded in `FINDINGS.md` against
   Plan 5's result; spend per route recorded. Paid: estimate first, the user's yes.
-- Handoff:
-
-## Step 7: Dependencies
-- Goal: run on released versions only: the phpgraph `Route::resource()->only()/->except()` fix (today the local build
-  `2.5.0-1-gb7f0ae2`) merged and released upstream; laravel-rust and the bento kit on matching versions (bento still
-  declares `0.1.4` against `0.2.0`); Kekkai version pinned. Every Cargo dependency resolves from a public source (no
-  local `path` outside the workspace), so `cargo install --git` works on a fresh machine.
-- Done when: `README.md`'s version table names only released versions, `cargo metadata` shows no path dependency
-  outside the workspace, and the four apps still hold.
 - Handoff:
 
 ## Step 8: Runners in the repository
