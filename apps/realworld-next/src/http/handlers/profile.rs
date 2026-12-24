@@ -1,5 +1,5 @@
+use futago_laravel::bearer::BearerGuard;
 use futago_laravel::json_api::model_not_found;
-use laravel::auth::RequestGuard;
 use laravel::db;
 use laravel::prelude::*;
 use serde_json::{Map, Value};
@@ -22,7 +22,7 @@ pub async fn show(
         return Ok(model_not_found(RESOURCE_NOT_FOUND));
     };
 
-    let viewer = guard.user(&request).await?;
+    let viewer = guard.user_for_request(&request).await?;
     let mut resource = Map::new();
     resource.insert("username".to_owned(), Value::from(profile.username));
     resource.insert("bio".to_owned(), Value::from(profile.bio));

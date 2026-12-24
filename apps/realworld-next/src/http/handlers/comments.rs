@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
+use futago_laravel::bearer::BearerGuard;
 use futago_laravel::cast::php_string_to_int;
 use futago_laravel::form_request::wrapped_input;
 use futago_laravel::json_api::{json_date, model_not_found};
-use laravel::auth::RequestGuard;
 use laravel::db;
 use laravel::http::StatusCode;
 use laravel::model::create;
@@ -65,7 +65,7 @@ pub async fn list(
             .collect(),
     };
 
-    let viewer = guard.user(&request).await?;
+    let viewer = guard.user_for_request(&request).await?;
     let following: Option<HashSet<i64>> = match (&viewer, author_ids.is_empty()) {
         (Some(viewer), false) => {
             let viewer_id = viewer.id;

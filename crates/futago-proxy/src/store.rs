@@ -576,13 +576,14 @@ impl ComparisonStore {
     }
 }
 
+/// Takes `&'static str` names: they are interpolated into the SQL, so they must not come from input.
 async fn ensure_column(
     pool: &SqlitePool,
-    table: &str,
-    column: &str,
-    definition: &str,
+    table: &'static str,
+    column: &'static str,
+    definition: &'static str,
 ) -> Result<(), StoreError> {
-    let rows = sqlx::query(&format!("PRAGMA table_info({table})"))
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA table_info({table})")))
         .fetch_all(pool)
         .await?;
     let exists = rows.iter().any(|row| {
@@ -590,9 +591,9 @@ async fn ensure_column(
             .is_ok_and(|name| name == column)
     });
     if !exists {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE {table} ADD COLUMN {column} {definition}"
-        ))
+        )))
         .execute(pool)
         .await?;
     }

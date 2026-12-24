@@ -43,8 +43,8 @@ The crates, the `futago` binary, `futago.toml`, the `FUTAGO_*` environment varia
 | Node.js / npm | `v26.14.0` (LTS Lithium) / `11.21.3`, Node installed with nvm |
 | PHP / Composer | `8.3.37` / `2.10.3`, in the `legacy` Docker image (`pdo_pgsql`, `gd`, `exif` enabled) |
 | phpgraph | `2.6.1`, release binary in `~/.local/bin` |
-| Kekkai | `0.1.0` |
-| bento-mcp / Laravel Rust | `0.2.0` / `0.2.0`; bento's public `KIT_VERSION.md` still targets `0.1.4` |
+| Kekkai | `0.2.0`, release binary in `~/.local/bin` |
+| bento-mcp / Laravel Rust | `0.5.0` / `0.5.0`; bento's kit `v0.5.0` targets the same version |
 | oha / k6 | `1.17.0` / `v2.4.0` |
 
 Host tools are installed in `~/.cargo/bin`, `~/.local/bin`, `~/.laravel/bin` and nvm. If a new session does not load these paths, run:
@@ -363,7 +363,7 @@ For a JSON API or a Blade app (`frontend = "json"` or `"blade"`) the behaviours 
 
 ## Laravel Rust: first route
 
-`apps/next` was generated with the Laravel CLI and `--rust`. The lockfile resolves `laravel-rust` `0.2.0`; the bento installation and its rules were also initialised for this version. The bento repository's `KIT_VERSION.md` still declares `0.1.4`; the spike continues on `0.2.0` at your request, so the examples published by bento may be out of date.
+`apps/next` was generated with the Laravel CLI and `--rust`. The lockfile resolves `laravel-rust` `0.5.0`, the version bento's kit `v0.5.0` targets. The app's skills and `AGENTS.md` still come from the skeleton it was generated with. laravel-rust answers a CSRF mismatch with `403` since `0.3`; `FutagoServiceProvider` maps it back to PHP's `419`.
 
 To create another Laravel Rust app with Futago's shared framework compatibility layer, run from the repository root:
 
@@ -419,7 +419,7 @@ cargo test --workspace
 - `apps/legacy` holds the Ping CRM checkout ignored by the repository; the signed identity middleware is versioned as a patch and re-applied by `scripts/setup-legacy.sh`. A checkout that still carries the old `pingcrm-local-auth.patch` must first get back to its pinned state: `git -C apps/legacy checkout bootstrap/app.php` and delete `apps/legacy/app/Http/Middleware/FutagoUserHeader.php`.
 - `GET /` and `GET /contacts` are ported on the Rust side; `GET /login` stays in shadow without a port and is not covered by the validated parity. `GET /contacts` stays configured `legacy` in the proxy until its parity is validated; the other lists and edit pages are not ported yet.
 - The proxy only mirrors `GET` and `HEAD`. A write (`POST`, `PUT`, `PATCH`, `DELETE`) is never shadowed: it stays on PHP unless its route is declared `rust`, and then Rust alone serves it, with no PHP mirror and no live comparison. Write parity comes from `futago replay --allow-writes`; `set-mode` has no readiness data for writes, so `POST /login` and `DELETE /logout` are set to `rust` in `futago.toml` directly.
-- The identity comes from the PHP session through the proxy; Rust does not read the Laravel cookie itself and only handles integer user ids of the `file` driver (PHP serialisation). The bento kit still targets Laravel Rust `0.1.4`, while the validated app uses `0.2.0`.
+- The identity comes from the PHP session through the proxy; Rust does not read the Laravel cookie itself and only handles integer user ids of the `file` driver (PHP serialisation).
 - The login throttle key holds the client IP each app sees: locally PHP in Docker sees the bridge gateway and Rust sees `127.0.0.1`, so failed attempts on one app do not count on the other; both apps must see the same client IP (trusted forwarded headers) for a shared lockout. Non-ASCII emails also get a different key than PHP's `htmlentities` folding.
 - Rust's guest redirect (`authenticate` route middleware) lives in `apps/next`, not yet in `futago-laravel` or the scaffold template. It stores `url.intended` in the PHP session like `redirect()->guest()`. The `apps/next` tests read `../legacy/.env` and write PHP session files into `apps/legacy/storage`, because the legacy session settings come from process variables that the test builder does not set.
 - A page Rust serves to a client with a PHP session does not refresh the PHP session cookie's expiry, and its flash messages (from the ported writes) go to the Rust session, not PHP's. A `419` from Rust does not write the new PHP session PHP would have started.

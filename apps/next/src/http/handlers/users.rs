@@ -7,7 +7,7 @@ use laravel::model::{create, model, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::url;
-use laravel::validation::{Field, InputValue, Rule, RuleError, Rules, Validate, ValidatesRequest, ValidationRule};
+use laravel::validation::{Field, Rule, RuleError, Rules, Validate, ValidatesRequest, ValidationRule};
 
 use crate::models::PingCrmUser;
 
@@ -141,12 +141,14 @@ struct LaravelBoolean;
 
 impl ValidationRule for LaravelBoolean {
     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
-        let accepted = match field.value {
-            None | Some(InputValue::Null | InputValue::Bool(_)) => true,
-            Some(InputValue::String(value)) => matches!(value.as_str(), "0" | "1"),
-            Some(InputValue::Number(number)) => matches!(number.as_str(), "0" | "1" | "-0"),
-            Some(_) => false,
-        };
+        let accepted = field.value.is_none_or(|value| {
+            value.is_null()
+                || value.is_bool()
+                || value.as_str().is_some_and(|text| matches!(text, "0" | "1"))
+                || value
+                    .as_number()
+                    .is_some_and(|number| matches!(number.as_str(), "0" | "1" | "-0"))
+        });
 
         if accepted {
             Ok(())

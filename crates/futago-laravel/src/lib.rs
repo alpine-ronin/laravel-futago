@@ -39,6 +39,7 @@ pub mod vite;
 use laravel::config::{Config, Env};
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
+use laravel::http::middleware::TokenMismatch;
 use laravel::prelude::*;
 
 pub use redirects::laravel_redirects;
@@ -50,7 +51,8 @@ pub fn routes(route: &mut Router) {
 
 /// Sets this crate's config sections, which an app does not discover outside its own crate, and
 /// replaces the `vite` and `attributes` template functions with Laravel PHP's formats ([`vite`],
-/// [`attributes`]), and finds this crate's views under `futago::`, such as [`verify_email`]'s:
+/// [`attributes`]), answers a CSRF mismatch with PHP's `419`, and finds this crate's views under
+/// `futago::`, such as [`verify_email`]'s:
 /// `.with_providers(|providers| { providers.add(futago_laravel::FutagoServiceProvider); })`.
 pub struct FutagoServiceProvider;
 
@@ -65,6 +67,17 @@ impl ServiceProvider for FutagoServiceProvider {
         app.views().minijinja(move |environment| {
             vite::register(environment, public_dir.clone());
             attributes::register(environment);
+        });
+
+        // laravel-rust 0.3 answers a CSRF mismatch with `403` and an `X-CSRF-Error` header; PHP
+        // Laravel answers `419` without one.
+        let errors = app.errors();
+        errors.status::<TokenMismatch>(419);
+        errors.respond(|mut response, error, _request| {
+            if error.is::<TokenMismatch>() {
+                response.headers_mut().remove("x-csrf-error");
+            }
+            response
         });
     }
 }

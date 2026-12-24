@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
+use futago_laravel::bearer::BearerGuard;
 use futago_laravel::cast::php_size;
 use futago_laravel::form_request::wrapped_input;
 use futago_laravel::json_api::model_not_found;
-use laravel::auth::RequestGuard;
 use laravel::db;
 use laravel::http::StatusCode;
 use laravel::model::create;
@@ -61,7 +61,7 @@ pub async fn list(guard: Inject<JwtGuard>, request: Request) -> laravel::Result<
     }
     let articles = query.get().await?;
 
-    let viewer = guard.user(&request).await?;
+    let viewer = guard.user_for_request(&request).await?;
     let articles = ArticleResource::collect(articles, viewer.as_ref()).await?;
 
     Ok(ArticlesCollection(articles).into_response())
@@ -113,7 +113,7 @@ pub async fn show(
         return Ok(model_not_found(RESOURCE_NOT_FOUND));
     };
 
-    let viewer = guard.user(&request).await?;
+    let viewer = guard.user_for_request(&request).await?;
     let mut articles = ArticleResource::collect(vec![article], viewer.as_ref()).await?;
 
     let mut body = Map::new();

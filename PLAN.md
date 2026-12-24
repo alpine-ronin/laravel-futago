@@ -315,6 +315,24 @@ an estimate.
   - Next action: install `bento-mcp` 0.5.0 from the release in place of `0.2.0`; then laravel-rust `0.5` in the four
     apps and the templates (laravel-rust's `docs/upgrade.md`, as in bento 17.1: `one_of([..])`, `Option<JobId>`),
     Kekkai `v0.2.0`, `cargo update` and manifest bumps, the check list and the four app scores; in a new session.
+  - Done (2026-12-24, Step 2 done): spend `$0`. Installed from their releases (sha256 checked; old binaries kept
+    as `~/.local/bin/bento-mcp-0.2.0` and `kekkai-0.1.0`): `bento-mcp 0.5.0`, Kekkai `0.2.0`. laravel-rust `0.5` in
+    the four apps, `templates/laravel-rust-app` and `futago-laravel`; fixes the upgrade needed: `db::AssertSqlSafe`
+    and `Transaction` (0.3), `RequestGuard::user(&mut Request)` (RealWorld handlers call
+    `BearerGuard::user_for_request`), `InputValue` accessors, `Field::request` now private (Ping CRM's organization
+    rule reads the user from a hidden `laravel::context` value set by the handler: a `rules` hook would skip the rule
+    when another field fails to decode). Parity fixes: `FutagoServiceProvider` maps `TokenMismatch` back to PHP's
+    `419` and drops `X-CSRF-Error`; koel's equalizer preset id uppercased (`Ulid` displays lowercase since 0.4).
+    Workspace on latest majors: `base64 0.23`, `reqwest 0.13` (`rustls`), `toml 1`, `sqlx 0.9` (`runtime-tokio`;
+    `ensure_column` wraps `AssertSqlSafe`, names `&'static str`), `rand 0.10`; Ping CRM `mimalloc 3`; every lock
+    updated (only transitive `generic-array`, `matchit` stay behind). `cargo metadata`: no path or git dependency
+    outside the workspace. Check list green: workspace clippy, fmt, 215 tests; apps fmt, clippy and tests (Ping CRM
+    114, RealWorld 94, Chirper 206, koel 586). Held-out (release binary, fresh `env up`, `--allow-writes`): Ping CRM
+    `82/82`, RealWorld `58/58`, Chirper `75/76` (known `caller()` miss), koel `286/645`, coverage `590/784`. The disk
+    filled twice (app `target/` up to 71 GB): stale app build output cleaned. Pending decision: Rust `1.101.0` is out,
+    `rust-toolchain.toml` pins `1.100.0` (not a Cargo dependency, left as is). Kekkai scope widened for
+    `apps/*/database/**` and `crates/futago-proxy/src/store.rs`. Files touched: see the Step 2 commit. Next action:
+    Step 3, prompt and bearer auth, in a new session.
 
 ## Step 3: Prompt and bearer auth (gaps 1, 2)
 - Goal: the port prompt gives the right identity and probe guidance for `auth = "bearer"` (gap 1) and drops the stale

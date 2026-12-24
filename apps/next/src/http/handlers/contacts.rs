@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use futago_laravel::identity;
+use laravel::context;
 use laravel::db::col;
 use laravel::http::{Redirect, Request};
 use laravel::inertia::{self, Page, props};
@@ -251,6 +252,10 @@ struct UpdateContactInput {
     postal_code: Sometimes<Option<String>>,
 }
 
+/// Context key of the user whose account `InvalidOrganization` checks: laravel-rust 0.5 hides the
+/// request from custom rules, and a `rules` hook would skip the rule when another field fails to decode.
+const ORGANIZATION_USER: &str = "futago.contacts.organization_user";
+
 #[derive(Debug)]
 struct InvalidOrganization;
 
@@ -264,8 +269,8 @@ impl ValidationRule for InvalidOrganization {
             return Ok(());
         };
 
-        let request = field.request("InvalidOrganization")?;
-        let user_id = identity::user_id(request)?;
+        let user_id: i64 = context::get_hidden(ORGANIZATION_USER)
+            .ok_or_else(|| laravel::abort_with(500, "InvalidOrganization needs the user in the context."))?;
         let user = PingCrmUser::find_or_fail(user_id).await?;
         let organizations = Organization::query()
             .filter(Organization::id.eq(organization_id) & Organization::account_id.eq(user.account_id))
@@ -288,6 +293,7 @@ impl ValidatesRequest for StoreContactInput {
 
 pub async fn store(request: Request) -> laravel::Result<Redirect> {
     let user_id = identity::user_id(&request)?;
+    context::add_hidden(ORGANIZATION_USER, user_id);
     let input = request.validate::<StoreContactInput>().await?;
     let user = PingCrmUser::find_or_fail(user_id).await?;
 
@@ -311,11 +317,12 @@ pub async fn store(request: Request) -> laravel::Result<Redirect> {
 
 /// Bound like `edit`, so a trashed or another account's contact is updated as the PHP route does.
 pub async fn update(Params(contact): Params<String>, request: Request) -> laravel::Result<Redirect> {
-    identity::user_id(&request)?;
+    let user_id = identity::user_id(&request)?;
     let Ok(contact_id) = contact.parse::<i64>() else {
         laravel::abort!(404);
     };
     let mut contact = Contact::find_or_fail(contact_id).await?;
+    context::add_hidden(ORGANIZATION_USER, user_id);
     let input = request.validate::<UpdateContactInput>().await?;
 
     update!(contact { ..input }).await?;

@@ -18,7 +18,7 @@ pub struct JwtGuard;
 impl RequestGuard for JwtGuard {
     type User = User;
 
-    async fn user(&self, request: &Request) -> laravel::Result<Option<User>> {
+    async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
         self.user_for_request(request).await
     }
 }

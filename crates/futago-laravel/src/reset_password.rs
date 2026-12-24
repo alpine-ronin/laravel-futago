@@ -9,7 +9,7 @@ use laravel::db;
 use laravel::mail::{self, Mailable, Message};
 use laravel::time::ToSpan as _;
 use laravel::view::{data, view};
-use rand::RngCore as _;
+use rand::Rng as _;
 
 /// `config('auth.passwords.users.expire')` in Breeze.
 pub const EXPIRE_MINUTES: i64 = 60;

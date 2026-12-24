@@ -35,7 +35,8 @@ pub async fn store(
         Ok(draft) => draft,
         Err(errors) => return Ok(validation_failed(errors)),
     };
-    let saved = draft.into_json(laravel::str::ulid().to_string());
+    // `(string) Str::ulid()` is uppercase; laravel-rust's `Ulid` displays in lowercase.
+    let saved = draft.into_json(laravel::str::ulid().to_string().to_uppercase());
 
     let audit = audit_context(user_id, &request);
     let updated = user::update_preferences(user_id, &audit, |user| {

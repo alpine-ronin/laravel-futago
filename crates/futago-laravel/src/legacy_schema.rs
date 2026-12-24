@@ -19,7 +19,7 @@
 //! ```
 
 use laravel::db;
-use laravel::db::sqlx::AssertSqlSafe;
+use laravel::db::AssertSqlSafe;
 
 /// Runs the schema dump's statements on the default connection. A dump with only comments, as
 /// a new app's before `futago env testing`, creates nothing.

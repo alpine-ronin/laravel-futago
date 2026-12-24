@@ -13,7 +13,7 @@ resolver = "3"
 
 [dependencies]
 futago-laravel = { path = "../../crates/futago-laravel" }
-laravel-rust = { version = "0.2", features = ["database-postgres", "redis", "sqs"] }
+laravel-rust = { version = "0.5", features = ["database-postgres", "redis", "sqs"] }
 form_urlencoded = "1"
 hex = "0.4"
 hmac = "0.13"
