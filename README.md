@@ -1,4 +1,16 @@
-# laravel-futago
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/alpine-ronin/laravel-futago/main/docs/brand/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/alpine-ronin/laravel-futago/main/docs/brand/logo.svg" alt="futago" width="380">
+  </picture>
+</h1>
+
+<p align="center"><b>A PHP Laravel app and its Laravel for Rust twin, compared response by response.</b></p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/laravel--rust-0.5.0-12161C" alt="laravel-rust 0.5.0">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-12161C" alt="MIT license"></a>
+</p>
 
 laravel-futago is a spike to check, step by step, the parity between a PHP Laravel application and its Laravel Rust port: the proxy serves PHP in `shadow` mode and compares the Rust responses in the background. Phases 0 to 7 prepared the environment, implemented `futago-diff`, installed Ping CRM, added `futago-graph` with `futago plan`, built the shadow proxy, ported the first routes and validated real traffic. Steps 6 to 9 of the current plan add readiness and rollback, the held-out corpus, the parity and behavioural coverage score, then the feasibility estimate before generation.
 
@@ -428,3 +440,7 @@ cargo test --workspace
 - Only one local load measure exists (`oha`, 30 s at 50 req/s on `GET /`, see `FINDINGS.md`); no representative memory or performance measure has been made.
 
 The exploratory measures, their limits and the observed differences are recorded in [`FINDINGS.md`](FINDINGS.md). The full demo can be reproduced in under five minutes when the services and dependencies are already prepared; the first setup is not included in that time.
+
+## License
+
+MIT. futago is an independent project, not affiliated with Laravel.
