@@ -300,11 +300,13 @@ an estimate.
   `v0.3.0`; Kekkai installed `0.1.0`, latest `v0.2.0` (local clone 1 commit behind). Not done: the bento `0.5.0`
   update, the laravel-rust and Kekkai bumps, `cargo update` and manifest bumps, the check list and the four app
   scores. Files touched: `PLAN.md` (phpgraph repository: the branch above).
-  - Later the same day: PR #48 merged (`6e17dd4`), tag `v2.6.1` pushed; the release is out but its macOS arm64 build
-    was cancelled (asset missing, the other platforms, the phar and Docker are there). `phpgraph 2.6.1` installed from
-    the release binary (sha256 checked; the old build kept as `~/.local/bin/phpgraph-2.5.0-1-gb7f0ae2`), koel graph
-    207 routes as with the branch; `README.md` row updated. bento Step 17 (retarget to 0.5.0) planned in bento's
-    `PLAN.md`, 17.1 done and pushed (`39d851f`, CI green): kit pinned to 0.5.0, `one_of` and `JobId` fixed.
+  - Later the same day: PR #48 merged (`6e17dd4`), tag `v2.6.1` pushed; its macOS arm64 build was cancelled (no
+    hosted runner acquired), so the release was published again from Actions (run 51628527085): all 12 assets there
+    now; that run's `mcp-registry` job fails on the duplicate 2.6.1 already published, expected. `phpgraph 2.6.1`
+    installed from the republished binary (sha256 checked; the old build kept as
+    `~/.local/bin/phpgraph-2.5.0-1-gb7f0ae2`), koel graph 207 routes as with the branch; `README.md` row updated.
+    bento Step 17 (retarget to 0.5.0) planned in bento's `PLAN.md`, 17.1 done and pushed (`39d851f`, CI green): kit
+    pinned to 0.5.0, `one_of` and `JobId` fixed.
   - Next action: bento 17.2 (citations re-checked in the 0.5.0 sources), then 17.3 and the `v0.5.0` tag, each in a
     new session; then back here for laravel-rust 0.5, Kekkai 0.2.0 and `cargo update`.
 
