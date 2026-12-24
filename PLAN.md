@@ -224,6 +224,18 @@ and measures how many routes reach parity with no hand edit.
   `$2.50` per route. Next action: the user's yes and cap for those 14 (and whether to retry `PUT /api/me/password`),
   then run, replay and score.
 
+- Handoff (2026-12-24, group 3 batch 5, Step 4 done): spend `$37.21` (cap `$38`; plan total about `$201.41` of
+  `$290`). The 14 routes: 9 ready and committed unedited (last commit `4519f33`), 5 failed: `PUT /api/settings/branding`,
+  `POST /api/themes`, `PUT /api/me` (new tool gap 9: no image or sanitizer crate allowed), `POST /api/ai/prompt` (scope
+  too large for one handler), `GET /api/embeds/{embed}/{options}` (new tool gap 10: the dry-run leaves files, the port
+  refuses the dirty tree). The Claude 5-hour limit cut 2 routes; the `$0` `blocked` stop caught it, they reran within
+  the cap. Held-out (fresh `env up`, `--allow-writes`): `futago score` **`286/645` (`44.3 %`)**, coverage `590/784`,
+  8 of the 9 new routes at full parity, none lost. Step 4 end state: 114 portable routes run, 99 ready, 15 failed with
+  a cause; freeze held; full check list passes (koel-next 586 tests). Details in `FINDINGS.md` "Plan 5, Step 4". Next
+  action (Step 5, new session): check Ping CRM `81/81`, RealWorld `58/58`, Chirper `68/68` (`env down` between apps),
+  then write the Plan 5 result in `FINDINGS.md`: parity, routes at parity with no hand edit, hand edits per route,
+  spend per route, tool gaps 1–10 ranked by the routes they cost. `$0`.
+
 ## Step 5: Result
 - Goal: say how unattended the pipeline is, and what Plan 6 should fix.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` on the fourth app; Ping CRM
