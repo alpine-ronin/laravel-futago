@@ -254,7 +254,7 @@ and measures how many routes reach parity with no hand edit.
 # Plan 6: fix the tool gaps, then release futago
 
 Starts once Plan 5 Steps 4 and 5 are done: Step 5's ranking of the tool gaps by the routes they cost sets the order of
-Steps 2–5 below. The tool freeze (tag `plan5-freeze`) ends with Plan 5. Same rules as "How to run this plan" above:
+Steps 2–5 below (Step 1 put gaps 1 and 2 first, and gaps 9 and 10 in Step 4). The tool freeze (tag `plan5-freeze`) ends with Plan 5. Same rules as "How to run this plan" above:
 one step per session, kekkai scope first, the full check list at the end of each step, and Ping CRM `81/81`, RealWorld
 `58/58`, Chirper `68/68` held after any change to `crates/` or `templates/`. Paid runs still need the user's yes with
 an estimate.
@@ -264,9 +264,23 @@ an estimate.
   docs; its version number (`0.1.0` today) and which crates ship.
 - Done when: a "Release target" paragraph under this heading records the user's decision, and Steps 7–9 are adjusted
   to it. `$0`.
+- Release target (decided 2026-12-24): a public GitHub repository with user docs, installed from source (`cargo
+  install --git`), not published on crates.io. First version `0.1.0`, tag `v0.1.0`. All five crates ship in the
+  repository; only `futago-cli` (the `futago` binary) is the installed product, the others stay internal path crates
+  (`publish = false`). Step order: gaps 1 and 2 (11 routes) before gaps 3, 4 and 8, so the old Steps 2 and 3 are
+  swapped; gaps 9 and 10 join Step 4.
+- Handoff (2026-12-24, Step 1 done): spend `$0`. Release target recorded above; Steps 2–4 reordered, gaps 9 and 10
+  added to Step 4, Steps 7–9 adjusted to a public source release. Files touched: `PLAN.md`. Next action: Step 2
+  (prompt and bearer auth, gaps 1 and 2) in a new session.
+
+## Step 2: Prompt and bearer auth (gaps 1, 2)
+- Goal: the port prompt gives the right identity and probe guidance for `auth = "bearer"` (gap 1) and drops the stale
+  "`crates/futago-cli/` is temporarily included" line (gap 2).
+- Done when: a prompt snapshot test for a bearer app and a session app; `futago port <koel route> --dry-run` shows the
+  new text. `$0`.
 - Handoff:
 
-## Step 2: Port outcome classification (gaps 3, 4, 8)
+## Step 3: Port outcome classification (gaps 3, 4, 8)
 - Goal: an attempt is `blocked` only on the `FUTAGO_PORT_BLOCKED` marker or the CLI's own scope or permission error,
   never on the agent's prose (gap 8); a Claude usage-limit answer is named and stops the batch (gap 3); a ready attempt
   that fails only `cargo fmt --check` runs `cargo fmt` or gets another attempt (gap 4).
@@ -274,18 +288,14 @@ an estimate.
   /api/embed-options`, `PUT /api/me/password`); `cargo test --workspace` passes. `$0`.
 - Handoff:
 
-## Step 3: Prompt and bearer auth (gaps 1, 2)
-- Goal: the port prompt gives the right identity and probe guidance for `auth = "bearer"` (gap 1) and drops the stale
-  "`crates/futago-cli/` is temporarily included" line (gap 2).
-- Done when: a prompt snapshot test for a bearer app and a session app; `futago port <koel route> --dry-run` shows the
-  new text. `$0`.
-- Handoff:
-
-## Step 4: Convention checks and corpus probes (gaps 5, 6, 7)
+## Step 4: Convention checks, corpus probes, dependencies and dry-run (gaps 5, 6, 7, 9, 10)
 - Goal: `laravel-rust-conventions` accepts a plain-string or inline response when PHP sends one (gap 5) and a closure
-  route's handler name (gap 6); the corpus fills or drops unfilled placeholders such as `$state` (gap 7).
-- Done when: tests for each case; dry-runs of `POST /api/broadcasting/auth`, `POST /api/one-time-token` and `GET
-  /lastfm/callback` pass. `$0`.
+  route's handler name (gap 6); the corpus fills or drops unfilled placeholders such as `$state` (gap 7); a port may
+  use a reviewed list of allowed crates (an image crate, an HTML/SVG sanitizer) from the shared layer (gap 9);
+  `futago port --dry-run` leaves no files in the tree (gap 10).
+- Done when: tests for each case; dry-runs of `POST /api/broadcasting/auth`, `POST /api/one-time-token`, `GET
+  /lastfm/callback` and `GET /api/embeds/{embed}/{options}` pass with `git status` clean after them; the allowed-crate
+  list is recorded here. `$0`.
 - Handoff:
 
 ## Step 5: PHP answers for write routes
@@ -305,8 +315,10 @@ an estimate.
 ## Step 7: Dependencies
 - Goal: run on released versions only: the phpgraph `Route::resource()->only()/->except()` fix (today the local build
   `2.5.0-1-gb7f0ae2`) merged and released upstream; laravel-rust and the bento kit on matching versions (bento still
-  declares `0.1.4` against `0.2.0`); Kekkai version pinned.
-- Done when: `README.md`'s version table names only released versions and the four apps still hold.
+  declares `0.1.4` against `0.2.0`); Kekkai version pinned. Every Cargo dependency resolves from a public source (no
+  local `path` outside the workspace), so `cargo install --git` works on a fresh machine.
+- Done when: `README.md`'s version table names only released versions, `cargo metadata` shows no path dependency
+  outside the workspace, and the four apps still hold.
 - Handoff:
 
 ## Step 8: Runners in the repository
@@ -318,8 +330,12 @@ an estimate.
 - Handoff:
 
 ## Step 9: Packaging
-- Goal: what Step 1 decided: `LICENSE` file (MIT is declared in `Cargo.toml`, no file), `CHANGELOG.md`, CI running the
-  check list, a git remote, user docs (install, config, `plan`/`assess`/`port`/`replay`/`score`) separate from the spike
-  log, app setup (`patches/`, `scripts/setup-legacy.sh`) free of machine-specific paths, then a version tag.
-- Done when: CI passes on the remote, a fresh clone follows the docs to a dry-run on one app, and the tag is pushed.
+- Goal: a public source release `0.1.0`: `LICENSE` file (MIT is declared in `Cargo.toml`, no file), `CHANGELOG.md`,
+  `publish = false` on every crate, a public GitHub repository as remote (account `hbenabdallah`), GitHub Actions CI
+  running the check list, user docs (install with `cargo install --git`, config, `plan`/`assess`/`port`/`replay`/
+  `score`) separate from the spike log, app setup (`patches/`, `scripts/setup-legacy.sh`) and history free of
+  machine-specific paths and secrets, then the tag `v0.1.0`. Creating the public repository and pushing need the
+  user's yes at that time.
+- Done when: CI passes on the remote, a fresh clone installs with `cargo install --git` and follows the docs to a
+  dry-run on one app, and `v0.1.0` is pushed.
 - Handoff:
