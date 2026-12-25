@@ -20,6 +20,8 @@ REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 CONFIG=${FUTAGO_CONFIG:-futago.toml}
 MIN_FREE_GB=${FUTAGO_BATCH_MIN_FREE_GB:-25}
 export LC_ALL=C
+# Non-interactive shells may not have rustup's bin on PATH; futago port looks there too.
+command -v cargo >/dev/null 2>&1 || export PATH=${CARGO_HOME:-$HOME/.cargo}/bin:$PATH
 
 if ! awk -v c="$CAP" 'BEGIN {exit !(c + 0 > 0)}'; then
     echo "cap must be a positive number of dollars: $CAP" >&2

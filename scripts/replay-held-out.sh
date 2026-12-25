@@ -12,6 +12,8 @@ cd "$REPO_ROOT" || exit 1
 OUT=${1:-.futago/replays/$(date +%Y%m%d-%H%M%S)}
 mkdir -p "$OUT" || exit 1
 export LC_ALL=C
+# Non-interactive shells may not have rustup's bin on PATH; futago port looks there too.
+command -v cargo >/dev/null 2>&1 || export PATH=${CARGO_HOME:-$HOME/.cargo}/bin:$PATH
 
 cargo build --release -q -p futago-cli || exit 1
 FUTAGO=./target/release/futago
