@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "host": "127.0.0.1:8001",
+  "target": "/api/themes",
+  "user_id": 1,
+  "status": 404,
+  "content_type": "application/json",
+  "body": "req-5b6c264db9236897.json.body",
+  "rows": {}
+}

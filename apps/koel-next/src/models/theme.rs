@@ -13,6 +13,26 @@ pub async fn exists(id: &str) -> laravel::Result<bool> {
     Ok(found.is_some())
 }
 
+/// `$user->themes()->create()` with the serialized properties: the new theme's id.
+pub async fn create(
+    user_id: i64,
+    name: &str,
+    thumbnail: Option<&str>,
+    properties: &str,
+) -> laravel::Result<String> {
+    let id = laravel::str::ulid().to_string().to_lowercase();
+    let seconds = laravel::now().timestamp().as_second();
+    db::query!(
+        "INSERT INTO themes (name, thumbnail, properties, user_id, id, updated_at, created_at) \
+         VALUES ({name}, {thumbnail}, {properties}, {user_id}, {id}, \
+         to_timestamp({seconds}) AT TIME ZONE 'UTC', to_timestamp({seconds}) AT TIME ZONE 'UTC')"
+    )
+    .insert()
+    .await?;
+
+    Ok(id)
+}
+
 /// `Str::isUlid()`.
 fn is_ulid(value: &str) -> bool {
     value.len() == 26

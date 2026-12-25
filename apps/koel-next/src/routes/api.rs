@@ -188,6 +188,7 @@ pub fn routes(route: &mut Router) {
         discard_duplicate_upload::destroy,
     );
     route.get("/themes", theme::index);
+    route.post("/themes", theme::store);
     route.delete("/themes/{theme}", theme::destroy);
     // PHP excludes `update` from the `themes` resource: its router answers 405.
     route.on(
