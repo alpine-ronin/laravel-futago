@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8001",
+  "target": "lastfm/callback?token=lastfm-token&state=unknown",
+  "user_id": 1,
+  "status": 403,
+  "content_type": "application/json",
+  "body": "req-763a115a5c148d03.json.body"
+}

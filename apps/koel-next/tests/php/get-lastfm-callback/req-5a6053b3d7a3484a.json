@@ -1,0 +1,9 @@
+{
+  "method": "HEAD",
+  "host": "127.0.0.1:8001",
+  "target": "/lastfm/callback",
+  "user_id": 1,
+  "status": 422,
+  "content_type": "application/json",
+  "body": "req-5a6053b3d7a3484a.json.body"
+}

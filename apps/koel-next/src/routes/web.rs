@@ -2,7 +2,7 @@ use laravel::http::middleware::{PreventRequestForgery, Throttle};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    app_manifest, auth, authorize_dropbox, google_callback, new_session, oidc,
+    app_manifest, auth, authorize_dropbox, google_callback, lastfm, new_session, oidc,
     open_i_d_connect_callback, remote, remote_manifest,
 };
 
@@ -20,6 +20,7 @@ pub fn routes(route: &mut Router) {
     route.get("/manifest.json", app_manifest::show);
     route.get("/manifest-remote.json", remote_manifest::show);
     route.get("/remote", remote::show);
+    route.get("/lastfm/callback", lastfm::show);
 
     route
         .fallback(async || laravel::abort(404))
