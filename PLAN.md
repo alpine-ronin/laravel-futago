@@ -496,7 +496,7 @@ an estimate.
   The first dry-run without a corpus stored 0 answers, so the guide now says to build the corpus first. Main's
   `setup-chirper.sh` rerun afterwards (container mounts the main checkout again; the chirper db was reseeded twice,
   `chirper_template` untouched). Held-out replays not rerun: only a test and manifest flags changed under `crates/`.
-  Checks pass (227 tests). Pushed `main` (the user's yes). CI green on `946301d` (run `51833655985`). Tag `v0.1.0`: the user said
-  "not yet". Next action: on the user's yes, tag `946301d` (or the then-current green `main`), push it, and rerun the
-  `docs/usage.md` install command with `--tag v0.1.0` in a fresh scratch `--root`; until then the documented command
-  fails.
+  Checks pass (227 tests). Pushed `main` (the user's yes). CI green on `946301d` (run `51833655985`). Then, at the user's request, a short README
+  (68 lines, no plan or step references); the old README is now `docs/development.md`, linked from the guide. Tag
+  `v0.1.0` on `98ba82f` pushed after CI passed (runs `51842189063`, tag run `51842352481`); `cargo install --locked
+  --git … --tag v0.1.0 futago-cli` installs. Step 9 done. Plan 6 is complete.
