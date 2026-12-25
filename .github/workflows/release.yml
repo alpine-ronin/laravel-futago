@@ -26,8 +26,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-latest, name: futago-linux-x86_64 }
-          - { runner: ubuntu-24.04-arm, name: futago-linux-aarch64 }
+          # The oldest Ubuntu runners: a binary runs on any Linux with this glibc (2.35) or a later one.
+          - { runner: ubuntu-22.04, name: futago-linux-x86_64 }
+          - { runner: ubuntu-22.04-arm, name: futago-linux-aarch64 }
           - { runner: macos-15, name: futago-macos-aarch64 }
           - { runner: macos-15-intel, name: futago-macos-x86_64 }
     runs-on: ${{ matrix.runner }}
