@@ -484,4 +484,17 @@ an estimate.
   user's yes at that time.
 - Done when: CI passes on the remote, a fresh clone installs with `cargo install --git` and follows the docs to a
   dry-run on one app, and `v0.1.0` is pushed.
-- Handoff:
+- Handoff (2026-12-25, Step 9 in progress): spend `$0`. Decisions (user): release from the existing public
+  `alpine-ronin/laravel-futago` (not a new `hbenabdallah` repo); history kept as is, only the 3 tracked files with
+  `/home/...` paths fixed (`.mcp.json` now runs `phpgraph` from `PATH` on `apps/legacy`, the graph fixture's `root`,
+  `docs/plans/01`); no secrets in history (test values and the AWS docs example key only). Added `publish = false` on
+  the 4 crates that lacked it, `CHANGELOG.md`, `.github/workflows/ci.yml` (pinned toolchain, build, Clippy, fmt,
+  tests), `docs/usage.md` (install, app setup, commands), README links. CI run 1 failed:
+  `derives_the_frontend_scope_from_the_inertia_component` read the git-ignored `apps/legacy`; the test now writes its
+  own controller (`00c1dd0`). Fresh clone from GitHub, `cargo install --locked --git … futago-cli` (scratch `--root`),
+  `setup-chirper.sh`, `futago corpus`, `futago port 'GET /chirps' --dry-run`: 2 PHP answers, prompt printed, `$0`.
+  The first dry-run without a corpus stored 0 answers, so the guide now says to build the corpus first. Main's
+  `setup-chirper.sh` rerun afterwards (container mounts the main checkout again; the chirper db was reseeded twice,
+  `chirper_template` untouched). Held-out replays not rerun: only a test and manifest flags changed under `crates/`.
+  Checks pass (227 tests). Pushed `main` (the user's yes). Pending: CI green on the last commit, then the user's yes
+  for tag `v0.1.0`; the install command in `docs/usage.md` uses `--tag v0.1.0`.

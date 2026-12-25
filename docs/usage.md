@@ -97,12 +97,14 @@ the graph, `composer.json` and the Laravel Rust version of the Rust app. Both co
 ### Environment and corpus
 
 ```sh
-futago env up        # two copies of the seeded database, PHP and Rust started on them
 futago corpus        # train.jsonl and held-out.jsonl under the [app] corpus directory
+futago env up        # two copies of the seeded database, PHP and Rust started on them
+futago env check     # the copies are identical and writes stay isolated
 futago env down
 ```
 
-The held-out split is never shown to the generator: it is only replayed to score the ports.
+Build the corpus before the first port: `futago port` probes the route with its train requests. The held-out split is
+never shown to the generator: it is only replayed to score the ports.
 
 ### Port a route
 
