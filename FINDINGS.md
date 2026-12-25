@@ -1020,3 +1020,10 @@ No memory measure was taken; the only load measure is the Step 2 one (`oha`, 30 
 - Held-out (fresh `env down`/`env up`, `replay --split held-out --allow-writes`): 664 requests, 313 matched, 351 mismatched, **0 upstream failures** (30 in Plan 5), 434 writes. `futago score` **`311/645` (`48.2 %`)** against Plan 5's `286/645` (`44.3 %`); koel `311/642`; coverage **`597/784` (`76.1 %`)** against `590/784`.
 - koel after Plan 6: 112 of 114 portable routes ready; 81 at full parity with no hand edit (Plan 5's 72 plus these 9, `71.1 %`); spend per ready route of this batch `$3.38` (Plan 5 `$2.03`).
 
+## Plan 6, Step 8: runners in the repository
+
+- The batch runner, the spend-cap shim and the held-out replay script moved from session scratchpads to `scripts/port-batch.sh`, `scripts/claude-cap.sh` and `scripts/replay-held-out.sh` (README "Batches and held-out replay"). The runner reads each route's status and cost from the report futago names (the fix for Plan 5's stale-report bug, gap 10's runner side) and stops on the cap, a usage limit, a `$0` `blocked` result or low disk.
+- Two-route koel batch (the user's yes, cap `$3`): `POST /api/ai/prompt` `blocked` after 2 attempts (`$2.27`), recorded, the batch went on; `POST /api/broadcasting/auth` `attempt_cap_reached` (`$0.73`): attempt 1 spent the rest of the cap, the shim refused attempts 2 and 3 at `$0`. **Spend `$3.00`** (`$0.0008` over: the last call overran its `--max-budget-usd`, as before). No route ready, both reset, tree clean.
+- First start failed at `$0`: a non-interactive shell had no `cargo` on `PATH`; both scripts now add rustup's `bin` when `cargo` is missing. `claude` must be on the caller's `PATH`.
+- `scripts/replay-held-out.sh` on koel: held-out `311/645` (`48.2 %`), coverage `597/784`, 0 upstream failures, as Step 7.
+

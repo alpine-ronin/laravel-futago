@@ -464,7 +464,16 @@ an estimate.
   or the cap.
 - Done when: `scripts/` holds them, a two-route koel batch runs through them with a `$3` cap on the user's yes, and the
   README documents them.
-- Handoff:
+- Handoff (2026-12-25, Step 8 done): `scripts/port-batch.sh <routes> <cap> [label]` (release binary, one commit
+  per ready route, reset otherwise; stops on the cap, a usage limit, a `$0` `blocked`, disk < 25 GB; status and cost
+  from the report futago names), `scripts/claude-cap.sh` (the `LC_ALL=C` `--max-budget-usd` shim, put on `PATH` as
+  `claude`), `scripts/replay-held-out.sh` (env down/up, held-out `--allow-writes`, score, env down); README
+  "Batches and held-out replay". Commits `e1785d5`, `96c0b5a` (cargo off `PATH`: the first start failed at `$0`).
+  Two-route koel batch, the user's yes, cap `$3`: `POST /api/ai/prompt` `blocked` (`$2.27`), the batch went on;
+  `POST /api/broadcasting/auth` `$0.73` on attempt 1, attempts 2–3 refused by the cap at `$0`. Spend `$3.00`
+  (`$0.0008` over). Replay through the script: held-out `311/645`, coverage `597/784`, unchanged. Checks pass
+  (227 tests). Envs down. Callers need `~/.local/bin` (claude) on `PATH`. Next action: Step 9, packaging, new
+  session.
 
 ## Step 9: Packaging
 - Goal: a public source release `0.1.0`: `LICENSE` file (MIT is declared in `Cargo.toml`, no file), `CHANGELOG.md`,
