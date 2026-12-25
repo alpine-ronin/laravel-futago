@@ -10,7 +10,7 @@ and measures how many routes reach parity with no hand edit.
 ## How to run this plan
 
 - One step per session: take the first step whose "Done when" fails, do only that step, write its Handoff, stop.
-- Start each session from this file, `README.md` and `FINDINGS.md` only.
+- Start each session from this file, `README.md`, `docs/development.md` (the former README) and `FINDINGS.md` only.
 - Before editing, ask the user to run `kekkai scope clear`, then declare the step's scope with kekkai.
 - Every step ends with `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo fmt --all --check`, `cargo test --workspace` (plus `cargo test` in each touched app under `apps/`) and a run

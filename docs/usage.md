@@ -2,8 +2,8 @@
 
 futago ports a PHP Laravel application to [Laravel Rust](https://github.com/laravel/rust-framework) route by route and checks
 each port against the PHP app, response by response. This guide covers installing it, setting up an app pair, and the
-commands of a port: `plan`, `assess`, `port`, `corpus`, `replay` and `score`. The [README](../README.md) is the
-spike log: how each part was built and measured.
+commands of a port: `plan`, `assess`, `port`, `corpus`, `replay` and `score`. The [development notes](development.md)
+record how each part was built and measured.
 
 ## Requirements
 
@@ -60,8 +60,8 @@ export FUTAGO_CONFIG=futago.chirper.toml
 
 Every command reads the config named by `FUTAGO_CONFIG`, otherwise `futago.toml`. Its `[app]` section names the pair:
 the PHP and Rust directories, the seeded database, the test database, the front end (`inertia`, `blade` or `json`),
-the authentication (`identity` or `bearer`) and the seed hints the corpus needs. The README's
-["Another app: the `[app]` section"](../README.md#another-app-the-app-section) lists every key. For a new PHP app, copy
+the authentication (`identity` or `bearer`) and the seed hints the corpus needs. The development notes'
+["Another app: the `[app]` section"](development.md#another-app-the-app-section) lists every key. For a new PHP app, copy
 one of the four configs and create the Rust app with `futago scaffold <name>-next`.
 
 ## Commands
@@ -127,7 +127,7 @@ scripts/replay-held-out.sh
 ```
 
 `port-batch.sh` commits each ready route and resets the others; it stops at the cap, on a usage limit, or when the
-disk runs low. See the README's ["Batches and held-out replay"](../README.md#batches-and-held-out-replay).
+disk runs low. See ["Batches and held-out replay"](development.md#batches-and-held-out-replay).
 
 ### Replay and score
 
@@ -145,4 +145,4 @@ answers match) and the behaviour coverage (probes of the PHP behaviours that the
 ### Serve through the proxy
 
 `cargo run -p futago-proxy` serves PHP and, per route, compares or serves the Rust app (`legacy`, `shadow`, `rust`
-modes, with readiness thresholds and automatic rollback). The README's proxy sections describe it.
+modes, with readiness thresholds and automatic rollback). The [development notes](development.md#proxy-legacy-shadow-and-rust-modes) describe it.
