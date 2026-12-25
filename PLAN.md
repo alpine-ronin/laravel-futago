@@ -441,7 +441,16 @@ an estimate.
   and measure how many reach parity with no hand edit.
 - Done when: fresh `env up`, held-out replay with `--allow-writes` and `futago score` recorded in `FINDINGS.md` against
   Plan 5's result; spend per route recorded. Paid: estimate first, the user's yes.
-- Handoff:
+- Handoff: (2026-12-25, batch paused by the Claude 5-hour limit): user's yes on all 15 Plan 5 failed routes, cap `$45`.
+  Spend `$36.71` (includes `$2.06` lost when the disk filled on route 1; koel-next `target/` had reached 110 GB, it and
+  `target/debug` were removed). 12 ready and committed unedited (`d07c6e6`..`cbbc3b5`): passkey-login-options,
+  one-time-token, oidc/callback, lastfm/callback, DELETE+POST listenbrainz/token, embed-options, lastfm/session-key,
+  PUT me/password, settings/branding, POST themes, PUT me. Failed: `POST /api/broadcasting/auth` attempt cap
+  (`$3.53`). Not finished: `POST /api/ai/prompt` (cut by the usage limit, `$1.29`), `GET /api/embeds/{embed}/{options}`
+  never run. Per-route spend in each commit's `.futago/ports/*.json`. Runner (scratchpad, temporary): release binary,
+  `LC_ALL=C` claude cap shim, stops on cap, usage limit, `$0` blocked, disk < 25 GB. Not done: `FINDINGS.md` entry,
+  fresh `env up`, held-out replay `--allow-writes`, `futago score`. Next action: after the limit resets, the user's yes
+  to run the last 2 routes within the `$8.29` left of the cap, then replay, score and FINDINGS.
 
 ## Step 8: Runners in the repository
 - Goal: move the batch runner, the `LC_ALL=C` spend-cap shim and the replay script from session scratchpads into
