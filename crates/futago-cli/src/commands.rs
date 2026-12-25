@@ -377,7 +377,7 @@ pub(crate) fn print_help(command: Option<&str>) {
             "Usage: futago assess <php-path> [--help]\n\nBuilds or refreshes phpgraph output and estimates route portability from the PHP application, composer.json, and the local Laravel Rust capability baseline."
         ),
         Some("port") => println!(
-            "Usage: futago port <route> [--dry-run] [--help]\n\nRuns Claude Code with phpgraph and bento context, declares the route's Kekkai scope, and retries up to three times. Results and cost are saved under .futago/ports/ for human review. Before the agent, it writes the app's test setup (`env testing`) and stores the PHP app's answers to the route's train probes under `<next>/tests/php/<route>/`. `--dry-run` stops there and prints the prompt: no agent, no spend, no clean-tree check."
+            "Usage: futago port <route> [--dry-run] [--help]\n\nRuns Claude Code with phpgraph and bento context, declares the route's Kekkai scope, and retries up to three times. Results and cost are saved under .futago/ports/ for human review. Before the agent, it writes the app's test setup (`env testing`) and stores the PHP app's answers to the route's train probes under `<next>/tests/php/<route>/` (write probes need `futago env up`: each runs on a fresh PHP copy and records the rows PHP changed). `--dry-run` stops there and prints the prompt: no agent, no spend, no clean-tree check."
         ),
         Some("scaffold") => println!(
             "Usage: futago scaffold <name> [--help]\n\nCreates a new Laravel Rust app under apps/<name>, wired to futago-laravel for redirects, Inertia compatibility, and Sanctum's csrf-cookie route."

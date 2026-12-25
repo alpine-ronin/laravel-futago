@@ -3099,11 +3099,11 @@ async fn capture_request(
     }
 }
 
-/// The PHP answers to the train probes that read `route`, stored in `directory` for the port's
-/// tests to compare with byte for byte: `<id>.json` (request, with the `Host` that PHP built its
-/// absolute URLs from, and status) and the body, as
-/// `<id>.html`, `<id>.json.body` or `<id>.txt`. Held-out probes stay unseen. Returns how many
-/// were stored.
+/// The PHP answers to the train probes of `route`, stored in `directory` for the port's tests to
+/// compare with byte for byte: `<id>.json` (request, with the `Host` that PHP built its absolute
+/// URLs from, and status) and the body, as `<id>.html`, `<id>.json.body` or `<id>.txt`. A write
+/// probe runs as replay runs it, on a fresh PHP copy of the seeded database, and its `<id>.json`
+/// adds `rows`, the cells PHP changed. Held-out probes stay unseen. Returns how many were stored.
 pub(crate) async fn store_php_answers(
     root: &Path,
     app: &AppConfig,
@@ -3115,13 +3115,15 @@ pub(crate) async fn store_php_answers(
     if !train_path.is_file() {
         return Ok(0);
     }
-    let records: Vec<CorpusRecord> = read_records(&train_path, StoredSplit::Train)?
-        .into_iter()
-        .filter(|record| same_route(&record.route, route) && is_read(&record.method))
-        .collect();
+    let records = answer_records(read_records(&train_path, StoredSplit::Train)?, route);
     if records.is_empty() {
         return Ok(0);
     }
+    let has_writes = records.iter().any(|record| !is_read(&record.method));
+    ensure!(
+        !has_writes || crate::environment::running_ports(root).is_some(),
+        "{route} has write probes: PHP answers them on fresh database copies, so run `futago env up` first"
+    );
 
     let config_path = crate::commands::config_path();
     let config_text = fs::read_to_string(&config_path)
@@ -3174,6 +3176,24 @@ pub(crate) async fn store_php_answers(
         if let Some(key) = app_key.as_deref().filter(|_| signed(record)) {
             request.target = signed_target(&record.target, &host, key);
         }
+        let write = !is_read(&record.method);
+        if write {
+            crate::environment::reset_legacy_for_answers(root)
+                .context("could not reset the PHP database copy before a write")?;
+            // The restarted app has no sessions: take fresh CSRF cookies.
+            cookies = prime_cookies(&client, &legacy_url, &public_host).await;
+            if is_repeated_write(&record.target) {
+                capture_request(
+                    &client,
+                    &legacy_url,
+                    &public_host,
+                    &request,
+                    &authenticator,
+                    &mut cookies,
+                )
+                .await;
+            }
+        }
         let answer = capture_request(
             &client,
             &legacy_url,
@@ -3204,7 +3224,7 @@ pub(crate) async fn store_php_answers(
         } else {
             "txt"
         };
-        let metadata = serde_json::json!({
+        let mut metadata = serde_json::json!({
             "method": request.method,
             "host": host,
             "target": request.target,
@@ -3213,6 +3233,11 @@ pub(crate) async fn store_php_answers(
             "content_type": content_type,
             "body": format!("{}.{extension}", record.id),
         });
+        if write {
+            let (template, legacy_rows) = crate::environment::snapshot_legacy(root)
+                .context("could not read the PHP database copy after a write")?;
+            metadata["rows"] = serde_json::to_value(crate::rows::changes(&template, &legacy_rows))?;
+        }
         let metadata_path = directory.join(format!("{}.json", record.id));
         fs::write(
             &metadata_path,
@@ -3223,7 +3248,23 @@ pub(crate) async fn store_php_answers(
         fs::write(&body_path, &answer.response.body)
             .with_context(|| format!("could not write {}", body_path.display()))?;
     }
+    if has_writes {
+        crate::environment::reset_legacy_for_answers(root)
+            .context("could not reset the PHP database copy after the writes")?;
+    }
     Ok(stored)
+}
+
+/// The train probes of `route` that PHP answers for the port: the reads first, on the seeded
+/// data, then every write but a blocked route's, as `replay --allow-writes` sends them, each
+/// later on a fresh copy.
+fn answer_records(records: Vec<CorpusRecord>, route: &str) -> Vec<CorpusRecord> {
+    let mut records: Vec<CorpusRecord> = records
+        .into_iter()
+        .filter(|record| same_route(&record.route, route) && !is_blocked_route(&record.route))
+        .collect();
+    records.sort_by_key(|record| !is_read(&record.method));
+    records
 }
 
 /// Whether the corpus route `GET|HEAD /chirps` is phpgraph's `GET /chirps`: the same path, and
@@ -3503,6 +3544,44 @@ mod tests {
     const GRAPH: &str =
         include_str!("../../futago-graph/tests/fixtures/pingcrm-minimal-graph.json");
     const CONFIG: &str = include_str!("../../../futago.toml");
+
+    #[test]
+    fn php_answers_cover_the_writes_replay_sends_after_the_reads() {
+        let record = |id: &str, route: &str, method: &str, source: &str| super::CorpusRecord {
+            id: id.to_owned(),
+            route: route.to_owned(),
+            method: method.to_owned(),
+            target: "/x".to_owned(),
+            headers: BTreeMap::new(),
+            body: None,
+            user_id: Some(1),
+            sources: vec![source.to_owned()],
+            split: StoredSplit::Train,
+        };
+        let records = vec![
+            record("write", "POST|PUT /x", "PUT", "phpgraph-route-write:plain"),
+            record("har", "POST|PUT /x", "POST", "har:session.har"),
+            record("read", "GET /x", "GET", "phpgraph-route"),
+            record("valid", "POST|PUT /x", "POST", "real-id-write:train:valid"),
+            record("other", "PUT /y", "PUT", "phpgraph-route"),
+        ];
+        let ids = |route: &str| -> Vec<String> {
+            super::answer_records(records.clone(), route)
+                .into_iter()
+                .map(|record| record.id)
+                .collect()
+        };
+        assert_eq!(ids("PUT /x"), ["write", "har", "valid"]);
+        assert_eq!(ids("GET /x"), ["read"]);
+
+        let ignition = record(
+            "ignition",
+            "POST /_ignition/update-config",
+            "POST",
+            "phpgraph-route",
+        );
+        assert!(super::answer_records(vec![ignition], "POST /_ignition/update-config").is_empty());
+    }
 
     #[test]
     fn a_resource_constructor_authorizes_only_the_methods_that_take_the_record() {

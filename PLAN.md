@@ -420,7 +420,21 @@ an estimate.
   as replay already does, so a write route's agent no longer works from the PHP code alone.
 - Done when: the decision is recorded here; if built, a koel write route's dry-run stores more than 0 answers and the
   three earlier apps still hold. `$0`.
-- Handoff:
+- Handoff (2026-12-24, Step 6 done): spend `$0`. Decision (user): build it, answers plus row changes.
+  `store_php_answers` (via `answer_records`) takes the route's train reads, then every write `replay --allow-writes`
+  sends (all but the Ignition mutations); before each write `environment::reset_legacy_for_answers` recreates only the
+  PHP copy and restarts only PHP, and `<id>.json` adds `rows` (`rows::changes`, now `pub(crate)`, of the template vs
+  the PHP copy); the PHP copy is reset after the last write. Write probes need `futago env up` (the port refuses
+  otherwise). Prompt: one test per write answer checks the same cells change and no other row (snapshots updated).
+  Dry-runs: koel `DELETE /api/lastfm/disconnect` 2 answers (16 changed cells), `POST /api/playlists` 6 (`201`, 31
+  cells), `DELETE /api/playlists/{playlist}/collaborators` 3; Chirper `POST /chirps` 6 (valid probe, 5 cells). Earlier
+  apps hold: Ping CRM `82/82`, RealWorld `58/58`, Chirper `75/76` (known miss). Check list: build, clippy `-D
+  warnings`, fmt, 227 tests, checker self-test 15 cases, kekkai passed. The four apps' `Cargo.lock` files caught up
+  with Step 5's `image`/`ammonia` (scope widened for them). Koel has 516 train write probes on 130 routes, so Step 7's
+  write ports spend about 1 s per probe in preflight. Files touched: `corpus.rs`, `environment.rs`, `rows.rs`,
+  `port.rs`, `commands.rs`, prompt snapshots, `README.md`, `FINDINGS.md`, `PLAN.md`, `apps/*/Cargo.lock`. Envs are
+  down; `apps/chirper-next` and `apps/realworld-next` targets cleaned, koel's (78 GB) kept for Step 7; disk 34 GB free.
+  Next action: Step 7, the koel re-measure: estimate the paid run first and get the user's yes, in a new session.
 
 ## Step 7: Re-measure on koel
 - Goal: retry the koel routes that failed or never ran (gap-caused failures from `FINDINGS.md`) with the fixed tool,

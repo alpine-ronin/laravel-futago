@@ -201,20 +201,8 @@ fn restart_apps(
     legacy_port: u16,
     next_port: u16,
 ) -> anyhow::Result<()> {
-    write_legacy_env(root, app, legacy_port)?;
-    stop_legacy_container();
-    ensure_port_free("PHP (legacy)", legacy_port)?;
     ensure_port_free("Laravel Rust (next)", next_port)?;
-    start_legacy(root, app, legacy_port)?;
-    let legacy_ready = wait_for_http(
-        "PHP (legacy)",
-        legacy_port,
-        &app.ready_path,
-        Duration::from_secs(30),
-        None,
-        None,
-    )?;
-    println!("PHP ready in {:.2} s.", legacy_ready.as_secs_f64());
+    restart_legacy(root, app, legacy_port)?;
 
     let (mut child, log_path) = start_next(root, app, next_port)?;
     let next_pid = child.id();
@@ -245,6 +233,23 @@ fn restart_apps(
             next_pid,
         },
     )
+}
+
+fn restart_legacy(root: &Path, app: &AppConfig, legacy_port: u16) -> anyhow::Result<()> {
+    write_legacy_env(root, app, legacy_port)?;
+    stop_legacy_container();
+    ensure_port_free("PHP (legacy)", legacy_port)?;
+    start_legacy(root, app, legacy_port)?;
+    let legacy_ready = wait_for_http(
+        "PHP (legacy)",
+        legacy_port,
+        &app.ready_path,
+        Duration::from_secs(30),
+        None,
+        None,
+    )?;
+    println!("PHP ready in {:.2} s.", legacy_ready.as_secs_f64());
+    Ok(())
 }
 
 fn down(root: &Path, app: &AppConfig) -> anyhow::Result<()> {
@@ -376,6 +381,10 @@ fn ensure_template(root: &Path, app: &AppConfig) -> anyhow::Result<()> {
 }
 
 fn recreate_copies(root: &Path, app: &AppConfig) -> anyhow::Result<Duration> {
+    recreate_databases(root, app, &[app.legacy_database(), app.next_database()])
+}
+
+fn recreate_databases(root: &Path, app: &AppConfig, copies: &[String]) -> anyhow::Result<Duration> {
     let template = app.template_database();
     // `CREATE DATABASE ... TEMPLATE` refuses to run while another session uses the template.
     psql_exec(
@@ -388,15 +397,14 @@ fn recreate_copies(root: &Path, app: &AppConfig) -> anyhow::Result<Duration> {
     )?;
 
     let start = Instant::now();
-    let copies = [app.legacy_database(), app.next_database()];
-    for database in &copies {
+    for database in copies {
         psql_exec(
             root,
             "postgres",
             &format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"),
         )?;
     }
-    for database in &copies {
+    for database in copies {
         psql_exec(
             root,
             "postgres",
@@ -705,6 +713,27 @@ pub(crate) fn reset_for_replay(root: &Path) -> anyhow::Result<()> {
     recreate_copies(root, &app)?;
     stop_next(&app, state.next_pid)?;
     restart_apps(root, &app, state.legacy_port, state.next_port)
+}
+
+/// Recreates the PHP copy from the template and restarts the PHP app, for a stored PHP answer
+/// to a write. The Rust app and its copy are left alone.
+pub(crate) fn reset_legacy_for_answers(root: &Path) -> anyhow::Result<()> {
+    let app = AppConfig::load()?;
+    let state = load_state(root).context("no disposable environment; run `futago env up` first")?;
+    ensure_template(root, &app)?;
+    recreate_databases(root, &app, &[app.legacy_database()])?;
+    restart_legacy(root, &app, state.legacy_port)
+}
+
+/// Rows of every application table of the template and of the PHP copy.
+pub(crate) fn snapshot_legacy(
+    root: &Path,
+) -> anyhow::Result<(serde_json::Value, serde_json::Value)> {
+    let app = AppConfig::load()?;
+    Ok((
+        snapshot_database(root, &app.template_database())?,
+        snapshot_database(root, &app.legacy_database())?,
+    ))
 }
 
 /// Rows of every application table of the template, the PHP copy and the Rust copy.

@@ -61,7 +61,7 @@ pub(crate) fn compare(template: &Value, legacy: &Value, next: &Value) -> Vec<Row
 }
 
 /// Changed cells keyed `rows/<table>/<key>/<column>`; a deleted row is `rows/<table>/<key>` = null.
-fn changes(before: &Value, after: &Value) -> BTreeMap<String, Value> {
+pub(crate) fn changes(before: &Value, after: &Value) -> BTreeMap<String, Value> {
     let empty = Map::new();
     let before_tables = before.as_object().unwrap_or(&empty);
     let after_tables = after.as_object().unwrap_or(&empty);
