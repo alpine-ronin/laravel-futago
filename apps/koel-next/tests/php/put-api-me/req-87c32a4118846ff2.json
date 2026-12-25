@@ -1,0 +1,10 @@
+{
+  "method": "PUT",
+  "host": "127.0.0.1:8001",
+  "target": "/api/me",
+  "user_id": 1,
+  "status": 422,
+  "content_type": "application/json",
+  "body": "req-87c32a4118846ff2.json.body",
+  "rows": {}
+}

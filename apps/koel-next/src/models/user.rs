@@ -1598,6 +1598,77 @@ pub async fn update_account(
     insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
 }
 
+/// The signed-in user who edits their own profile.
+#[derive(db::FromRow)]
+pub struct ProfileOwner {
+    pub id: i64,
+    pub public_id: Option<String>,
+    pub name: String,
+    pub email: String,
+    pub avatar: Option<String>,
+    pub sso_provider: Option<String>,
+    /// `HasUserAttributes::isProspect()`, a truthy `invitation_token`.
+    pub is_prospect: bool,
+    /// `EmailChangeService::latestRequestCacheKey()`, an MD5 PostgreSQL computes.
+    pub latest_email_change_cache_key: String,
+}
+
+/// The user as the owner of its profile, `None` when it no longer exists.
+pub async fn find_profile_owner(user_id: i64) -> laravel::Result<Option<ProfileOwner>> {
+    db::query!(
+        "SELECT id::bigint AS id, public_id, name, email, avatar, sso_provider, \
+         COALESCE(invitation_token NOT IN ('', '0'), false) AS is_prospect, \
+         md5('koel-hash:latest email change request.' || id) AS latest_email_change_cache_key \
+         FROM users WHERE id = {user_id}"
+    )
+    .select_one_as::<ProfileOwner>()
+    .await
+}
+
+/// The `$user->update($data)` of `UserService::applyUpdate()` on one's own profile, then the
+/// `updated` audit of what changed. Nothing is written when nothing changes.
+pub async fn update_profile(
+    user: &ProfileOwner,
+    name: &str,
+    email: &str,
+    avatar: Option<&str>,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let changes: Vec<(&str, Option<&str>, Option<&str>)> = [
+        ("name", Some(user.name.as_str()), Some(name)),
+        ("email", Some(user.email.as_str()), Some(email)),
+        ("avatar", user.avatar.as_deref(), avatar),
+    ]
+    .into_iter()
+    .filter(|(_, old, new)| old != new)
+    .collect();
+    if changes.is_empty() {
+        return Ok(());
+    }
+
+    let id = user.id;
+    let seconds = laravel::now().timestamp().as_second();
+    db::query!(
+        "UPDATE users SET name = {name}, email = {email}, avatar = {avatar}, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {id}"
+    )
+    .update()
+    .await?;
+
+    let old_values = changes
+        .iter()
+        .map(|(column, old, _)| ((*column).to_owned(), Value::from(*old)));
+    let new_values = changes
+        .iter()
+        .map(|(column, _, new)| ((*column).to_owned(), Value::from(*new)));
+    let entry = AuditEntry {
+        auditable_id: id.to_string(),
+        old_values: php_json_encode(&Value::Object(old_values.collect())),
+        new_values: php_json_encode(&Value::Object(new_values.collect())),
+    };
+    insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
+}
+
 /// `Rule::unique('users', 'email')->ignore($user_id)`: whether another user has that email.
 pub async fn email_taken_by_another(email: &str, user_id: i64) -> laravel::Result<bool> {
     let taken =

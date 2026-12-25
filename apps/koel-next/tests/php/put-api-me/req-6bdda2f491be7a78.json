@@ -1,0 +1,28 @@
+{
+  "method": "PUT",
+  "host": "127.0.0.1:8001",
+  "target": "/api/me",
+  "user_id": 1,
+  "status": 200,
+  "content_type": "application/json",
+  "body": "req-6bdda2f491be7a78.json.body",
+  "rows": {
+    "rows/audits/1/auditable_id": "1",
+    "rows/audits/1/auditable_type": "App\\Models\\User",
+    "rows/audits/1/created_at": "<changed>",
+    "rows/audits/1/event": "updated",
+    "rows/audits/1/id": 1,
+    "rows/audits/1/ip_address": "172.23.0.1",
+    "rows/audits/1/new_values": "{\"name\":\"futago-1\",\"email\":\"futago-1@example.com\"}",
+    "rows/audits/1/old_values": "{\"name\":\"Flavio Raynor\",\"email\":\"admin@koel.test\"}",
+    "rows/audits/1/tags": null,
+    "rows/audits/1/updated_at": "<changed>",
+    "rows/audits/1/url": "http://127.0.0.1:8001/api/me",
+    "rows/audits/1/user_agent": "",
+    "rows/audits/1/user_id": 1,
+    "rows/audits/1/user_type": "App\\Models\\User",
+    "rows/users/1/email": "futago-1@example.com",
+    "rows/users/1/name": "futago-1",
+    "rows/users/1/updated_at": "<changed>"
+  }
+}

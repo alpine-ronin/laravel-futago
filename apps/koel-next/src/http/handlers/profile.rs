@@ -1,14 +1,45 @@
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Cursor, Write as _};
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
-use futago_laravel::cast::{php_float_string, php_int, php_string_to_int};
+use futago_laravel::ammonia;
+use futago_laravel::cast::{php_float_string, php_int, php_number_string, php_string_to_int};
+use futago_laravel::image::codecs::avif::AvifEncoder;
+use futago_laravel::image::{
+    DynamicImage, ImageDecoder, ImageReader, Limits, imageops::FilterType,
+};
+use futago_laravel::legacy_rate_limiter::sha1_hex;
+use futago_laravel::legacy_session::{self, LegacyConfig};
+use futago_laravel::php;
 use laravel::config::Section;
-use laravel::http::StatusCode;
+use laravel::http::{NoContent, StatusCode};
+use laravel::mail::{self, Mailable, Message};
 use laravel::prelude::*;
+use laravel::validation::{Rule, Rules, ValidationError};
 use serde_json::{Map, Value};
 
-use super::remote::KoelGlobals;
+use super::playlist::ImagesDisk;
+use super::remote::{APP_NAME, KoelGlobals};
 use crate::http::guards;
-use crate::models::{self, user::SignedInUser};
+use crate::models::{
+    self,
+    user::{AuditContext, ProfileOwner, SignedInUser},
+};
+
+/// `EmailChangeService::LINK_LIFETIME_HOURS`, in seconds.
+const EMAIL_CHANGE_LINK_SECONDS: u32 = 24 * 60 * 60;
+
+/// The `maxWidth` `UserService::maybeStoreAvatar()` asks for.
+const AVATAR_MAX_WIDTH: u32 = 480;
+/// `ImageWritingConfig::DEFAULT_QUALITY`.
+const AVATAR_QUALITY: u8 = 80;
+/// The encoder's effort, from 1 (slowest) to 10.
+const AVATAR_ENCODING_SPEED: u8 = 8;
+
+const SVG_DATA_PREFIX: &str = "data:image/svg+xml;base64,";
 
 /// The settings `UserResource` reads besides those of `window.KOEL`.
 #[derive(Clone, Section)]
@@ -52,6 +83,666 @@ pub async fn show(
     };
     let resource = current_user_resource(user, &koel, &profile)?;
     Ok(php_json_response(StatusCode::OK, &resource))
+}
+
+/// `ProfileController::update` behind `auth`. `#[DisabledInDemo(204)]` runs before
+/// `ProfileUpdateRequest` validates, and lets an admin through.
+pub async fn update(
+    koel: Section<KoelGlobals>,
+    images: Section<ImagesDisk>,
+    profile: Section<ProfileConfig>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(user_id) = guards::user_id(&request).await? else {
+        return Ok(unauthenticated());
+    };
+    if koel.demo && models::user::role(user_id).await? != "admin" {
+        return Ok(NoContent.into_response());
+    }
+    let Some(user) = models::user::find_profile_owner(user_id).await? else {
+        return Ok(unauthenticated());
+    };
+
+    let input = ProfileInput::read(&request).await?;
+    let errors = input.errors(user_id).await?;
+    let (Some(email), true) = (input.email.as_str(), errors.is_empty()) else {
+        return Ok(validation_failed(errors));
+    };
+    // An array is a `TypeError`, and nothing catches `UserProspectUpdateDeniedException` here.
+    let (Some(name), false) = (string_argument(&input.name), user.is_prospect) else {
+        return Ok(server_error());
+    };
+
+    let changes = ProfileChanges {
+        name: &name,
+        email,
+        avatar: input.avatar.as_ref().map(Value::as_str),
+    };
+    let audit = AuditContext {
+        user_id: Some(user_id),
+        url: request.full_url(),
+        ip_address: request.ip().to_string(),
+        user_agent: Some(request.header("user-agent").unwrap_or_default().to_owned()),
+    };
+    let avatars = AvatarDisk {
+        images: &images,
+        profile: &profile,
+    };
+    if let Err(error) = update_own_profile(&user, changes, &avatars, koel.clean_urls, &audit).await
+    {
+        laravel::report(error);
+        return Ok(server_error());
+    }
+
+    let Some(updated) = models::user::signed_in(user_id).await? else {
+        return Err(laravel::Error::msg("The updated user vanished."));
+    };
+    let resource = current_user_resource(updated, &koel, &profile)?;
+    Ok(php_json_response(StatusCode::OK, &resource))
+}
+
+/// The fields of the query string, which `$request->input()` falls back to.
+#[laravel::query]
+struct ProfileQuery {
+    name: Option<Value>,
+    email: Option<Value>,
+    avatar: Option<Value>,
+}
+
+/// `ProfileUpdateRequest`'s input. `avatar` is `None` when it was not sent, null when it was blank.
+struct ProfileInput {
+    name: Value,
+    email: Value,
+    avatar: Option<Value>,
+}
+
+/// The messages of each field that failed, in the order of the rules.
+type FieldErrors = Vec<(&'static str, Vec<String>)>;
+
+impl ProfileInput {
+    async fn read(request: &Request) -> laravel::Result<Self> {
+        let mut body: Map<String, Value> = request.parse()?;
+        let query: ProfileQuery = request.query().await?;
+        // A blank `avatar=` reads as a missing one in `ProfileQuery`, yet it removes the avatar.
+        let has_blank_avatar = request
+            .uri()
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .any(|pair| pair.split('=').next() == Some("avatar"));
+        let query_avatar = query.avatar.or(has_blank_avatar.then_some(Value::Null));
+
+        Ok(Self {
+            name: body.remove("name").or(query.name).unwrap_or_default(),
+            email: body.remove("email").or(query.email).unwrap_or_default(),
+            avatar: body.remove("avatar").or(query_avatar),
+        })
+    }
+
+    /// `ProfileUpdateRequest::rules()`.
+    async fn errors(&self, user_id: i64) -> laravel::Result<FieldErrors> {
+        let mut name_errors = Vec::new();
+        if is_blank(&self.name) {
+            name_errors.push("The name field is required.".to_owned());
+        }
+
+        let mut errors = vec![
+            ("name", name_errors),
+            ("email", email_errors(&self.email, user_id).await?),
+            ("avatar", self.avatar_errors()),
+        ];
+        errors.retain(|(_, messages)| !messages.is_empty());
+        Ok(errors)
+    }
+
+    /// `sometimes`, `nullable`, then `string` and `starts_with:data:image/`, which add up.
+    fn avatar_errors(&self) -> Vec<String> {
+        let Some(avatar) = self.avatar.as_ref().filter(|avatar| !avatar.is_null()) else {
+            return Vec::new();
+        };
+
+        let mut errors = Vec::new();
+        if !avatar.is_string() {
+            errors.push("The avatar must be a string.".to_owned());
+        }
+        if !avatar
+            .as_str()
+            .is_some_and(|avatar| avatar.starts_with("data:image/"))
+        {
+            errors.push(
+                "The avatar field must start with one of the following: data:image/.".to_owned(),
+            );
+        }
+        errors
+    }
+}
+
+/// `required`, `email`, then `unique`, each failure stopping the next rule.
+async fn email_errors(email: &Value, user_id: i64) -> laravel::Result<Vec<String>> {
+    if is_blank(email) {
+        return Ok(vec!["The email field is required.".to_owned()]);
+    }
+
+    let email = match email.as_str() {
+        Some(email) if valid_email(email).await? => email,
+        _ => return Ok(vec!["The email must be a valid email address.".to_owned()]),
+    };
+    if models::user::email_taken_by_another(email, user_id).await? {
+        Ok(vec!["The email has already been taken.".to_owned()])
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+async fn valid_email(email: &str) -> laravel::Result<bool> {
+    let input = Map::from_iter([("email".to_owned(), Value::from(email))]);
+
+    match Rules::new()
+        .field("email", [Rule::email()])
+        .validate(&input)
+        .await
+    {
+        Ok(()) => Ok(true),
+        Err(ValidationError::Invalid(_)) => Ok(false),
+        Err(ValidationError::Failed(error)) => Err(error),
+    }
+}
+
+/// What `required` refuses.
+fn is_blank(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(string) => string
+            .chars()
+            .all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\0' | '\x0B')),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+/// A value passed to a `string` parameter without strict types, `None` for a `TypeError`.
+fn string_argument(value: &Value) -> Option<String> {
+    match value {
+        Value::String(string) => Some(string.clone()),
+        Value::Number(number) => Some(php_number_string(number)),
+        Value::Bool(true) => Some("1".to_owned()),
+        Value::Bool(false) => Some(String::new()),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    }
+}
+
+/// Laravel's `ValidationException` rendered as JSON.
+fn validation_failed(errors: FieldErrors) -> Response {
+    let mut messages = errors.iter().flat_map(|(_, messages)| messages);
+    let first = messages.next().cloned().unwrap_or_default();
+    let message = match messages.count() {
+        0 => first,
+        1 => format!("{first} (and 1 more error)"),
+        others => format!("{first} (and {others} more errors)"),
+    };
+
+    let errors = errors
+        .into_iter()
+        .map(|(field, messages)| (field.to_owned(), Value::from(messages)))
+        .collect();
+    let body = Map::from_iter([
+        ("message".to_owned(), Value::from(message)),
+        ("errors".to_owned(), Value::Object(errors)),
+    ]);
+    php_json_response(StatusCode::UNPROCESSABLE_ENTITY, &Value::Object(body))
+}
+
+/// Laravel's non-debug JSON for an unexpected exception, pretty-printed.
+fn server_error() -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{\n    \"message\": \"Server Error\"\n}",
+    )
+        .with_header("content-type", "application/json")
+}
+
+/// `UserUpdateData`. `avatar` is `None` when it doesn't change, `Some(None)` when it is removed.
+struct ProfileChanges<'a> {
+    name: &'a str,
+    email: &'a str,
+    avatar: Option<Option<&'a str>>,
+}
+
+/// `UserService::updateOwnProfile()`, without a transaction, as in PHP. The identity provider owns
+/// the email of a single sign-on user; another user's new one waits for its confirmation as long as
+/// mails can be sent.
+async fn update_own_profile(
+    user: &ProfileOwner,
+    changes: ProfileChanges<'_>,
+    avatars: &AvatarDisk<'_>,
+    clean_urls: bool,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let is_sso_user = user.sso_provider.as_deref().is_some_and(php_truthy_str);
+    let requires_confirmation =
+        changes.email != user.email && !is_sso_user && is_mailer_configured();
+    let email = if is_sso_user || requires_confirmation {
+        &user.email
+    } else {
+        changes.email
+    };
+    let new_avatar = match changes.avatar {
+        Some(Some(source)) => Some(avatars.store(source)?),
+        Some(None) => None,
+        None => user.avatar.clone(),
+    };
+
+    models::user::update_profile(user, changes.name, email, new_avatar.as_deref(), audit).await?;
+    if let Some(old_avatar) = &user.avatar
+        && user.avatar != new_avatar
+    {
+        avatars.delete(old_avatar);
+    }
+
+    if requires_confirmation {
+        request_email_change(user, changes.name, changes.email, clean_urls).await?;
+    }
+    Ok(())
+}
+
+/// `mailer_configured()`.
+fn is_mailer_configured() -> bool {
+    !["", "log", "array"].contains(&laravel::config().mail.default.as_str())
+}
+
+/// `EmailChangeService::requestChange()`: mails the link `confirm_email_change::store` accepts to
+/// the new address and tells the current one, a failure failing the request, as on Koel's `sync`
+/// queue.
+async fn request_email_change(
+    user: &ProfileOwner,
+    name: &str,
+    new_email: &str,
+    clean_urls: bool,
+) -> laravel::Result<()> {
+    let expires = laravel::now().timestamp().as_second() + i64::from(EMAIL_CHANGE_LINK_SECONDS);
+    let token = laravel::str::random(32);
+    remember_latest_request(&user.latest_email_change_cache_key, &token, expires).await?;
+
+    let confirmation = ConfirmEmailChange {
+        name: name.to_owned(),
+        new_email: new_email.to_owned(),
+        url: email_change_url(user, new_email, &token, expires, clean_urls)?,
+    };
+    mail::to(new_email).send(confirmation).await?;
+
+    let notice = EmailChangeRequested {
+        name: name.to_owned(),
+        new_email: new_email.to_owned(),
+    };
+    mail::to(&user.email).send(notice).await?;
+    Ok(())
+}
+
+/// `Cache::put()` of the last link's token, where `confirm_email_change` reads it: the PHP app's
+/// file cache as long as that app is there, this app's cache without it.
+async fn remember_latest_request(key: &str, token: &str, expires: i64) -> laravel::Result<()> {
+    match legacy_session::config() {
+        Some(config) => legacy_cache_put(config, key, token, expires)?,
+        None => {
+            let lifetime = Duration::from_secs(u64::from(EMAIL_CHANGE_LINK_SECONDS));
+            laravel::cache::put(key, token, lifetime).await?;
+        }
+    }
+    Ok(())
+}
+
+/// `Cache::put()` of a string on the PHP app's `file` store: the 10-digit expiry, then the
+/// serialized value.
+fn legacy_cache_put(config: &LegacyConfig, key: &str, value: &str, expiry: i64) -> io::Result<()> {
+    let hash = sha1_hex(key);
+    let directory = config.cache().join(&hash[..2]).join(&hash[2..4]);
+    fs::create_dir_all(&directory)?;
+
+    let mut contents = format!("{expiry:010}").into_bytes();
+    contents.extend(php::serialize(&php::Value::from(value)));
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(&hash))?;
+    file.lock()?;
+    file.set_len(0)?;
+    file.write_all(&contents)
+}
+
+/// `client_url()` of the page that posts the link: the relative
+/// `URL::temporarySignedRoute('email-change.confirm')` after `/api/`, base64-encoded.
+fn email_change_url(
+    user: &ProfileOwner,
+    new_email: &str,
+    token: &str,
+    expires: i64,
+    clean_urls: bool,
+) -> laravel::Result<String> {
+    let config = laravel::config();
+    let (Some(app_key), Some(public_id)) = (&config.app.key, &user.public_id) else {
+        return Err(laravel::Error::msg(
+            "The email change link needs an application key and the user's public id.",
+        ));
+    };
+
+    let signed_path = format!(
+        "email-change/confirm/{public_id}?current={}&email={}&expires={expires}&token={token}",
+        sha256_hex(user.email.to_ascii_lowercase().as_bytes()),
+        raw_url_encode(new_email),
+    );
+    let signature = hex::encode(models::user::hmac_sha256(
+        app_key.as_bytes(),
+        format!("/api/{signed_path}").as_bytes(),
+    ));
+    let payload = base64_encode(format!("{signed_path}&signature={signature}").as_bytes());
+
+    let fragment = if clean_urls { "" } else { "#/" };
+    let app_url = config.app.url.trim_end_matches('/');
+    Ok(format!("{app_url}/{fragment}email-change/{payload}"))
+}
+
+/// The `ConfirmEmailChange` mail, with the community edition's branding.
+#[derive(Debug, Clone)]
+pub struct ConfirmEmailChange {
+    pub name: String,
+    pub new_email: String,
+    pub url: String,
+}
+
+impl Mailable for ConfirmEmailChange {
+    fn build(&self) -> laravel::Result<Message> {
+        let asked = email_change_asked(&self.new_email);
+        let review = "If that was you, use the button below to review and confirm it. The link \
+                      expires in 24 hours.";
+        let ignore = "If you didn't ask for this, simply ignore this email.";
+
+        Ok(Message::new()
+            .subject("Confirm your new email address")
+            .html(format!(
+                "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"></head>\n<body>\n\
+                 <p>Hey {},</p>\n<p>{}</p>\n<p>{review}</p>\n\
+                 <p><a href=\"{}\">Review Change</a></p>\n<p>{ignore}</p>\n</body>\n</html>\n",
+                escape(&self.name),
+                escape(&asked),
+                escape(&self.url),
+            ))
+            .text(format!(
+                "Hey {},\n\n{asked}\n\n{review}\n\nReview Change: {}\n\n{ignore}\n",
+                self.name, self.url
+            )))
+    }
+}
+
+/// The `EmailChangeRequested` mail, with the community edition's branding.
+#[derive(Debug, Clone)]
+pub struct EmailChangeRequested {
+    pub name: String,
+    pub new_email: String,
+}
+
+impl Mailable for EmailChangeRequested {
+    fn build(&self) -> laravel::Result<Message> {
+        let asked = email_change_asked(&self.new_email);
+        let pending = "Nothing changes until the new address is confirmed.";
+        let unexpected = "If this wasn't you, change your password right away.";
+
+        Ok(Message::new()
+            .subject("Your email address is being changed")
+            .html(format!(
+                "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"></head>\n<body>\n\
+                 <p>Hey {},</p>\n<p>{}</p>\n<p>{pending}</p>\n<p>{unexpected}</p>\n</body>\n</html>\n",
+                escape(&self.name),
+                escape(&asked),
+            ))
+            .text(format!(
+                "Hey {},\n\n{asked}\n\n{pending}\n\n{unexpected}\n",
+                self.name
+            )))
+    }
+}
+
+fn email_change_asked(new_email: &str) -> String {
+    format!("Someone asked to change the email address of your {APP_NAME} account to {new_email}.")
+}
+
+/// Blade's `{{ }}`: `htmlspecialchars()` with `ENT_QUOTES`.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#039;")
+}
+
+/// The `images` disk, of which only the `local` driver is supported.
+struct AvatarDisk<'a> {
+    images: &'a ImagesDisk,
+    profile: &'a ProfileConfig,
+}
+
+impl AvatarDisk<'_> {
+    fn directory(&self) -> PathBuf {
+        laravel::config()
+            .app
+            .public_path(self.profile.image_storage_dir.trim_start_matches('/'))
+    }
+
+    /// `ImageStorage::storeImage()`: the new avatar's file name. The validation only lets a
+    /// `data:image/` source through, so PHP's URL and local file sources can't occur.
+    fn store(&self, source: &str) -> laravel::Result<String> {
+        if self.images.driver != "local" {
+            return Err(laravel::Error::msg(
+                "Only the local driver of the images disk is supported.",
+            ));
+        }
+        let encoded = source
+            .split_once("base64,")
+            .map_or(source, |(_, encoded)| encoded);
+        let bytes = base64_decode(encoded)
+            .ok_or_else(|| laravel::Error::msg("The avatar is not valid base64."))?;
+
+        let (contents, extension) = if source.starts_with(SVG_DATA_PREFIX) {
+            (sanitize_svg(&bytes)?.into_bytes(), "svg")
+        } else {
+            (encode_avatar(&bytes)?, "avif")
+        };
+        let file_name = format!("{}.{extension}", laravel::str::ulid()).to_lowercase();
+        let directory = self.directory();
+        fs::create_dir_all(&directory)?;
+        fs::write(directory.join(&file_name), contents)?;
+
+        Ok(file_name)
+    }
+
+    /// `ModelImageObserver::onModelUpdating()`: removes the replaced avatar.
+    fn delete(&self, file_name: &str) {
+        let relative_path = Path::new(file_name.trim_start_matches('/'));
+        let stays_on_disk = relative_path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)));
+        if self.images.driver != "local" || !php_truthy_str(file_name) || !stays_on_disk {
+            return;
+        }
+
+        // PHP wraps this in `rescue(..., report: false)`: an avatar that cannot be removed, such as
+        // a URL, never fails the request.
+        let _ = fs::remove_file(self.directory().join(relative_path));
+    }
+}
+
+/// `ImageWriter::encode()`: turned upright, scaled down, in PHP's preferred format.
+fn encode_avatar(bytes: &[u8]) -> laravel::Result<Vec<u8>> {
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_decoder()?;
+    let mut limits = Limits::default();
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+
+    let orientation = decoder.orientation()?;
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+    if image.width() > AVATAR_MAX_WIDTH {
+        image = image.resize(AVATAR_MAX_WIDTH, u32::MAX, FilterType::Lanczos3);
+    }
+
+    let mut encoded = Vec::new();
+    image
+        .to_rgba8()
+        .write_with_encoder(AvifEncoder::new_with_speed_quality(
+            &mut encoded,
+            AVATAR_ENCODING_SPEED,
+            AVATAR_QUALITY,
+        ))?;
+    Ok(encoded)
+}
+
+/// `SvgSanitizer::sanitize()`, with a shorter allowlist than `enshrined/svg-sanitize`'s: shapes,
+/// text and gradients, without styles nor links.
+fn sanitize_svg(bytes: &[u8]) -> laravel::Result<String> {
+    let clean = ammonia::Builder::new()
+        .tags(HashSet::from([
+            "svg",
+            "g",
+            "defs",
+            "title",
+            "desc",
+            "path",
+            "rect",
+            "circle",
+            "ellipse",
+            "line",
+            "polyline",
+            "polygon",
+            "text",
+            "tspan",
+            "linearGradient",
+            "radialGradient",
+            "stop",
+            "clipPath",
+        ]))
+        .tag_attributes(HashMap::new())
+        .generic_attributes(HashSet::from([
+            "xmlns",
+            "viewBox",
+            "width",
+            "height",
+            "id",
+            "x",
+            "y",
+            "x1",
+            "y1",
+            "x2",
+            "y2",
+            "cx",
+            "cy",
+            "r",
+            "rx",
+            "ry",
+            "dx",
+            "dy",
+            "d",
+            "points",
+            "transform",
+            "offset",
+            "fill",
+            "fill-opacity",
+            "fill-rule",
+            "stroke",
+            "stroke-width",
+            "stroke-linecap",
+            "stroke-linejoin",
+            "stroke-opacity",
+            "opacity",
+            "stop-color",
+            "stop-opacity",
+            "clip-path",
+            "clip-rule",
+            "gradientUnits",
+            "gradientTransform",
+            "font-family",
+            "font-size",
+            "font-weight",
+            "text-anchor",
+            "dominant-baseline",
+            "alignment-baseline",
+        ]))
+        .clean(std::str::from_utf8(bytes)?)
+        .to_string();
+
+    clean
+        .find("<svg")
+        .map(|start| clean[start..].to_owned())
+        .ok_or_else(|| laravel::Error::msg("Invalid SVG file."))
+}
+
+/// `base64_encode()`.
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let byte = |index: usize| u32::from(chunk.get(index).copied().unwrap_or_default());
+        let triple = (byte(0) << 16) | (byte(1) << 8) | byte(2);
+        for position in 0..4 {
+            if position > chunk.len() {
+                encoded.push('=');
+            } else {
+                let digit = (triple >> (18 - 6 * position)) & 0x3f;
+                encoded.push(char::from(ALPHABET[digit as usize]));
+            }
+        }
+    }
+    encoded
+}
+
+/// `base64_decode($encoded, true)`: whitespace is skipped and the padding may be left out, but not
+/// be wrong.
+fn base64_decode(encoded: &str) -> Option<Vec<u8>> {
+    let mut decoded = Vec::with_capacity(encoded.len() / 4 * 3);
+    let (mut buffer, mut digits, mut padding) = (0_u32, 0_usize, 0_usize);
+    for byte in encoded.bytes() {
+        let digit = match byte {
+            b' ' | b'\t' | b'\r' | b'\n' => continue,
+            b'=' => {
+                padding += 1;
+                continue;
+            }
+            _ if padding > 0 => return None,
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | u32::from(digit);
+        digits += 1;
+        match digits % 4 {
+            2 => decoded.push((buffer >> 4) as u8),
+            3 => decoded.push((buffer >> 2) as u8),
+            0 => decoded.push(buffer as u8),
+            _ => {}
+        }
+    }
+    let is_padded_well = padding == 0 || (padding <= 2 && (digits + padding).is_multiple_of(4));
+    (digits % 4 != 1 && is_padded_well).then_some(decoded)
+}
+
+/// `rawurlencode()`.
+fn raw_url_encode(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
 }
 
 /// `UserResource::make($user)` for the signed-in user.

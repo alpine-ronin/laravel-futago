@@ -59,6 +59,7 @@ pub fn routes(route: &mut Router) {
     route.delete("/artists/{artist}/songs/{song}", artist_songs::destroy);
     route.post("/songs", api::store);
     route.get("/me", profile::show);
+    route.put("/me", profile::update);
     // Outside PHP's `auth` group; shares its `throttle:10,1` count with `/forgot-password`.
     route
         .post("/me", login_with_credentials::store)
