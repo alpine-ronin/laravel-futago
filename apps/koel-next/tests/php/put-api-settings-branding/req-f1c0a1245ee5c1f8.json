@@ -1,0 +1,10 @@
+{
+  "method": "PUT",
+  "host": "127.0.0.1:8001",
+  "target": "/api/settings/branding?futago_corpus_variant=1",
+  "user_id": 1,
+  "status": 404,
+  "content_type": "application/json",
+  "body": "req-f1c0a1245ee5c1f8.json.body",
+  "rows": {}
+}

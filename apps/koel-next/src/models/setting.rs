@@ -9,6 +9,7 @@ const MORPH_TYPE: &str = "App\\Models\\Setting";
 const USER_MORPH_TYPE: &str = "App\\Models\\User";
 
 const AI: &str = "ai";
+const BRANDING: &str = "branding";
 const YOUTUBE_API_KEY: &str = "youtube_api_key";
 
 /// What `App\Values\AiSettings` holds that an update reads.
@@ -16,6 +17,12 @@ const YOUTUBE_API_KEY: &str = "youtube_api_key";
 pub struct AiSettings {
     pub provider: Option<String>,
     pub api_key: Option<String>,
+}
+
+/// The images of `App\Values\Branding`.
+pub struct Branding {
+    pub logo: Option<String>,
+    pub cover: Option<String>,
 }
 
 #[derive(db::FromRow)]
@@ -84,6 +91,41 @@ pub async fn update_ai_settings(
     ]));
 
     set(AI, &value, organization_id, audit).await
+}
+
+/// The images in the organization's `branding` setting, as stored: an update replaces its name
+/// without reading it.
+pub async fn branding(organization_id: &str) -> laravel::Result<Branding> {
+    let stored = db::query!(
+        "SELECT value FROM settings \
+         WHERE key = {BRANDING} AND organization_id = {organization_id} LIMIT 1"
+    )
+    .select_one_as::<String>()
+    .await?
+    .and_then(|value| serde_json::from_str::<Value>(&value).ok())
+    .unwrap_or_default();
+    let field = |name: &str| stored.get(name).and_then(Value::as_str).map(str::to_owned);
+
+    Ok(Branding {
+        logo: field("logo"),
+        cover: field("cover"),
+    })
+}
+
+/// `SettingService::updateBranding()`'s write.
+pub async fn update_branding(
+    organization_id: &str,
+    name: &str,
+    images: &Branding,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let value = Value::Object(Map::from_iter([
+        ("name".to_owned(), Value::from(name)),
+        ("logo".to_owned(), Value::from(images.logo.as_deref())),
+        ("cover".to_owned(), Value::from(images.cover.as_deref())),
+    ]));
+
+    set(BRANDING, &value, organization_id, audit).await
 }
 
 /// `Setting::set()`: `updateOrCreate()` of the organization's setting, its value cast to `json`,

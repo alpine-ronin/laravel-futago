@@ -14,7 +14,7 @@ use crate::http::handlers::{
     playlist, playlist_collaborator, playlist_folder, playlist_folder_playlist,
     playlist_folder_playlists, playlist_songs, presign_upload, profile, queue_state, radio_station,
     regenerate_recovery_codes, regenerate_subsonic_api_key, registration_options, reset_password,
-    set_lastfm_session_key, theme, two_factor_challenge, update_ai_settings,
+    set_lastfm_session_key, theme, two_factor_challenge, update_ai_settings, update_branding,
     update_user_preference, update_you_tube_settings, user, user_invitation,
 };
 
@@ -22,6 +22,7 @@ use crate::http::handlers::{
 pub fn routes(route: &mut Router) {
     route.get("/ping", api::show);
     route.put("/settings/ai", update_ai_settings::update);
+    route.put("/settings/branding", update_branding::update);
     route.put("/settings/youtube", update_you_tube_settings::update);
     route.post("/albums", album::store);
     route.delete("/albums/{album}", album::destroy);

@@ -63,6 +63,7 @@ pub mod set_lastfm_session_key;
 pub mod theme;
 pub mod two_factor_challenge;
 pub mod update_ai_settings;
+pub mod update_branding;
 pub mod update_user_preference;
 pub mod update_you_tube_settings;
 pub mod user;

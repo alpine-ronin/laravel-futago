@@ -1,0 +1,10 @@
+{
+  "method": "PUT",
+  "host": "127.0.0.1:8001",
+  "target": "/api/settings/branding",
+  "user_id": 1,
+  "status": 404,
+  "content_type": "application/json",
+  "body": "req-c81258d95ac07f2d.json.body",
+  "rows": {}
+}
