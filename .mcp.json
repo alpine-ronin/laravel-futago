@@ -1,10 +1,10 @@
 {
   "mcpServers": {
     "phpgraph": {
-      "command": "/home/tnchben/.local/bin/phpgraph",
+      "command": "phpgraph",
       "args": [
         "serve",
-        "/home/tnchben/workspace/alpine-ronin/futago/apps/legacy"
+        "apps/legacy"
       ]
     },
     "kekkai": {

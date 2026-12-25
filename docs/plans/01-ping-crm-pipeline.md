@@ -176,7 +176,7 @@ First scope: Inertia or JSON API apps on Postgres, no Livewire/Filament/Nova. Pr
     automatic fallback.
   - Verification: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
     `cargo fmt --all --check`, and `cargo test --workspace` pass (66 tests); targeted proxy/CLI suites also pass.
-    No `apps/next` files changed. `kekkai check --root /home/tnchben/workspace/alpine-ronin/futago` passed:
+    No `apps/next` files changed. `kekkai check` passed:
     all 10 changed files are in scope; the approved traffic-script widening is documented.
   - Decisions: readiness uses active thresholds and only metadata from the current no-mismatch streak; values of query
     parameters are ignored, keys are sorted/deduplicated. HTML and Inertia are counted only on GET; HEAD and JSON do

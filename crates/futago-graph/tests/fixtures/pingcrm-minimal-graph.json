@@ -1,7 +1,7 @@
 {
   "version": 2,
   "meta": {
-    "root": "/home/tnchben/workspace/alpine-ronin/futago/apps/legacy",
+    "root": "apps/legacy",
     "generatedAt": "2026-12-04T12:45:55+00:00",
     "fingerprint": "1a0da6c42a71fbe71e4ce2e04245a192",
     "phpgraph": {

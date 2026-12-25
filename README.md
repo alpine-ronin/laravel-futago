@@ -14,6 +14,8 @@
 
 laravel-futago is a spike to check, step by step, the parity between a PHP Laravel application and its Laravel Rust port: the proxy serves PHP in `shadow` mode and compares the Rust responses in the background. Phases 0 to 7 prepared the environment, implemented `futago-diff`, installed Ping CRM, added `futago-graph` with `futago plan`, built the shadow proxy, ported the first routes and validated real traffic. Steps 6 to 9 of the current plan add readiness and rollback, the held-out corpus, the parity and behavioural coverage score, then the feasibility estimate before generation.
 
+To install and use futago, read [`docs/usage.md`](docs/usage.md); the rest of this file is the spike log. Changes by version are in [`CHANGELOG.md`](CHANGELOG.md).
+
 The crates, the `futago` binary, `futago.toml`, the `FUTAGO_*` environment variables and the `X-Futago-*` headers keep their short `futago` name.
 
 ## Spike status
@@ -116,7 +118,7 @@ To regenerate the graph:
 phpgraph build apps/legacy -o apps/legacy/phpgraph-out
 ```
 
-The output is ignored along with the nested Ping CRM checkout. [`docs/phpgraph-graph-schema.md`](docs/phpgraph-graph-schema.md) describes the observed `graph.json` schema. The generated Claude MCP configuration is in `.mcp.json`; it holds absolute paths of this machine and must be regenerated with `phpgraph mcp-config claude -p apps/legacy` after moving or re-cloning the repository.
+The output is ignored along with the nested Ping CRM checkout. [`docs/phpgraph-graph-schema.md`](docs/phpgraph-graph-schema.md) describes the observed `graph.json` schema. The Claude MCP configuration is in `.mcp.json`: it runs `phpgraph` from `PATH` on `apps/legacy`, and `futago port` points it at the `[app]` legacy app of the active config.
 
 After setup, the UI is available at <http://localhost:8000>; the demo account seeded by Ping CRM is `johndoe@example.com` / `secret`.
 
