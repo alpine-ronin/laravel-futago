@@ -1,0 +1,75 @@
+name: Release
+
+# Publishes a release when a version tag is pushed (git tag v0.1.1 && git push origin v0.1.1): the futago binary for
+# Linux and macOS (x86_64, aarch64), each with its checksum. install.sh downloads from these releases, and their
+# download count is the install count. A tag with a hyphen (v0.2.0-rc.1) is a pre-release, never the latest.
+#
+# A release whose publication failed is published again from the Actions tab (Run workflow, with its tag). Version
+# tags never move.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to publish again (v0.1.1)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  binary:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, name: futago-linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, name: futago-linux-aarch64 }
+          - { runner: macos-15, name: futago-macos-aarch64 }
+          - { runner: macos-15-intel, name: futago-macos-x86_64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+      - name: Build
+        run: |
+          cargo build --release --locked -p futago-cli
+          mkdir -p dist
+          cp target/release/futago "dist/${{ matrix.name }}"
+      - name: Check the binary
+        run: dist/${{ matrix.name }} --help | grep -F 'futago'
+      - run: cd dist && (sha256sum ${{ matrix.name }} 2>/dev/null || shasum -a 256 ${{ matrix.name }}) > ${{ matrix.name }}.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            dist/${{ matrix.name }}
+            dist/${{ matrix.name }}.sha256
+
+  release:
+    needs: binary
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: futago-*
+          path: dist
+          merge-multiple: true
+      # A platform whose build failed is left out; nothing is published without the Linux x86_64 binary.
+      - run: test -f dist/futago-linux-x86_64 && ls dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(inputs.tag || github.ref_name, '-') }}

@@ -9,6 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/alpine-ronin/laravel-futago/actions/workflows/ci.yml"><img src="https://github.com/alpine-ronin/laravel-futago/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/alpine-ronin/laravel-futago/releases"><img src="https://img.shields.io/github/downloads/alpine-ronin/laravel-futago/total" alt="Release downloads"></a>
   <img src="https://img.shields.io/badge/laravel--rust-0.5.0-12161C" alt="laravel-rust 0.5.0">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-12161C" alt="MIT license"></a>
 </p>
@@ -39,11 +40,13 @@ Held-out parity of the four apps it was built on:
 ## Install
 
 ```sh
-cargo install --locked --git https://github.com/alpine-ronin/laravel-futago --tag v0.1.0 futago-cli
+curl -fsSL https://raw.githubusercontent.com/alpine-ronin/laravel-futago/main/install.sh | sh
 git clone https://github.com/alpine-ronin/laravel-futago.git && cd laravel-futago
 ```
 
-It needs Rust `1.99`+, Docker, Node.js and phpgraph; porting also needs Claude Code. Commands run from the clone.
+The script installs the binary for Linux or macOS in `~/.local/bin`, checked against its SHA-256. futago needs
+Rust `1.99`+ (to build the ported apps), Docker, Node.js and phpgraph; porting also needs Claude Code. Commands run
+from the clone.
 
 ## Quick start
 

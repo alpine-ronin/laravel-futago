@@ -19,10 +19,18 @@ record how each part was built and measured.
 
 ## Install
 
-futago is released from source, not on crates.io. Install the `futago` binary:
+futago is not on crates.io. Install the `futago` binary for Linux or macOS (x86_64, aarch64) from the latest GitHub
+release, checked against its SHA-256, in `~/.local/bin`:
 
 ```sh
-cargo install --locked --git https://github.com/alpine-ronin/laravel-futago --tag v0.1.0 futago-cli
+curl -fsSL https://raw.githubusercontent.com/alpine-ronin/laravel-futago/main/install.sh | sh
+```
+
+`sh -s -- 0.1.1` installs a given release, `FUTAGO_INSTALL_DIR=/usr/local/bin` installs elsewhere, and running the
+script again updates futago. On another system, build it from source:
+
+```sh
+cargo install --locked --git https://github.com/alpine-ronin/laravel-futago --tag v0.1.1 futago-cli
 ```
 
 Commands run from the root of a clone of this repository: it holds the compose file, the setup scripts and patches,

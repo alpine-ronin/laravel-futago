@@ -2,6 +2,13 @@
 
 All notable changes to futago are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.1.1 - 2026-12-25
+
+### Added
+
+- Prebuilt `futago` binaries for Linux and macOS (x86_64, aarch64) on each GitHub release, with SHA-256 checksums.
+- `install.sh`: installs the binary for this system in `~/.local/bin`.
+
 ## 0.1.0 - 2026-12-25
 
 First public source release, installed with `cargo install --git` (see [`docs/usage.md`](docs/usage.md)).
