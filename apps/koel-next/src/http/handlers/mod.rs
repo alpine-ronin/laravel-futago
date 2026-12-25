@@ -29,6 +29,7 @@ pub mod get_lastfm_authorization_url;
 pub mod google_callback;
 pub mod log_out_other_sessions;
 pub mod login;
+pub mod login_options;
 pub mod login_with_credentials;
 pub mod login_with_one_time_token;
 pub mod logout;
