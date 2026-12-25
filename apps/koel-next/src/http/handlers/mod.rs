@@ -26,6 +26,7 @@ pub mod fetch_duplicate_uploads;
 pub mod fetch_subfolders;
 pub mod forgot_password;
 pub mod get_lastfm_authorization_url;
+pub mod get_one_time_token;
 pub mod google_callback;
 pub mod log_out_other_sessions;
 pub mod login;
