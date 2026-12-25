@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "host": "127.0.0.1:8001",
+  "target": "/api/listenbrainz/token",
+  "user_id": null,
+  "status": 401,
+  "content_type": "application/json",
+  "body": "req-4a4f5e320bd9cacb.json.body",
+  "rows": {}
+}

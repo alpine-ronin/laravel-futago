@@ -216,6 +216,7 @@ pub fn routes(route: &mut Router) {
     );
     route.post("/lastfm/session-key", set_lastfm_session_key::store);
     route.delete("/lastfm/disconnect", disconnect_from_lastfm::destroy);
+    route.post("/listenbrainz/token", listen_brainz_token::store);
     route.delete("/listenbrainz/token", listen_brainz_token::destroy);
     route.post("/licenses/activate", activate_license::store);
     route.post("/embeds/resolve", embed::store);

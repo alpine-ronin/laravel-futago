@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "host": "127.0.0.1:8001",
+  "target": "/api/listenbrainz/token?futago_corpus_variant=1",
+  "user_id": 1,
+  "status": 422,
+  "content_type": "application/json",
+  "body": "req-b2dcf004c34f6b56.json.body",
+  "rows": {}
+}
