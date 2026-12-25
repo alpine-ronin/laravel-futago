@@ -58,6 +58,7 @@ pub mod registration_options;
 pub mod remote;
 pub mod remote_manifest;
 pub mod reset_password;
+pub mod set_lastfm_session_key;
 pub mod theme;
 pub mod two_factor_challenge;
 pub mod update_ai_settings;

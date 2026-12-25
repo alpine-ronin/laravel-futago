@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "host": "127.0.0.1:8001",
+  "target": "/api/lastfm/session-key",
+  "user_id": 1,
+  "status": 422,
+  "content_type": "application/json",
+  "body": "req-d24d5e071a9e93c6.json.body",
+  "rows": {}
+}

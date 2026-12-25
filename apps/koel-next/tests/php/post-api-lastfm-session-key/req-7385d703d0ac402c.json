@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "host": "127.0.0.1:8001",
+  "target": "/api/lastfm/session-key?futago_corpus_variant=1",
+  "user_id": 1,
+  "status": 422,
+  "content_type": "application/json",
+  "body": "req-7385d703d0ac402c.json.body",
+  "rows": {}
+}

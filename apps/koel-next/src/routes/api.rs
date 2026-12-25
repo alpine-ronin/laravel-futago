@@ -13,8 +13,9 @@ use crate::http::handlers::{
     login_with_one_time_token, logout, move_favorite_songs, passkey, playlist,
     playlist_collaborator, playlist_folder, playlist_folder_playlist, playlist_folder_playlists,
     playlist_songs, presign_upload, profile, queue_state, radio_station, regenerate_recovery_codes,
-    regenerate_subsonic_api_key, registration_options, reset_password, theme, two_factor_challenge,
-    update_ai_settings, update_user_preference, update_you_tube_settings, user, user_invitation,
+    regenerate_subsonic_api_key, registration_options, reset_password, set_lastfm_session_key,
+    theme, two_factor_challenge, update_ai_settings, update_user_preference,
+    update_you_tube_settings, user, user_invitation,
 };
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
@@ -213,6 +214,7 @@ pub fn routes(route: &mut Router) {
         "/lastfm/authorization-url",
         get_lastfm_authorization_url::show,
     );
+    route.post("/lastfm/session-key", set_lastfm_session_key::store);
     route.delete("/lastfm/disconnect", disconnect_from_lastfm::destroy);
     route.delete("/listenbrainz/token", listen_brainz_token::destroy);
     route.post("/licenses/activate", activate_license::store);
