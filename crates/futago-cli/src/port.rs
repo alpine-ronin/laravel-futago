@@ -1775,12 +1775,21 @@ class ExampleController
             "App\\Http\\Controllers\\Auth\\AuthenticatedSessionController",
             "App\\Http\\Controllers\\Auth\\AuthenticatedSessionController::create",
         );
+        let root = scratch_directory("inertia-scope");
+        let controllers = root.join("apps/legacy/app/Http/Controllers/Auth");
+        fs::create_dir_all(&controllers).unwrap();
+        fs::write(
+            controllers.join("AuthenticatedSessionController.php"),
+            "<?php\nclass AuthenticatedSessionController\n{\n    public function create(): Response\n    {\n        return Inertia::render('Auth/Login');\n    }\n}\n",
+        )
+        .unwrap();
 
-        let paths = route_scope(&project_root(), &AppConfig::default(), &analysis)
+        let paths = route_scope(&root, &AppConfig::default(), &analysis)
             .expect("derive scope")
             .into_iter()
             .map(|path| path.display().to_string())
             .collect::<Vec<_>>();
+        fs::remove_dir_all(&root).unwrap();
 
         assert!(paths.contains(&"apps/next/resources/js/pages/Auth/Login.tsx".to_owned()));
         assert!(
