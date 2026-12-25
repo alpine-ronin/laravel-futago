@@ -18,6 +18,7 @@ pub mod discard_all_duplicate_uploads;
 pub mod discard_duplicate_upload;
 pub mod disconnect_from_lastfm;
 pub mod embed;
+pub mod embed_options;
 pub mod enroll;
 pub mod equalizer_preset;
 pub mod excerpt_search;

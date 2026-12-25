@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "host": "127.0.0.1:8001",
+  "target": "/api/embed-options",
+  "user_id": null,
+  "status": 422,
+  "content_type": "application/json",
+  "body": "req-ce8a305663109f59.json.body",
+  "rows": {}
+}
