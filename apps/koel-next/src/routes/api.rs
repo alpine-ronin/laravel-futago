@@ -4,18 +4,18 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     accept_playlist_collaboration_invite, activate_license, album, album_songs, api, artist,
-    artist_albums, artist_songs, confirm, confirm_email_change, confirmation_options,
-    create_playlist_collaboration_token, disable, discard_all_duplicate_uploads,
-    discard_duplicate_upload, disconnect_from_lastfm, embed, embed_options, enroll,
-    equalizer_preset, excerpt_search, fetch_demo_credits, fetch_duplicate_uploads,
-    fetch_subfolders, forgot_password, get_lastfm_authorization_url, get_one_time_token,
-    listen_brainz_token, log_out_other_sessions, login, login_options, login_with_credentials,
-    login_with_one_time_token, logout, move_favorite_songs, passkey, playlist,
-    playlist_collaborator, playlist_folder, playlist_folder_playlist, playlist_folder_playlists,
-    playlist_songs, presign_upload, profile, queue_state, radio_station, regenerate_recovery_codes,
-    regenerate_subsonic_api_key, registration_options, reset_password, set_lastfm_session_key,
-    theme, two_factor_challenge, update_ai_settings, update_user_preference,
-    update_you_tube_settings, user, user_invitation,
+    artist_albums, artist_songs, change_password, confirm, confirm_email_change,
+    confirmation_options, create_playlist_collaboration_token, disable,
+    discard_all_duplicate_uploads, discard_duplicate_upload, disconnect_from_lastfm, embed,
+    embed_options, enroll, equalizer_preset, excerpt_search, fetch_demo_credits,
+    fetch_duplicate_uploads, fetch_subfolders, forgot_password, get_lastfm_authorization_url,
+    get_one_time_token, listen_brainz_token, log_out_other_sessions, login, login_options,
+    login_with_credentials, login_with_one_time_token, logout, move_favorite_songs, passkey,
+    playlist, playlist_collaborator, playlist_folder, playlist_folder_playlist,
+    playlist_folder_playlists, playlist_songs, presign_upload, profile, queue_state, radio_station,
+    regenerate_recovery_codes, regenerate_subsonic_api_key, registration_options, reset_password,
+    set_lastfm_session_key, theme, two_factor_challenge, update_ai_settings,
+    update_user_preference, update_you_tube_settings, user, user_invitation,
 };
 
 /// JSON API routes; Laravel serves them under `/api` in the stateless `api` middleware group.
@@ -77,6 +77,7 @@ pub fn routes(route: &mut Router) {
     route
         .post("/me/passkey-login", login::store)
         .middleware(Throttle::per_minute(10));
+    route.put("/me/password", change_password::update);
     route.get("/one-time-token", get_one_time_token::show);
     route.delete("/me/sessions/others", log_out_other_sessions::destroy);
     route.post(

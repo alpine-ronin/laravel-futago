@@ -1,0 +1,10 @@
+{
+  "method": "PUT",
+  "host": "127.0.0.1:8001",
+  "target": "/api/me/password?futago_corpus_variant=1",
+  "user_id": 1,
+  "status": 422,
+  "content_type": "application/json",
+  "body": "req-3e29068f576b55aa.json.body",
+  "rows": {}
+}

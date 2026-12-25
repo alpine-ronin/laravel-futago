@@ -407,6 +407,29 @@ pub async fn find_for_login(email: &str) -> laravel::Result<Option<LoginUser>> {
     .await
 }
 
+/// The signed-in user who changes its password.
+#[derive(db::FromRow)]
+pub struct PasswordOwner {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+    pub password: Option<String>,
+    pub sso_provider: Option<String>,
+    /// `EmailChangeService::latestRequestCacheKey()`, an MD5 PostgreSQL computes.
+    pub latest_email_change_cache_key: String,
+}
+
+/// The user as the owner of its password, `None` when it no longer exists.
+pub async fn find_password_owner(user_id: i64) -> laravel::Result<Option<PasswordOwner>> {
+    db::query!(
+        "SELECT id::bigint AS id, name, email, password, sso_provider, \
+         md5('koel-hash:latest email change request.' || id) AS latest_email_change_cache_key \
+         FROM users WHERE id = {user_id}"
+    )
+    .select_one_as::<PasswordOwner>()
+    .await
+}
+
 /// `$user->password = $password; $user->save()`, then the `updated` audit, which
 /// `User::$auditExclude` leaves empty.
 pub async fn save_password(
@@ -435,6 +458,29 @@ pub async fn destroy_tokens(user_id: i64) -> laravel::Result<()> {
     db::query!(
         "DELETE FROM personal_access_tokens \
          WHERE tokenable_type = {USER_MORPH_TYPE} AND tokenable_id = {user_id}"
+    )
+    .delete()
+    .await?;
+
+    Ok(())
+}
+
+/// Every token of the user but those with these plain texts, `<id>|<token>`.
+pub async fn destroy_tokens_except(user_id: i64, kept: &[&str]) -> laravel::Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let kept: Vec<String> = kept
+        .iter()
+        .filter_map(|token| token.split_once('|'))
+        .map(|(id, plain_text)| {
+            let hash = hex::encode(Sha256::digest(plain_text.as_bytes()));
+            format!("{id}|{hash}")
+        })
+        .collect();
+    db::query!(
+        "DELETE FROM personal_access_tokens \
+         WHERE tokenable_type = {USER_MORPH_TYPE} AND tokenable_id = {user_id} \
+         AND id || '|' || token NOT IN ({...kept})"
     )
     .delete()
     .await?;
