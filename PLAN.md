@@ -496,5 +496,7 @@ an estimate.
   The first dry-run without a corpus stored 0 answers, so the guide now says to build the corpus first. Main's
   `setup-chirper.sh` rerun afterwards (container mounts the main checkout again; the chirper db was reseeded twice,
   `chirper_template` untouched). Held-out replays not rerun: only a test and manifest flags changed under `crates/`.
-  Checks pass (227 tests). Pushed `main` (the user's yes). Pending: CI green on the last commit, then the user's yes
-  for tag `v0.1.0`; the install command in `docs/usage.md` uses `--tag v0.1.0`.
+  Checks pass (227 tests). Pushed `main` (the user's yes). CI green on `946301d` (run `51833655985`). Tag `v0.1.0`: the user said
+  "not yet". Next action: on the user's yes, tag `946301d` (or the then-current green `main`), push it, and rerun the
+  `docs/usage.md` install command with `--tag v0.1.0` in a fresh scratch `--root`; until then the documented command
+  fails.
