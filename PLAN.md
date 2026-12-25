@@ -454,8 +454,8 @@ an estimate.
 - Handoff (2026-12-25, Step 7 done): the last 2 routes ran within the cap: `GET /api/embeds/{embed}/{options}` ready
   (`18bfddf`), `POST /api/ai/prompt` genuinely blocked (`ai` feature, 3,400 PHP lines). Total `$43.95` of `$45`. 13 of
   15 ready, 9 at full parity unedited. Held-out (fresh `env up`, `--allow-writes`) `311/645` (`48.2 %`, Plan 5
-  `44.3 %`), coverage `597/784`, 0 upstream failures. Details in `FINDINGS.md` "Plan 6, Step 7". Envs are up (`env
-  down` next); disk 98 GB free. Next action: Step 8, runners into `scripts/` (the scratchpad runner, cap shim and
+  `44.3 %`), coverage `597/784`, 0 upstream failures. Details in `FINDINGS.md` "Plan 6, Step 7". Envs are
+  down; disk 98 GB free. Next action: Step 8, runners into `scripts/` (the scratchpad runner, cap shim and
   replay script are described above and in `FINDINGS.md`), new session.
 
 ## Step 8: Runners in the repository
