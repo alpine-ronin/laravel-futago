@@ -1,0 +1,9 @@
+{
+  "method": "HEAD",
+  "host": "127.0.0.1:8001",
+  "target": "/auth/oidc/callback",
+  "user_id": 1,
+  "status": 404,
+  "content_type": "application/json",
+  "body": "req-799be2e7ebed0e18.json.body"
+}

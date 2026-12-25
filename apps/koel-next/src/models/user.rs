@@ -498,25 +498,200 @@ pub struct AuditContext {
     pub user_agent: Option<String>,
 }
 
-/// `$organization->users()->create($data)`: the `hashed` password, `UserObserver::creating()`'s
-/// `public_id` and Subsonic API key (stored `encrypted`, with its HMAC under `APP_KEY`), then the
-/// `created` audit. Returns the new user's id.
+/// `UserService::createUser()`'s insert for a user created with a password.
 pub async fn create(user: &NewUser<'_>, audit: &AuditContext) -> laravel::Result<i64> {
     let password = laravel::hash::make(user.plain_text_password)
         .await?
         .into_string();
+    let attributes = UserAttributes {
+        name: user.name,
+        email: user.email,
+        password: Some(&password),
+        avatar: None,
+        sso_id: None,
+        sso_provider: None,
+        organization_id: user.organization_id,
+    };
+    insert(&attributes, audit).await
+}
+
+/// `SsoUser`: a user as its SSO provider describes it.
+pub struct SsoUser {
+    pub provider: &'static str,
+    pub id: String,
+    pub email: String,
+    pub name: String,
+    pub avatar: Option<String>,
+}
+
+/// `UserService::createUser()`'s insert for a user created from SSO, who has no password. `avatar`
+/// is the stored one.
+pub async fn create_from_sso(
+    sso_user: &SsoUser,
+    avatar: Option<&str>,
+    organization_id: &str,
+    audit: &AuditContext,
+) -> laravel::Result<i64> {
+    let attributes = UserAttributes {
+        name: &sso_user.name,
+        email: &sso_user.email,
+        password: None,
+        avatar,
+        sso_id: Some(&sso_user.id),
+        sso_provider: Some(sso_user.provider),
+        organization_id,
+    };
+    insert(&attributes, audit).await
+}
+
+/// The user an SSO sign-in is for.
+#[derive(db::FromRow)]
+pub struct ExistingSsoUser {
+    pub id: i64,
+    name: String,
+    /// `HasUserAttributes::isProspect()`, a truthy `invitation_token`.
+    is_prospect: bool,
+    invitation_accepted_at: Option<String>,
+    avatar: Option<String>,
+    /// `HasUserAttributes::hasCustomAvatar()`, a truthy `avatar`.
+    has_custom_avatar: bool,
+    sso_provider: Option<String>,
+    sso_id: Option<String>,
+}
+
+/// `UserRepository::findOneBySso()`: the user with that SSO id, else the one with that email.
+pub async fn find_by_sso(sso_user: &SsoUser) -> laravel::Result<Option<ExistingSsoUser>> {
+    let (provider, id, email) = (sso_user.provider, &sso_user.id, &sso_user.email);
+    db::query!(
+        "SELECT id::bigint AS id, name, \
+         COALESCE(invitation_token NOT IN ('', '0'), false) AS is_prospect, \
+         invitation_accepted_at::text AS invitation_accepted_at, avatar, \
+         COALESCE(avatar NOT IN ('', '0'), false) AS has_custom_avatar, sso_provider, sso_id \
+         FROM users WHERE (sso_id = {id} AND sso_provider = {provider}) OR email = {email} \
+         ORDER BY (sso_id = {id} AND sso_provider = {provider}) IS TRUE DESC LIMIT 1"
+    )
+    .select_one_as::<ExistingSsoUser>()
+    .await
+}
+
+/// `UserService::createOrUpdateUserFromSso()` on an existing user, a prospect accepting its
+/// invitation, then the `updated` audit, without `User::$auditExclude`. Nothing is written when
+/// nothing changes.
+pub async fn update_from_sso(
+    user: &ExistingSsoUser,
+    sso_user: &SsoUser,
+    audit: &AuditContext,
+) -> laravel::Result<()> {
+    let accepts_invitation = user.is_prospect;
+    let now = laravel::now().timestamp();
+    let name = if accepts_invitation {
+        &sso_user.name
+    } else {
+        &user.name
+    };
+    let avatar = if user.has_custom_avatar {
+        user.avatar.as_deref()
+    } else {
+        sso_user.avatar.as_deref()
+    };
+    let (sso_provider, sso_id) = (sso_user.provider, sso_user.id.as_str());
+
+    let mut old_values = Map::new();
+    let mut new_values = Map::new();
+    let mut record = |column: &str, old: Value, new: Value| {
+        if old != new {
+            old_values.insert(column.to_owned(), old);
+            new_values.insert(column.to_owned(), new);
+        }
+    };
+    record(
+        "name",
+        Value::from(user.name.as_str()),
+        Value::from(name.as_str()),
+    );
+    if accepts_invitation {
+        // The attribute has no cast, so the audit encodes the Carbon instance itself.
+        record(
+            "invitation_accepted_at",
+            Value::from(user.invitation_accepted_at.as_deref()),
+            json_date(Some(now)),
+        );
+    }
+    record(
+        "avatar",
+        Value::from(user.avatar.as_deref()),
+        Value::from(avatar),
+    );
+    record(
+        "sso_provider",
+        Value::from(user.sso_provider.as_deref()),
+        Value::from(sso_provider),
+    );
+    record(
+        "sso_id",
+        Value::from(user.sso_id.as_deref()),
+        Value::from(sso_id),
+    );
+    if new_values.is_empty() {
+        return Ok(());
+    }
+
+    let (id, seconds) = (user.id, now.as_second());
+    db::query!(
+        "UPDATE users SET name = {name}, avatar = {avatar}, sso_provider = {sso_provider}, \
+         sso_id = {sso_id}, \
+         invitation_token = CASE WHEN {accepts_invitation} THEN NULL ELSE invitation_token END, \
+         invitation_accepted_at = CASE WHEN {accepts_invitation} \
+         THEN to_timestamp({seconds}) AT TIME ZONE 'UTC' ELSE invitation_accepted_at END, \
+         updated_at = to_timestamp({seconds}) AT TIME ZONE 'UTC' WHERE id = {id}"
+    )
+    .update()
+    .await?;
+
+    let entry = AuditEntry {
+        auditable_id: id.to_string(),
+        old_values: php_json_encode(&Value::Object(old_values)),
+        new_values: php_json_encode(&Value::Object(new_values)),
+    };
+    insert_audits("updated", USER_MORPH_TYPE, &[entry], audit).await
+}
+
+/// `User::hasTwoFactorEnabled()`, `None` when the user does not exist.
+pub async fn has_two_factor(user_id: i64) -> laravel::Result<Option<bool>> {
+    db::query!("SELECT two_factor_confirmed_at IS NOT NULL FROM users WHERE id = {user_id}")
+        .select_one_as::<bool>()
+        .await
+}
+
+/// The attributes a new user is created with, its password already hashed.
+struct UserAttributes<'a> {
+    name: &'a str,
+    email: &'a str,
+    password: Option<&'a str>,
+    avatar: Option<&'a str>,
+    sso_id: Option<&'a str>,
+    sso_provider: Option<&'a str>,
+    organization_id: &'a str,
+}
+
+/// `$organization->users()->create($data)`, with `UserObserver::creating()`'s `public_id` and
+/// Subsonic API key (stored `encrypted`, with its HMAC under `APP_KEY`), then the `created` audit.
+/// Returns the new user's id.
+async fn insert(user: &UserAttributes<'_>, audit: &AuditContext) -> laravel::Result<i64> {
     let public_id = laravel::str::uuid().to_string();
     let subsonic_api_key = laravel::str::uuid().to_string();
     let subsonic_api_key_hash = subsonic_api_key_hash(&subsonic_api_key)?;
     let encrypted_subsonic_api_key = laravel::crypt::encrypt_string(&subsonic_api_key)?;
     let seconds = laravel::now().timestamp().as_second();
     let (name, email, organization_id) = (user.name, user.email, user.organization_id);
+    let (password, avatar, sso_id, sso_provider) =
+        (user.password, user.avatar, user.sso_id, user.sso_provider);
 
     let Some(id) = db::query!(
         "INSERT INTO users (name, email, password, avatar, sso_id, sso_provider, organization_id, \
          public_id, subsonic_api_key, subsonic_api_key_hash, updated_at, created_at) \
-         VALUES ({name}, {email}, {password}, NULL, NULL, NULL, {organization_id}, {public_id}, \
-         {encrypted_subsonic_api_key}, {subsonic_api_key_hash}, \
+         VALUES ({name}, {email}, {password}, {avatar}, {sso_id}, {sso_provider}, \
+         {organization_id}, {public_id}, {encrypted_subsonic_api_key}, {subsonic_api_key_hash}, \
          to_timestamp({seconds}) AT TIME ZONE 'UTC', to_timestamp({seconds}) AT TIME ZONE 'UTC') \
          RETURNING id::bigint"
     )
@@ -529,9 +704,9 @@ pub async fn create(user: &NewUser<'_>, audit: &AuditContext) -> laravel::Result
     let new_values = audited_values([
         ("name", serde_json::Value::from(name)),
         ("email", serde_json::Value::from(email)),
-        ("avatar", serde_json::Value::Null),
-        ("sso_id", serde_json::Value::Null),
-        ("sso_provider", serde_json::Value::Null),
+        ("avatar", serde_json::Value::from(avatar)),
+        ("sso_id", serde_json::Value::from(sso_id)),
+        ("sso_provider", serde_json::Value::from(sso_provider)),
         ("organization_id", serde_json::Value::from(organization_id)),
         ("public_id", serde_json::Value::from(public_id)),
         (

@@ -37,6 +37,7 @@ pub mod logout;
 pub mod move_favorite_songs;
 pub mod new_session;
 pub mod oidc;
+pub mod open_i_d_connect_callback;
 pub mod passkey;
 pub mod playlist;
 pub mod playlist_collaborator;
