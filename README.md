@@ -34,7 +34,7 @@ Held-out parity of the four apps it was built on:
 | Ping CRM | Inertia | `81/81` |
 | RealWorld | JSON API, JWT | `58/58` |
 | Chirper | Blade, Breeze | `68/68` |
-| koel | JSON API, Sanctum | `311/645` (in progress) |
+| koel | JSON API, Sanctum | `311/645` (partial: 92 of 207 routes use raw SQL, which futago does not port) |
 
 ## Install
 
