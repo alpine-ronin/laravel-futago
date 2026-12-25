@@ -177,6 +177,18 @@ Before the agent, `futago port` runs `env testing` (below) and stores the PHP ap
 
 `cargo run -p futago-cli -- env testing` writes, from the config, `<next>/.env.testing` (`DATABASE_URL` and `FUTAGO_TEST_DATABASE_URL` on `[app] test_database`; git-ignored) and `<next>/tests/php/schema.sql`, the `pg_dump --schema-only` of the seeded `[app] database` without `SET` lines and the `migrations` table. Plain `cargo test` in the app then finds its database, and its tests build the PHP tables with `.refresh_database().seed_once(app::testing::legacy_schema)` (`futago_laravel::legacy_schema::create`, in the scaffold's `src/testing.rs`), so a column the PHP table lacks fails the test.
 
+### Batches and held-out replay
+
+`scripts/port-batch.sh <routes-file> <cap-usd> [label]` ports a list of routes (one per line, `#` comments allowed) under one spend cap with the release binary (`cargo build --release -p futago-cli`, then `./target/release/futago port`). It is paid: ask before running it. It puts `scripts/claude-cap.sh` first on `PATH` as `claude`: each agent call gets the money left as `--max-budget-usd` (`LC_ALL=C`, since a locale with decimal commas makes the CLI reject it) and its cost goes to the batch ledger. The last call can still overrun its budget by a few cents. A ready route is committed as `<label>: port <route> (generated, unedited)`; a failed one is reset (`git checkout`, `git clean` of the `[app] next` directory) after its diff is saved. The batch stops at the cap, on a Claude usage limit, on a `blocked` result that cost `$0` (most often an unreported usage limit or a setup error), on a full disk or below `FUTAGO_BATCH_MIN_FREE_GB` (`25` by default) free. Other `blocked` and capped routes are recorded and the batch goes on. Status and cost come from the report named in futago's output. `results.tsv`, one log per route and the ledger go to `FUTAGO_BATCH_DIR` (`.futago/batches/<time>` by default).
+
+`scripts/replay-held-out.sh [out-dir]` builds the release binary, recreates the environment (`env down`, `env up`), runs `replay --split held-out --allow-writes` and `score` into `replay.log` and `score.log` (`.futago/replays/<time>` by default), then takes the environment down. It costs `$0`.
+
+```sh
+export FUTAGO_CONFIG=futago.koel.toml FUTAGO_ENV_LEGACY_IMAGE=futago-koel CARGO_BUILD_JOBS=4
+scripts/port-batch.sh routes.txt 3 "Plan 6 Step 8"
+scripts/replay-held-out.sh
+```
+
 The command's name check does not by itself guarantee isolation: the URL must really point to a separate disposable database. The `GET /contacts` route stays in `legacy` mode in `futago.toml` until a later parity validation.
 
 ## Proxy: legacy, shadow and rust modes
