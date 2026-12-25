@@ -1,0 +1,27 @@
+{
+  "method": "DELETE",
+  "host": "127.0.0.1:8001",
+  "target": "/api/listenbrainz/token",
+  "user_id": 1,
+  "status": 204,
+  "content_type": "",
+  "body": "req-294bee6624a521fa.txt",
+  "rows": {
+    "rows/audits/1/auditable_id": "1",
+    "rows/audits/1/auditable_type": "App\\Models\\User",
+    "rows/audits/1/created_at": "<changed>",
+    "rows/audits/1/event": "updated",
+    "rows/audits/1/id": 1,
+    "rows/audits/1/ip_address": "172.23.0.1",
+    "rows/audits/1/new_values": "{\"preferences\":\"{\\\"active_extra_panel_tab\\\":null,\\\"albums_favorites_only\\\":false,\\\"albums_sort_field\\\":\\\"name\\\",\\\"albums_sort_order\\\":\\\"asc\\\",\\\"albums_view_mode\\\":\\\"grid\\\",\\\"artists_favorites_only\\\":false,\\\"artists_sort_field\\\":\\\"name\\\",\\\"artists_sort_order\\\":\\\"asc\\\",\\\"artists_view_mode\\\":\\\"grid\\\",\\\"confirm_before_closing\\\":false,\\\"continuous_playback\\\":false,\\\"crossfade_duration\\\":0,\\\"current_equalizer_preset\\\":{\\\"id\\\":null,\\\"name\\\":\\\"Default\\\",\\\"preamp\\\":0,\\\"gains\\\":[0,0,0,0,0,0,0,0,0,0]},\\\"detect_duplicate_uploads\\\":true,\\\"equalizer_presets\\\":[],\\\"genres_sort_field\\\":\\\"name\\\",\\\"genres_sort_order\\\":\\\"asc\\\",\\\"home_blocks_order\\\":[],\\\"include_public_media\\\":true,\\\"lastfm_session_key\\\":\\\"eyJpdiI6IjEzRmlKbGVWU0VVc2FWbWd0UHVXSnc9PSIsInZhbHVlIjoidkFRZkVNdHprSHZSMldocW9kbmxLcDFRVlRsbFpSS1p0NFp6bUhLRlVoST0iLCJtYWMiOiIzMWFmOTQ4NDk2MjUyY2FhODQxMDA5OWQyYzVjYzRhODEyODM4ZmM3YTE0NDU3MGIxNDQ1YTAyMTU4M2Q3MjhkIiwidGFnIjoiIn0=\\\",\\\"listenbrainz_token\\\":null,\\\"lyrics_zoom_level\\\":1,\\\"make_uploads_public\\\":false,\\\"music_playback_speed\\\":1,\\\"normalize_volume\\\":true,\\\"podcast_playback_speed\\\":1,\\\"podcasts_favorites_only\\\":false,\\\"podcasts_sort_field\\\":\\\"title\\\",\\\"podcasts_sort_order\\\":\\\"asc\\\",\\\"radio_stations_favorites_only\\\":false,\\\"radio_stations_sort_field\\\":\\\"name\\\",\\\"radio_stations_sort_order\\\":\\\"asc\\\",\\\"radio_stations_view_mode\\\":\\\"grid\\\",\\\"repeat_mode\\\":\\\"NO_REPEAT\\\",\\\"show_album_art_overlay\\\":true,\\\"show_now_playing_notification\\\":true,\\\"show_waveform\\\":true,\\\"stream_lossless_when_supported\\\":true,\\\"support_bar_no_bugging\\\":false,\\\"theme\\\":\\\"classic\\\",\\\"transcode_on_mobile\\\":true,\\\"transcode_quality\\\":128,\\\"visualizer\\\":\\\"default\\\",\\\"volume\\\":7}\"}",
+    "rows/audits/1/old_values": "{\"preferences\":\"{\\\"lastfm_session_key\\\":\\\"eyJpdiI6ImUwRVdidkttOVRRL3gyODNSYm05Y2c9PSIsInZhbHVlIjoibjdZYUFIekl2ZEwvVW9EUVFCM1dpak5JSUZKRE5JaVFQSUw3cGJ6N3o0RT0iLCJtYWMiOiJhNjVmMjhjOWM1NTA2YjkwMjdmZjgzNzNiZWFlYmFkZDgxMzA4YjE4YzA3MDIwZmU5ZmI3NGIyZjUyZjQzMzM1IiwidGFnIjoiIn0=\\\"}\"}",
+    "rows/audits/1/tags": null,
+    "rows/audits/1/updated_at": "<changed>",
+    "rows/audits/1/url": "http://127.0.0.1:8001/api/listenbrainz/token",
+    "rows/audits/1/user_agent": "",
+    "rows/audits/1/user_id": 1,
+    "rows/audits/1/user_type": "App\\Models\\User",
+    "rows/users/1/preferences": "{\"active_extra_panel_tab\":null,\"albums_favorites_only\":false,\"albums_sort_field\":\"name\",\"albums_sort_order\":\"asc\",\"albums_view_mode\":\"grid\",\"artists_favorites_only\":false,\"artists_sort_field\":\"name\",\"artists_sort_order\":\"asc\",\"artists_view_mode\":\"grid\",\"confirm_before_closing\":false,\"continuous_playback\":false,\"crossfade_duration\":0,\"current_equalizer_preset\":{\"id\":null,\"name\":\"Default\",\"preamp\":0,\"gains\":[0,0,0,0,0,0,0,0,0,0]},\"detect_duplicate_uploads\":true,\"equalizer_presets\":[],\"genres_sort_field\":\"name\",\"genres_sort_order\":\"asc\",\"home_blocks_order\":[],\"include_public_media\":true,\"lastfm_session_key\":\"eyJpdiI6IkxTVmViUWFjME40Vy9CMHdnc1BPUnc9PSIsInZhbHVlIjoieC9vWUcxclNjeW05dUorSDN5U1labkt3emNMK3BWU2s0YjdjTnh1b2RObz0iLCJtYWMiOiJiMmI5YmQ0NDg3ZTEzNTRiMjQwNjIyMmMwMzIzODIyZDM0YjNkNjk3MzcyZjFkMGEzNTlkMWE0OTg4ZjhkODI0IiwidGFnIjoiIn0=\",\"listenbrainz_token\":null,\"lyrics_zoom_level\":1,\"make_uploads_public\":false,\"music_playback_speed\":1,\"normalize_volume\":true,\"podcast_playback_speed\":1,\"podcasts_favorites_only\":false,\"podcasts_sort_field\":\"title\",\"podcasts_sort_order\":\"asc\",\"radio_stations_favorites_only\":false,\"radio_stations_sort_field\":\"name\",\"radio_stations_sort_order\":\"asc\",\"radio_stations_view_mode\":\"grid\",\"repeat_mode\":\"NO_REPEAT\",\"show_album_art_overlay\":true,\"show_now_playing_notification\":true,\"show_waveform\":true,\"stream_lossless_when_supported\":true,\"support_bar_no_bugging\":false,\"theme\":\"classic\",\"transcode_on_mobile\":true,\"transcode_quality\":128,\"visualizer\":\"default\",\"volume\":7}",
+    "rows/users/1/updated_at": "<changed>"
+  }
+}

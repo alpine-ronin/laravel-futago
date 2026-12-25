@@ -1,0 +1,10 @@
+{
+  "method": "DELETE",
+  "host": "127.0.0.1:8001",
+  "target": "/api/listenbrainz/token",
+  "user_id": null,
+  "status": 401,
+  "content_type": "application/json",
+  "body": "req-2af3590353b9e7d0.json.body",
+  "rows": {}
+}
