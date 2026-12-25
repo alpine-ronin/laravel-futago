@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "host": "127.0.0.1:8001",
+  "target": "/api/embeds/1/1",
+  "user_id": 1,
+  "status": 404,
+  "content_type": "application/json",
+  "body": "req-cf6f84a9db4d0e4b.json.body"
+}

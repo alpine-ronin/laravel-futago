@@ -1,5 +1,8 @@
+use futago_laravel::cast::php_float_string;
 use futago_laravel::form_request::wrapped_input;
 use futago_laravel::json_api::json_date;
+use futago_laravel::php;
+use futago_laravel::php_response::json_encode;
 use laravel::config::Section;
 use laravel::http::{StatusCode, client};
 use laravel::prelude::*;
@@ -8,15 +11,21 @@ use serde_json::{Map, Value};
 use super::profile::{ProfileConfig, php_json_response, php_truthy_str, unauthenticated};
 use super::remote::KoelGlobals;
 use crate::http::guards;
-use crate::models::embed::{self as embeds, Album, Artist, EmbeddableType, Song};
+use crate::models::embed::{self as embeds, Album, Artist, EmbeddableType, Playables, Song};
 use crate::models::license::{self, STATUS_CACHE_TTL, UNKNOWN_STATUS_CACHE_TTL};
 use crate::models::playlist::{self as playlists, Owner, Playlist};
+use crate::models::theme::{self, Theme};
 use crate::models::user::{self, EmbedOwner};
 
 /// `Permission::MANAGE_SONGS`.
 const MANAGE_SONGS: &str = "manage songs";
 /// `ValidateLicenseRequest`'s endpoint on `LemonSqueezyConnector`.
 const VALIDATE_LICENSE_URL: &str = "https://licenses.koel.dev/v1/licenses/validate";
+
+const DEFAULT_THEME: &str = "classic";
+const DEFAULT_LAYOUT: &str = "full";
+/// `now()->addDay()`, in seconds.
+const STREAM_URL_LIFETIME: i64 = 86_400;
 
 #[derive(Clone, Section)]
 pub struct EmbedConfig {
@@ -156,6 +165,221 @@ pub async fn store(
     Ok(php_json_response(status, &body))
 }
 
+/// `EmbedController::getPayload`, open to guests. `SubstituteBindings` answers a missing embed
+/// before `embeds.enabled` runs. The payload is what the embed's owner may access.
+pub async fn show(
+    koel: Section<KoelGlobals>,
+    profile: Section<ProfileConfig>,
+    config: Section<EmbedConfig>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let embed_id = request.route("embed").unwrap_or_default();
+    let encrypted_options = request.route("options").unwrap_or_default();
+    let Some(embed) = embeds::find(embed_id).await? else {
+        return Ok(exception_response(
+            StatusCode::NOT_FOUND,
+            &format!("No query results for model [App\\Models\\Embed] {embed_id}"),
+        ));
+    };
+    if !config.enabled {
+        return Ok(not_found());
+    }
+
+    let (Some(embeddable_type), Some(owner)) = (
+        EmbeddableType::from_value(&embed.embeddable_type),
+        user::find_embed_owner(embed.user_id).await?,
+    ) else {
+        return Ok(server_error());
+    };
+    let embeddable_id = embed.embeddable_id.as_deref().unwrap_or_default();
+    let Some(embeddable) = find_embeddable(embeddable_type, embeddable_id).await? else {
+        return Ok(not_found());
+    };
+    let is_plus = is_plus().await?;
+    if !can_embed(&embeddable, &owner, is_plus).await? {
+        return Ok(not_found());
+    }
+
+    let Some(stored_options) = decrypt_options(encrypted_options) else {
+        // `UnreadableEmbedOptionsException::render()`.
+        let body = object([("message", Value::from("Not found."))]);
+        return Ok(php_json_response(StatusCode::NOT_FOUND, &body));
+    };
+    let Some(options) = EmbedOptions::from_stored(&stored_options, is_plus) else {
+        return Ok(server_error());
+    };
+    let theme = if is_plus {
+        theme::find_of_user(&options.theme, owner.id).await?
+    } else {
+        None
+    };
+
+    let context = ResourceContext {
+        user: &owner,
+        is_plus,
+        musicbrainz: config.musicbrainz,
+        koel: &koel,
+        profile: &profile,
+    };
+    let playables = Playables {
+        owner: &owner,
+        is_plus,
+    };
+    let playables = match &embeddable {
+        Embeddable::Song(song) => playables.of_song(&song.id).await?,
+        Embeddable::Album(album) => playables.of_album(&album.id).await?,
+        Embeddable::Artist(artist) => playables.of_artist(&artist.id).await?,
+        Embeddable::Playlist(playlist) => {
+            // `PlaylistResource` reads these even though the payload leaves them out: an unknown
+            // unit or order fails.
+            playlist.smart_playlist_limit()?;
+            playlist.smart_order()?;
+            playables.of_playlist(playlist).await?
+        }
+        Embeddable::Favorites => playables.of_favorites().await?,
+    };
+
+    let app_config = laravel::config();
+    let streams = StreamUrls {
+        embed_id: &embed.id,
+        encrypted_options,
+        expires: laravel::now().timestamp().as_second() + STREAM_URL_LIFETIME,
+        app_key: app_config.app.key.as_deref().unwrap_or_default(),
+    };
+    let songs: Option<Vec<Value>> = playables
+        .iter()
+        .map(|song| context.embedded_song(song, &streams))
+        .collect();
+    let (Some(resource), Some(songs)) = (context.embedded_resource(&embeddable, &streams), songs)
+    else {
+        return Ok(server_error());
+    };
+
+    let body = object([
+        (
+            "embed",
+            object([
+                ("type", Value::from("embeds")),
+                ("id", Value::from(embed.id)),
+                ("embeddable_type", Value::from(embeddable_type.value())),
+                ("embeddable_id", Value::from(embed.embeddable_id)),
+                ("embeddable", resource),
+                ("playables", Value::Array(songs)),
+            ]),
+        ),
+        (
+            "options",
+            object([
+                ("type", Value::from("embed-options")),
+                ("theme", Value::from(options.theme)),
+                ("layout", Value::from(options.layout)),
+                ("preview", Value::Bool(options.preview)),
+            ]),
+        ),
+        (
+            "theme",
+            theme.map_or(Value::Null, |theme| context.theme_resource(&theme)),
+        ),
+    ]);
+    Ok(php_json_response(StatusCode::OK, &body))
+}
+
+/// The `embed` ability of each embeddable's policy.
+async fn can_embed(
+    embeddable: &Embeddable,
+    user: &EmbedOwner,
+    is_plus: bool,
+) -> laravel::Result<bool> {
+    if user::role(user.id).await? == "guest" {
+        return Ok(false);
+    }
+    match embeddable {
+        Embeddable::Song(song) => Ok(!is_plus || song.is_accessible_by(user).await?),
+        Embeddable::Album(album) => Ok(!is_plus || album.is_accessible_by(user).await?),
+        Embeddable::Artist(artist) => Ok(!is_plus || artist.is_accessible_by(user).await?),
+        Embeddable::Playlist(playlist) => {
+            let owners = playlists::owners(std::slice::from_ref(&playlist.id)).await?;
+            let Some(owner) = owners.get(&playlist.id) else {
+                return Err(laravel::Error::msg("Playlist has no owner"));
+            };
+            Ok(owner.id == user.id
+                || embeds::playlist_collaborator_ids(&playlist.id)
+                    .await?
+                    .contains(&user.id))
+        }
+        Embeddable::Favorites => Ok(true),
+    }
+}
+
+/// The options a payload is asked with.
+struct EmbedOptions {
+    theme: String,
+    layout: String,
+    preview: bool,
+}
+
+/// The array `EmbedOptions::encrypt()` encrypted, `None` for anything else.
+fn decrypt_options(encrypted: &str) -> Option<php::Value> {
+    let serialized = laravel::crypt::decrypt_string(encrypted).ok()?;
+    php::unserialize(serialized.as_bytes())
+        .ok()
+        .filter(|options| options.as_array().is_some())
+}
+
+impl EmbedOptions {
+    /// `EmbedOptions::fromEncrypted()`, whose theme and preview only Koel Plus customizes. `None`
+    /// for a value of another type, on which PHP fails.
+    fn from_stored(stored: &php::Value, is_plus: bool) -> Option<Self> {
+        let string = |key: &str, default: &str| match stored.get(key) {
+            None => Some(default.to_owned()),
+            Some(value) => value.as_str().map(str::to_owned),
+        };
+        let theme = string("theme", DEFAULT_THEME)?;
+        let layout = string("layout", DEFAULT_LAYOUT)?;
+        let preview = match stored.get("preview") {
+            None => false,
+            Some(php::Value::Bool(preview)) => *preview,
+            Some(_) => return None,
+        };
+
+        Some(if is_plus {
+            Self {
+                theme,
+                layout,
+                preview,
+            }
+        } else {
+            Self {
+                theme: DEFAULT_THEME.to_owned(),
+                layout,
+                preview: false,
+            }
+        })
+    }
+}
+
+/// What the signed stream URLs of an embed's songs share.
+struct StreamUrls<'a> {
+    embed_id: &'a str,
+    encrypted_options: &'a str,
+    expires: i64,
+    /// Never empty: the options were decrypted with it.
+    app_key: &'a str,
+}
+
+impl StreamUrls<'_> {
+    /// `URL::temporarySignedRoute('embeds.stream')`. The options need no encoding: those that
+    /// decrypt are base64 of ASCII, and Laravel leaves `=` as it is in a path.
+    fn url(&self, song_id: &str) -> String {
+        let url = laravel::url::to(&format!(
+            "embeds/{}/stream/{song_id}/{}?expires={}",
+            self.embed_id, self.encrypted_options, self.expires
+        ));
+        let signature = user::hmac_sha256(self.app_key.as_bytes(), url.as_bytes());
+        format!("{url}&signature={}", hex::encode(signature))
+    }
+}
+
 async fn find_embeddable(
     embeddable_type: EmbeddableType,
     id: &str,
@@ -276,15 +500,8 @@ async fn song_resource(
         add("mbid", Value::from(song.mbid.as_deref()));
     }
     if context.is_plus {
-        let analysis = embeds::analysis_of_song(&song.id).await?;
-        add(
-            "loudness",
-            Value::from(analysis.as_ref().map(|analysis| analysis.loudness)),
-        );
-        add(
-            "true_peak",
-            Value::from(analysis.as_ref().map(|analysis| analysis.true_peak)),
-        );
+        add("loudness", Value::from(song.loudness));
+        add("true_peak", Value::from(song.true_peak));
         add("hidden", Value::Bool(false));
     }
 
@@ -417,6 +634,141 @@ async fn playlist_resource(
 }
 
 impl ResourceContext<'_> {
+    /// The embeddable's resource in an embed's payload, which leaves out most fields. `None` when
+    /// PHP fails on a missing relation.
+    fn embedded_resource(
+        &self,
+        embeddable: &Embeddable,
+        streams: &StreamUrls<'_>,
+    ) -> Option<Value> {
+        Some(match embeddable {
+            Embeddable::Song(song) => self.embedded_song(song, streams)?,
+            Embeddable::Album(album) => {
+                let small_cover = album.small_cover.as_deref();
+                object([
+                    ("type", Value::from("albums")),
+                    ("id", Value::from(album.id.as_str())),
+                    ("name", Value::from(album.name())),
+                    ("artist_id", Value::from(album.artist_id.as_deref()?)),
+                    ("artist_name", Value::from(album.artist_name())),
+                    ("cover", self.image(Some(&album.cover))),
+                    (
+                        "small_cover",
+                        self.small_cover(small_cover, Some(&album.cover)),
+                    ),
+                    ("year", Value::from(album.year)),
+                ])
+            }
+            Embeddable::Artist(artist) => object([
+                ("type", Value::from("artists")),
+                ("id", Value::from(artist.id.as_str())),
+                ("name", Value::from(artist.name())),
+                ("image", self.image(artist.image.as_deref())),
+                ("album_cover", Value::Null),
+            ]),
+            Embeddable::Playlist(playlist) => object([
+                ("type", Value::from("playlists")),
+                ("id", Value::from(playlist.id.as_str())),
+                ("name", Value::from(playlist.name.as_str())),
+                ("description", Value::from(playlist.description.as_str())),
+                ("cover", self.image(playlist.cover.as_deref())),
+            ]),
+            Embeddable::Favorites => object([
+                ("type", Value::from("favorites")),
+                ("owner_name", Value::from(self.user.name.as_str())),
+            ]),
+        })
+    }
+
+    /// `SongResource::toArray()` in an embed's payload. `None` when a song has no owner, on which
+    /// PHP fails.
+    fn embedded_song(&self, song: &Song, streams: &StreamUrls<'_>) -> Option<Value> {
+        let episode = song.episode();
+        if episode.is_none() && song.owner_id.is_none() {
+            return None;
+        }
+
+        let kind = if episode.is_some() {
+            "episodes"
+        } else {
+            "songs"
+        };
+        let cover = song.album_cover.as_deref();
+        let mut fields = vec![
+            ("type", Value::from(kind)),
+            ("id", Value::from(song.id.as_str())),
+            ("title", Value::from(song.title())),
+            ("title_sort", Value::from(song.title_sort.as_str())),
+            ("album_name", Value::from(song.album_name.as_deref())),
+            ("artist_name", Value::from(song.artist_name())),
+            ("album_cover", self.image(cover)),
+            (
+                "album_small_cover",
+                self.small_cover(song.album_small_cover.as_deref(), cover),
+            ),
+            ("length", Value::from(song.length)),
+            ("track", Value::from(song.track)),
+            ("track_label", Value::from(song.track_label.as_deref())),
+        ];
+        if self.is_plus {
+            fields.push(("loudness", Value::from(song.loudness)));
+            fields.push(("true_peak", Value::from(song.true_peak)));
+        }
+        fields.push(("embed_stream_url", Value::from(streams.url(&song.id))));
+        if let Some(episode) = episode {
+            fields.extend([
+                ("episode_link", Value::from(episode.link)),
+                ("episode_image", Value::from(episode.image)),
+                ("podcast_title", Value::from(episode.podcast_title)),
+                ("podcast_author", Value::from(episode.podcast_author)),
+            ]);
+        }
+        Some(object(fields))
+    }
+
+    /// `ThemeResource::toArray()`.
+    fn theme_resource(&self, theme: &Theme) -> Value {
+        let properties = theme.properties();
+        let bg_image = match self.image(Some(&properties.bg_image)) {
+            Value::String(url) => format!("url(\"{url}\")"),
+            _ => String::new(),
+        };
+        let font_size = if properties.font_size == 0.0 {
+            "13.0px".to_owned()
+        } else {
+            format!("{}px", php_float_string(properties.font_size))
+        };
+        let thumbnail = match self.image(theme.thumbnail.as_deref()) {
+            Value::Null => Value::from(""),
+            url => url,
+        };
+
+        object([
+            ("type", Value::from("themes")),
+            ("id", Value::from(theme.id.as_str())),
+            ("name", Value::from(theme.name.as_str())),
+            ("thumbnail_color", Value::from(properties.bg_color.as_str())),
+            ("thumbnail_image", thumbnail),
+            (
+                "properties",
+                object([
+                    ("--color-fg", Value::from(properties.fg_color)),
+                    ("--color-bg", Value::from(properties.bg_color)),
+                    ("--bg-image", Value::from(bg_image)),
+                    ("--color-highlight", Value::from(properties.highlight_color)),
+                    ("--font-family", Value::from(properties.font_family)),
+                    ("--font-size", Value::from(font_size)),
+                ]),
+            ),
+            ("is_custom", Value::Bool(true)),
+        ])
+    }
+
+    /// `image_storage_url($small_cover ?: $cover)`.
+    fn small_cover(&self, small_cover: Option<&str>, cover: Option<&str>) -> Value {
+        self.image(small_cover.filter(|name| php_truthy_str(name)).or(cover))
+    }
+
     /// `AlbumPolicy::edit()` and `ArtistPolicy::edit()`.
     async fn can_edit(&self, is_standard: bool, owner_id: Option<i64>) -> laravel::Result<bool> {
         if !is_standard {
@@ -617,10 +969,11 @@ fn server_error() -> Response {
     exception_response(StatusCode::INTERNAL_SERVER_ERROR, "Server Error")
 }
 
-/// Laravel's non-debug exception JSON, pretty-printed, which
+/// Laravel's non-debug exception JSON, pretty-printed and with its slashes unescaped, which
 /// `futago_laravel::json_api::model_not_found`'s compact body does not match byte for byte.
 fn exception_response(status: StatusCode, message: &str) -> Response {
-    let body = format!("{{\n    \"message\": {}\n}}", Value::from(message));
+    let message = json_encode(&Value::from(message)).replace("\\/", "/");
+    let body = format!("{{\n    \"message\": {message}\n}}");
     (status, body).with_header("content-type", "application/json")
 }
 

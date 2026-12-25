@@ -1,8 +1,15 @@
-use laravel::db;
-use laravel::time::Timestamp;
+use futago_laravel::cast::{php_int, php_number_string};
+use laravel::db::{self, Builder, Condition, Expr, Raw, col};
+use laravel::prelude::*;
+use laravel::time::{Timestamp, civil::Date};
 use serde_json::Value;
 
+use super::playlist::{Playlist, php_numeric};
+use super::theme::is_ulid;
 use super::user::EmbedOwner;
+
+/// `SongRepository::LIST_SIZE_LIMIT`.
+const LIST_SIZE_LIMIT: i64 = 500;
 
 const UNKNOWN_ALBUM: &str = "Unknown Album";
 const UNKNOWN_ARTIST: &str = "Unknown Artist";
@@ -83,6 +90,28 @@ pub async fn first_or_create(
         id,
         was_recently_created: true,
     })
+}
+
+/// An embed as the database has it.
+#[derive(db::FromRow)]
+pub struct StoredEmbed {
+    pub id: String,
+    pub user_id: i64,
+    pub embeddable_type: String,
+    pub embeddable_id: Option<String>,
+}
+
+/// Route binding by `id`. `HasUlids` refuses anything but a ULID before querying.
+pub async fn find(id: &str) -> laravel::Result<Option<StoredEmbed>> {
+    if !is_ulid(id) {
+        return Ok(None);
+    }
+    db::query!(
+        "SELECT id, user_id::bigint AS user_id, embeddable_type, embeddable_id \
+         FROM embeds WHERE id = {id} LIMIT 1"
+    )
+    .select_one_as::<StoredEmbed>()
+    .await
 }
 
 /// The columns `AlbumResource` reads from an album and its artist.
@@ -226,6 +255,8 @@ pub struct Song {
     podcast_title: Option<String>,
     podcast_image: Option<String>,
     podcast_metadata: Option<String>,
+    pub loudness: Option<f64>,
+    pub true_peak: Option<f64>,
 }
 
 /// What `SongResource` adds for a podcast episode.
@@ -310,6 +341,16 @@ impl Song {
 }
 
 pub async fn find_song(id: &str) -> laravel::Result<Option<Song>> {
+    Ok(songs_by_ids(&[id.to_owned()]).await?.pop())
+}
+
+/// The songs with these ids, in their order. The ids are bound as one JSON list, as a playlist can
+/// have more songs than a statement has parameters.
+async fn songs_by_ids(ids: &[String]) -> laravel::Result<Vec<Song>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = Value::from(ids).to_string();
     db::query!(
         "SELECT songs.id, songs.title, songs.title_sort, songs.lyrics, songs.path, \
          songs.album_id, songs.album_name, songs.artist_id, artists.name AS artist_name, \
@@ -321,16 +362,415 @@ pub async fn find_song(id: &str) -> laravel::Result<Option<Song>> {
          owners.public_id AS owner_public_id, \
          owners.organization_id AS owner_organization_id, songs.episode_metadata, \
          songs.podcast_id, podcasts.title AS podcast_title, podcasts.image AS podcast_image, \
-         podcasts.metadata AS podcast_metadata \
-         FROM songs LEFT JOIN artists ON artists.id = songs.artist_id \
+         podcasts.metadata AS podcast_metadata, song_analyses.loudness, song_analyses.true_peak \
+         FROM json_array_elements_text(CAST({ids} AS json)) \
+         WITH ORDINALITY AS wanted(id, position) JOIN songs ON songs.id = wanted.id \
+         LEFT JOIN artists ON artists.id = songs.artist_id \
          LEFT JOIN albums ON albums.id = songs.album_id \
          LEFT JOIN artists AS album_artists ON album_artists.id = albums.artist_id \
          LEFT JOIN podcasts ON podcasts.id = songs.podcast_id \
          LEFT JOIN users AS owners ON owners.id = songs.owner_id \
-         WHERE songs.id = {id} LIMIT 1"
+         LEFT JOIN song_analyses ON song_analyses.song_id = songs.id \
+         ORDER BY wanted.position"
     )
-    .select_one_as::<Song>()
+    .select_as::<Song>()
     .await
+}
+
+/// `Resolver::getPlayables()`: the songs of an embeddable its embed's owner may access. Hidden
+/// songs, favorites and access differ between the Community and Plus licenses.
+pub struct Playables<'a> {
+    pub owner: &'a EmbedOwner,
+    pub is_plus: bool,
+}
+
+impl Playables<'_> {
+    pub async fn of_song(&self, id: &str) -> laravel::Result<Vec<Song>> {
+        self.load(self.accessible().filter(col("songs.id").eq(id)))
+            .await
+    }
+
+    /// `SongRepository::getByAlbum()`.
+    pub async fn of_album(&self, id: &str) -> laravel::Result<Vec<Song>> {
+        let songs = self
+            .accessible()
+            .filter(col("songs.album_id").eq(id))
+            .order_by(col("songs.disc"))
+            .order_by(col("songs.track"))
+            .order_by(col("songs.title_sort"));
+        self.load(songs).await
+    }
+
+    /// `SongRepository::getByArtist()`: the artist's songs and those on its albums.
+    pub async fn of_artist(&self, id: &str) -> laravel::Result<Vec<Song>> {
+        let songs = self
+            .accessible()
+            .filter(col("songs.podcast_id").is_null())
+            .filter(db::raw!(
+                "songs.artist_id = {id} \
+                 OR songs.album_id IN (SELECT albums.id FROM albums WHERE albums.artist_id = {id})"
+            ))
+            .order_by(col("songs.album_name"))
+            .order_by(col("songs.disc"))
+            .order_by(col("songs.track"))
+            .order_by(col("songs.title_sort"));
+        self.load(songs).await
+    }
+
+    /// `SongRepository::getFavorites()`.
+    pub async fn of_favorites(&self) -> laravel::Result<Vec<Song>> {
+        let songs = self
+            .accessible()
+            .join(
+                "favorites",
+                col("favorites.favoriteable_id").eq(col("songs.id"))
+                    & col("favorites.favoriteable_type").eq("playable")
+                    & col("favorites.user_id").eq(self.owner.id),
+            )
+            .order_by(col("favorites.position"));
+        self.load(songs).await
+    }
+
+    /// `SongRepository::getByPlaylist()`.
+    pub async fn of_playlist(&self, playlist: &Playlist) -> laravel::Result<Vec<Song>> {
+        if let Some(rule_groups) = playlist.rule_groups()
+            && Playlist::is_smart(Some(&rule_groups))
+        {
+            return self.of_smart_playlist(playlist, &rule_groups).await;
+        }
+
+        let songs = self
+            .accessible()
+            .join(
+                "playlist_song",
+                col("playlist_song.song_id").eq(col("songs.id")),
+            )
+            .filter(col("playlist_song.playlist_id").eq(playlist.id.as_str()))
+            .order_by(col("playlist_song.position"));
+        self.load(songs).await
+    }
+
+    /// `SongRepository::getBySmartPlaylist()`.
+    async fn of_smart_playlist(
+        &self,
+        playlist: &Playlist,
+        rule_groups: &Value,
+    ) -> laravel::Result<Vec<Song>> {
+        let owner_id = self.owner.id;
+        // Eloquent leaves a group without rules out of the query.
+        let mut groups = Vec::new();
+        for group in items(rule_groups) {
+            let mut rules = Vec::new();
+            for rule in items(&group["rules"]) {
+                rules.push(self.rule(rule)?);
+            }
+            groups.push((!rules.is_empty()).then(|| db::all(rules)));
+        }
+
+        let songs = self
+            .accessible()
+            .left_join(
+                "interactions",
+                col("interactions.song_id").eq(col("songs.id"))
+                    & col("interactions.user_id").eq(owner_id),
+            )
+            .filter(col("songs.podcast_id").is_null())
+            .filter(self.is_plus.then(|| {
+                !Condition::from(db::raw!(
+                    "EXISTS (SELECT 1 FROM hidden_songs WHERE hidden_songs.song_id = songs.id \
+                     AND hidden_songs.user_id = {owner_id})"
+                ))
+            }))
+            .filter(db::any_present(groups));
+
+        let limit = playlist.smart_playlist_limit()?;
+        let value = limit["value"].as_i64().unwrap_or(LIST_SIZE_LIMIT);
+        let (count, seconds) = match limit["unit"].as_str() {
+            Some("minutes") => (LIST_SIZE_LIMIT, Some(value.saturating_mul(60))),
+            Some("hours") => (LIST_SIZE_LIMIT, Some(value.saturating_mul(3600))),
+            _ => (value.clamp(0, LIST_SIZE_LIMIT), None),
+        };
+        let order = playlist.smart_order()?;
+        let songs = self.smart_order(songs, order.as_str().unwrap_or("title"));
+
+        let mut songs = self.load(songs.limit(count.unsigned_abs())).await?;
+        if let Some(seconds) = seconds {
+            let mut total = 0.0;
+            let within_limit = songs
+                .iter()
+                .take_while(|song| {
+                    total += song.length;
+                    total <= seconds as f64
+                })
+                .count();
+            songs.truncate(within_limit);
+        }
+        Ok(songs)
+    }
+
+    /// `SongRepository::orderSmartPlaylistSongs()`.
+    fn smart_order(&self, songs: Builder, order: &str) -> Builder {
+        let play_count = || db::raw!("COALESCE(interactions.play_count, 0)");
+        let last_played_at = || col("interactions.last_played_at");
+        let songs = match order {
+            "random" => return songs.order_by(db::random()),
+            "most_played" => songs.order_by(play_count().desc()),
+            "least_played" => songs.order_by(play_count().asc()),
+            "recently_added" => songs.order_by(col("songs.created_at").desc()),
+            "recently_played" => songs
+                .order_by(db::raw!("interactions.last_played_at IS NULL").asc())
+                .order_by(last_played_at().desc()),
+            "least_recently_played" => songs
+                .order_by(db::raw!("interactions.last_played_at IS NOT NULL").asc())
+                .order_by(last_played_at().asc()),
+            "highest_rated" => songs.order_by(self.rating().desc()),
+            _ => songs,
+        };
+        songs
+            .order_by(col("songs.title_sort"))
+            .order_by(col("songs.id"))
+    }
+
+    /// `SongBuilder::accessible()`: in the Community Edition, every song.
+    fn accessible(&self) -> Builder {
+        let (user_id, organization_id) = (self.owner.id, &self.owner.organization_id);
+        let includes_public_media = self.owner.includes_public_media();
+        db::table("songs").filter(self.is_plus.then(|| {
+            db::raw!(
+                "CASE WHEN songs.podcast_id IS NOT NULL THEN EXISTS (SELECT 1 FROM podcast_user \
+                     WHERE podcast_user.podcast_id = songs.podcast_id \
+                     AND podcast_user.user_id = {user_id}) \
+                 ELSE songs.owner_id = {user_id} OR (CAST({includes_public_media} AS boolean) \
+                     AND songs.is_public AND EXISTS (SELECT 1 FROM users \
+                         WHERE users.id = songs.owner_id \
+                         AND users.organization_id = {organization_id})) END"
+            )
+        }))
+    }
+
+    async fn load(&self, songs: Builder) -> laravel::Result<Vec<Song>> {
+        let ids = songs.pluck::<String>(col("songs.id")).await?;
+        songs_by_ids(&ids).await
+    }
+
+    /// `SmartPlaylistUserScopedRules::ratingColumn()`.
+    fn rating(&self) -> Raw {
+        let owner_id = self.owner.id;
+        db::raw!(
+            "COALESCE((SELECT ratings.rating FROM ratings WHERE ratings.rateable_id = songs.id \
+             AND ratings.rateable_type = 'playable' AND ratings.user_id = {owner_id}), 0)"
+        )
+    }
+
+    /// `SmartPlaylistUserScopedRules::apply()` or `SmartPlaylistQueryModifier::applyRule()` on a
+    /// rule `Playlist::rule_groups()` accepted.
+    fn rule(&self, rule: &Value) -> laravel::Result<Condition> {
+        let operator = rule["operator"].as_str().unwrap_or_default();
+        let model = rule["model"].as_str().unwrap_or_default();
+        let Some(values) = rule["value"].as_array() else {
+            return Err(laravel::Error::msg("Undefined array key 0"));
+        };
+        let owner_id = self.owner.id;
+
+        let (column, kind) = match model {
+            "favorite" => {
+                let is_favorite = Condition::from(db::raw!(
+                    "EXISTS (SELECT 1 FROM favorites WHERE favorites.favoriteable_id = songs.id \
+                     AND favorites.favoriteable_type = 'playable' AND favorites.user_id = {owner_id})"
+                ));
+                let wanted = (operator == "is") == (values[0] == Value::Bool(true));
+                return Ok(if wanted { is_favorite } else { !is_favorite });
+            }
+            "playlist" => {
+                let playlist_id = values[0].as_str().unwrap_or_default();
+                let is_plus = self.is_plus;
+                let is_in_playlist = Condition::from(db::raw!(
+                    "EXISTS (SELECT 1 FROM playlist_song JOIN playlist_user \
+                     ON playlist_user.playlist_id = playlist_song.playlist_id \
+                     WHERE playlist_song.song_id = songs.id \
+                     AND playlist_song.playlist_id = {playlist_id} \
+                     AND playlist_user.user_id = {owner_id} \
+                     AND (CAST({is_plus} AS boolean) OR playlist_user.role = 'owner'))"
+                ));
+                let wanted = operator == "is";
+                return Ok(if wanted {
+                    is_in_playlist
+                } else {
+                    !is_in_playlist
+                });
+            }
+            "rating" => {
+                let ratings: Vec<String> = values
+                    .iter()
+                    .map(|rating| php_int(rating).to_string())
+                    .collect();
+                return Ok(compare(
+                    &self.rating().into(),
+                    ColumnKind::Integer,
+                    operator,
+                    &ratings,
+                ));
+            }
+            "album.name" => (db::raw!("LOWER(songs.album_name)"), ColumnKind::Text),
+            "artist.name" => (db::raw!("LOWER(songs.artist_name)"), ColumnKind::Text),
+            "title" => (db::raw!("LOWER(songs.title)"), ColumnKind::Text),
+            "genre" => (db::raw!("LOWER(genres.name)"), ColumnKind::Text),
+            "created_at" => (db::raw!("songs.created_at"), ColumnKind::Date),
+            "updated_at" => (db::raw!("songs.updated_at"), ColumnKind::Date),
+            "interactions.last_played_at" => {
+                (db::raw!("interactions.last_played_at"), ColumnKind::Date)
+            }
+            "length" => (db::raw!("songs.length"), ColumnKind::Float),
+            "year" => (db::raw!("songs.year"), ColumnKind::Integer),
+            "interactions.user_id" => (db::raw!("interactions.user_id"), ColumnKind::Integer),
+            "interactions.play_count" => (
+                db::raw!("COALESCE(interactions.play_count, 0)"),
+                ColumnKind::Integer,
+            ),
+            _ => return Err(laravel::Error::msg("Unknown smart playlist model.")),
+        };
+        let column = Expr::from(column);
+        let is_pattern = matches!(
+            operator,
+            "contains" | "notContain" | "beginsWith" | "endsWith"
+        );
+        if model == "interactions.play_count" && is_pattern {
+            // PostgreSQL refuses PHP's raw `LIKE` on an integer.
+            return Err(laravel::Error::msg("operator does not exist: integer ~~"));
+        }
+
+        let (operator, operands) = operands(kind, operator, values)?;
+        let is_negative = matches!(operator, "isNot" | "notContain" | "isNotBetween");
+        if model == "genre" {
+            let positive = match operator {
+                "isNot" => "is",
+                "notContain" => "contains",
+                "isNotBetween" => "isBetween",
+                positive => positive,
+            };
+            let has_genre = db::exists(
+                db::table("genres")
+                    .join(
+                        "genre_song",
+                        col("genre_song.genre_id").eq(col("genres.id")),
+                    )
+                    .filter(col("genre_song.song_id").eq(col("songs.id")))
+                    .filter(compare(&column, kind, positive, &operands)),
+            );
+            return Ok(if is_negative { !has_genre } else { has_genre });
+        }
+
+        let matching = compare(&column, kind, operator, &operands);
+        let matches_unset =
+            model != "interactions.play_count" && (is_negative || operator == "notInLast");
+        Ok(if matches_unset {
+            // `LOWER()` keeps null, so this is the column's own nullness.
+            matching | column.is_null()
+        } else {
+            matching
+        })
+    }
+}
+
+/// The items of a PHP array, whether it is a list or not.
+fn items(array: &Value) -> Vec<&Value> {
+    match array {
+        Value::Array(items) => items.iter().collect(),
+        Value::Object(fields) => fields.values().collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ColumnKind {
+    Text,
+    Integer,
+    Float,
+    Date,
+}
+
+/// The operator and the operands `SmartPlaylistQueryModifier` binds: a rule on a day covers it up
+/// to its end, and a number of days becomes the moment that long ago.
+fn operands<'a>(
+    kind: ColumnKind,
+    operator: &'a str,
+    values: &[Value],
+) -> laravel::Result<(&'a str, Vec<String>)> {
+    if matches!(operator, "inLast" | "notInLast") {
+        let days = php_numeric(&values[0]).unwrap_or_default() as i64;
+        let moment = laravel::now()
+            .timestamp()
+            .as_second()
+            .saturating_sub(days.saturating_mul(86_400));
+        let moment = Timestamp::from_second(moment)?.strftime("%Y-%m-%d %H:%M:%S");
+        return Ok((operator, vec![moment.to_string()]));
+    }
+
+    let mut operands: Vec<String> = values
+        .iter()
+        .map(|value| match value {
+            Value::String(text) if kind == ColumnKind::Text => text.to_lowercase(),
+            Value::String(text) => text.clone(),
+            Value::Number(number) => php_number_string(number),
+            _ => String::new(),
+        })
+        .collect();
+    let operator = match operator {
+        "is" if kind == ColumnKind::Date => "isBetween",
+        "isNot" if kind == ColumnKind::Date => "isNotBetween",
+        operator => operator,
+    };
+    if kind == ColumnKind::Date && matches!(operator, "isBetween" | "isNotBetween") {
+        let last_day = next_day(&operands[operands.len() - 1])?;
+        operands.truncate(1);
+        operands.push(last_day);
+    }
+    Ok((operator, operands))
+}
+
+/// `Carbon::createFromFormat('Y-m-d', $day)->addDay()`, which carries `02-31` over to March.
+fn next_day(day: &str) -> laravel::Result<String> {
+    let parts: Vec<i16> = day
+        .split('-')
+        .filter_map(|part| part.parse().ok())
+        .collect();
+    let [year, month, day] = parts[..] else {
+        return Err(laravel::Error::msg(
+            "Not enough data available to satisfy format",
+        ));
+    };
+    let first_of_month = Date::new(year, i8::try_from(month)?, 1)?;
+    Ok(first_of_month
+        .checked_add(i64::from(day).days())?
+        .to_string())
+}
+
+/// `SmartPlaylistQueryModifier`'s clause. PHP binds text, which PostgreSQL reads as the column's
+/// type.
+fn compare(column: &Expr, kind: ColumnKind, operator: &str, operands: &[String]) -> Condition {
+    let typed = |text: &String| match kind {
+        ColumnKind::Text => db::raw!("CAST({text} AS text)"),
+        ColumnKind::Integer => db::raw!("CAST(CAST({text} AS text) AS integer)"),
+        ColumnKind::Float => db::raw!("CAST(CAST({text} AS text) AS double precision)"),
+        ColumnKind::Date => db::raw!("CAST(CAST({text} AS text) AS timestamp)"),
+    };
+    let first = &operands[0];
+    let last = &operands[operands.len() - 1];
+    let column = column.clone();
+
+    match operator {
+        "isNot" => column.ne(typed(first)),
+        "contains" => column.like_case_sensitive(format!("%{first}%")),
+        "notContain" => !column.like_case_sensitive(format!("%{first}%")),
+        "beginsWith" => column.like_case_sensitive(format!("{first}%")),
+        "endsWith" => column.like_case_sensitive(format!("%{first}")),
+        "isBetween" => column.between(typed(first), typed(last)),
+        "isNotBetween" => !column.between(typed(first), typed(last)),
+        "isGreaterThan" => column.gt(typed(first)),
+        "inLast" => column.ge(typed(first)),
+        "isLessThan" | "notInLast" => column.lt(typed(first)),
+        _ => column.eq(typed(first)),
+    }
 }
 
 /// `HasSongAttributes::genre()`.
@@ -343,18 +783,6 @@ pub async fn genre_of_song(song_id: &str) -> laravel::Result<String> {
     .await?;
     names.sort();
     Ok(names.join(", "))
-}
-
-#[derive(db::FromRow)]
-pub struct SongAnalysis {
-    pub loudness: f64,
-    pub true_peak: f64,
-}
-
-pub async fn analysis_of_song(song_id: &str) -> laravel::Result<Option<SongAnalysis>> {
-    db::query!("SELECT loudness, true_peak FROM song_analyses WHERE song_id = {song_id} LIMIT 1")
-        .select_one_as::<SongAnalysis>()
-        .await
 }
 
 /// `$playlist->collaborators`, as user ids.
@@ -614,6 +1042,17 @@ const HTML_401_ENTITIES: &[(u32, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_day_carries_over_like_carbon() {
+        for (day, expected) in [
+            ("2025-01-02", "2025-01-03"),
+            ("2024-12-31", "2025-01-01"),
+            ("2025-02-31", "2025-03-04"),
+        ] {
+            assert_eq!(next_day(day).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn entities_decode_like_php() {

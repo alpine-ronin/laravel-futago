@@ -226,6 +226,9 @@ pub fn routes(route: &mut Router) {
     route.post("/embeds/resolve", embed::store);
     // `throttle:60,1,embeds`: PHP's prefix keeps this count apart from the other throttles'.
     route
+        .get("/embeds/{embed}/{options}", embed::show)
+        .middleware(Throttle::per_minute(60).bucket("embeds"));
+    route
         .post("/embed-options", embed_options::store)
         .middleware(Throttle::per_minute(60).bucket("embeds"));
 }

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use futago_laravel::php_page::assert_same;
 use laravel::db::{self, values};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -521,6 +522,520 @@ async fn disabled_embeds_answer_404_to_signed_in_users_only(app: Application) {
         .json(json!({}))
         .await
         .assert_status(401);
+}
+
+const EMBED: &str = "01jf00000000000000000000e1";
+const THEME: &str = "01jf00000000000000000000t1";
+const PROBE_HOST: &str = "127.0.0.1:8001";
+const NO_OPTIONS: &str = "a:0:{}";
+const UNREADABLE: &str = r#"{"message":"Not found."}"#;
+
+async fn seed_embed(user_id: i64, embeddable_type: &str, embeddable_id: Option<&str>) {
+    db::table("embeds")
+        .insert(values! {
+            id: EMBED,
+            user_id: user_id,
+            embeddable_type: embeddable_type,
+            embeddable_id: embeddable_id,
+        })
+        .await
+        .unwrap();
+}
+
+/// The path of the payload with these options, serialized as PHP's `encrypt()` does.
+fn payload_path(options: &str) -> String {
+    let encrypted = laravel::crypt::encrypt_string(options).unwrap();
+    format!("/api/embeds/{EMBED}/{encrypted}")
+}
+
+async fn payload(app: &Application, path: &str) -> TestResponse {
+    app.get(path).header("Host", PROBE_HOST).await
+}
+
+async fn playable_ids(app: &Application) -> Vec<String> {
+    let response = payload(app, &payload_path(NO_OPTIONS)).await;
+    response.assert_status(200);
+    let body: Value = response.json();
+    body["embed"]["playables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|song| song["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn hmac_sha256(key: &str, message: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    assert!(key.len() <= 64);
+    let pad = |byte: u8| -> Vec<u8> {
+        let key = key.bytes().chain(std::iter::repeat(0)).take(64);
+        key.map(|key_byte| key_byte ^ byte).collect()
+    };
+    let inner = Sha256::digest([pad(0x36), message.as_bytes().to_vec()].concat());
+    hex::encode(Sha256::digest([pad(0x5c), inner.to_vec()].concat()))
+}
+
+/// The JSON-encoded URL Laravel signs for a song's stream, a day from now.
+fn stream_url(payload_path: &str, song_id: &str) -> String {
+    let options = payload_path.rsplit('/').next().unwrap();
+    let expires = laravel::now().timestamp().as_second() + 86_400;
+    let url =
+        format!("http://{PROBE_HOST}/embeds/{EMBED}/stream/{song_id}/{options}?expires={expires}");
+    let signature = hmac_sha256(APP_KEY, &url);
+    format!("{url}&signature={signature}").replace('/', "\\/")
+}
+
+fn embedded_song(payload_path: &str, plus_fields: &str) -> String {
+    format!(
+        concat!(
+            r#"{{"type":"songs","id":"{}","title":"America","title_sort":"America","#,
+            r#""album_name":"Bookends","artist_name":"Simon & Garfunkel","#,
+            r#""album_cover":"https:\/\/cdn.koel.test\/storage\/images\/cover.webp","#,
+            r#""album_small_cover":"https:\/\/cdn.koel.test\/storage\/images\/cover.webp","#,
+            r#""length":215.5,"track":3,"track_label":null,{}"embed_stream_url":"{}"}}"#,
+        ),
+        SONG,
+        plus_fields,
+        stream_url(payload_path, SONG),
+    )
+}
+
+const DEFAULT_OPTIONS: &str =
+    r#"{"type":"embed-options","theme":"classic","layout":"full","preview":false}"#;
+
+fn payload_body(
+    embeddable_type: &str,
+    id: &str,
+    embeddable: &str,
+    playables: &str,
+    rest: &str,
+) -> String {
+    format!(
+        r#"{{"embed":{{"type":"embeds","id":"{EMBED}","embeddable_type":"{embeddable_type}","embeddable_id":{id},"embeddable":{embeddable},"playables":[{playables}]}},{rest}}}"#
+    )
+}
+
+#[laravel::test(app = create)]
+async fn the_probed_missing_embeds_answer_as_php_does(app: Application) {
+    seed_users().await;
+
+    for (target, body) in [
+        (
+            "/api/embeds/1/1",
+            include_str!("php/get-api-embeds-embed-options/req-cf6f84a9db4d0e4b.json.body"),
+        ),
+        (
+            "/api/embeds/99999999/99999999",
+            include_str!("php/get-api-embeds-embed-options/req-f524f0ee15b49285.json.body"),
+        ),
+    ] {
+        let response = app
+            .get(target)
+            .header("Host", PROBE_HOST)
+            .header("Authorization", "Bearer 1|futago-1")
+            .await;
+        response
+            .assert_status(404)
+            .assert_header("content-type", "application/json");
+        assert_same(&response.text(), body);
+        assert_eq!(response.text(), body);
+    }
+
+    let missing_ulid = app.get(format!("/api/embeds/{EMBED}/1")).await;
+    assert_exception(
+        &missing_ulid,
+        404,
+        &format!(
+            "{{\n    \"message\": \"No query results for model [App\\\\Models\\\\Embed] {EMBED}\"\n}}"
+        ),
+    );
+}
+
+#[laravel::test(app = create)]
+async fn a_guest_reads_the_payload_of_each_embeddable(app: Application) {
+    app.freeze_second();
+    seed_users().await;
+    seed_library().await;
+    seed_playlist().await;
+    run(
+        "INSERT INTO playlist_song (id, playlist_id, song_id, user_id) \
+         VALUES (1, '01a284c4-b0fc-73fb-b95b-45a16e67e4a7', \
+         '01a284c4-b0fc-73fb-b95b-45a16e67e4a1', 1)",
+    )
+    .await;
+    run("INSERT INTO favorites (id, user_id, favoriteable_id) \
+         VALUES (1, 1, '01a284c4-b0fc-73fb-b95b-45a16e67e4a1')")
+    .await;
+
+    let path = payload_path(NO_OPTIONS);
+    let song = embedded_song(&path, "");
+    for (embeddable_type, id, embeddable) in [
+        ("playable", Some(SONG), song.as_str()),
+        (
+            "album",
+            Some(ALBUM),
+            concat!(
+                r#"{"type":"albums","id":"01jf00000000000000000000b1","name":"Bookends","#,
+                r#""artist_id":"01jf00000000000000000000a1","artist_name":"Simon & Garfunkel","#,
+                r#""cover":"https:\/\/cdn.koel.test\/storage\/images\/cover.webp","#,
+                r#""small_cover":"https:\/\/cdn.koel.test\/storage\/images\/cover.webp","#,
+                r#""year":1968}"#,
+            ),
+        ),
+        (
+            "artist",
+            Some(ARTIST),
+            concat!(
+                r#"{"type":"artists","id":"01jf00000000000000000000a1","#,
+                r#""name":"Simon & Garfunkel","image":null,"album_cover":null}"#,
+            ),
+        ),
+        (
+            "playlist",
+            Some(PLAYLIST),
+            concat!(
+                r#"{"type":"playlists","id":"01a284c4-b0fc-73fb-b95b-45a16e67e4a7","#,
+                r#""name":"Road Trip","description":"","cover":null}"#,
+            ),
+        ),
+        (
+            "favorites",
+            None,
+            r#"{"type":"favorites","owner_name":"Ada"}"#,
+        ),
+    ] {
+        run("DELETE FROM embeds").await;
+        seed_embed(USER, embeddable_type, id).await;
+
+        let response = payload(&app, &path).await;
+
+        response
+            .assert_status(200)
+            .assert_header("content-type", "application/json");
+        let id = id.map_or("null".to_owned(), |id| format!("\"{id}\""));
+        let rest = format!(r#""options":{DEFAULT_OPTIONS},"theme":null"#);
+        assert_eq!(
+            response.text(),
+            payload_body(embeddable_type, &id, embeddable, &song, &rest)
+        );
+    }
+}
+
+#[laravel::test(app = create)]
+async fn only_plus_customizes_the_theme_and_the_preview(app: Application) {
+    app.freeze_second();
+    seed_users().await;
+    seed_library().await;
+    seed_embed(USER, "playable", Some(SONG)).await;
+    run(
+        "INSERT INTO themes (id, user_id, name, thumbnail, properties) \
+         VALUES ('01jf00000000000000000000t1', 1, 'Night', 'thumb.avif', \
+         '{\"--color-fg\":\"#fff\",\"--color-bg\":\"#000\",\"--bg-image\":\"bg.avif\",\
+         \"--font-size\":14.5}')",
+    )
+    .await;
+    let path = payload_path(&format!(
+        r#"a:3:{{s:6:"layout";s:7:"compact";s:7:"preview";b:1;s:5:"theme";s:26:"{THEME}";}}"#
+    ));
+
+    let community: Value = payload(&app, &path).await.json();
+    assert_eq!(
+        community["options"],
+        json!({ "type": "embed-options", "theme": "classic", "layout": "compact", "preview": false })
+    );
+    assert_eq!(community["theme"], Value::Null);
+
+    seed_plus().await;
+    run(
+        "INSERT INTO song_analyses (song_id, loudness, true_peak, waveform) \
+         VALUES ('01a284c4-b0fc-73fb-b95b-45a16e67e4a1', -9.5, 1, '[]')",
+    )
+    .await;
+    let song = embedded_song(&path, r#""loudness":-9.5,"true_peak":1,"#);
+    let rest = concat!(
+        r#""options":{"type":"embed-options","theme":"01jf00000000000000000000t1","#,
+        r#""layout":"compact","preview":true},"theme":{"type":"themes","#,
+        r##""id":"01jf00000000000000000000t1","name":"Night","thumbnail_color":"#000","##,
+        r#""thumbnail_image":"https:\/\/cdn.koel.test\/storage\/images\/thumb.avif","#,
+        r##""properties":{"--color-fg":"#fff","--color-bg":"#000","##,
+        r#""--bg-image":"url(\"https:\/\/cdn.koel.test\/storage\/images\/bg.avif\")","#,
+        r#""--color-highlight":"","--font-family":"","--font-size":"14.5px"},"is_custom":true}"#,
+    );
+    assert_eq!(
+        payload(&app, &path).await.text(),
+        payload_body("playable", &format!("\"{SONG}\""), &song, &song, rest)
+    );
+
+    run("UPDATE themes SET user_id = 2").await;
+    let others_theme: Value = payload(&app, &path).await.json();
+    assert_eq!(others_theme["options"]["theme"], THEME);
+    assert_eq!(others_theme["theme"], Value::Null);
+}
+
+#[laravel::test(app = create)]
+async fn favorites_keep_their_order_and_plus_skips_inaccessible_ones(app: Application) {
+    seed_users().await;
+    seed_library().await;
+    run(
+        "INSERT INTO podcasts (id, url, link, title, image, description, categories, explicit, \
+         language, metadata, last_synced_at) VALUES ('01a284c4-b0fc-73fb-b95b-45a16e67e4a3', \
+         'https://pod.test/feed', 'https://pod.test', 'Pod', 'https://pod.test/i.png', '', '[]', \
+         false, 'en', '{\"author\":\"Host\"}', '2025-01-02 03:04:05')",
+    )
+    .await;
+    run(
+        "INSERT INTO songs (id, title, length, lyrics, path, mtime, podcast_id, episode_metadata) \
+         VALUES ('01a284c4-b0fc-73fb-b95b-45a16e67e4a2', 'Pilot', 60, '', 'https://pod.test/1', 0, \
+         '01a284c4-b0fc-73fb-b95b-45a16e67e4a3', '{\"link\":\"https://pod.test/1\"}')",
+    )
+    .await;
+    run(
+        "INSERT INTO favorites (id, user_id, favoriteable_id, position) VALUES \
+         (1, 2, '01a284c4-b0fc-73fb-b95b-45a16e67e4a1', 1), \
+         (2, 2, '01a284c4-b0fc-73fb-b95b-45a16e67e4a2', 0)",
+    )
+    .await;
+    seed_embed(OTHER_USER, "favorites", None).await;
+
+    let response = payload(&app, &payload_path(NO_OPTIONS)).await;
+    let body: Value = response.json();
+    let episode = body["embed"]["playables"][0].as_object().unwrap();
+    let keys: Vec<&str> = episode.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys[keys.len() - 5..],
+        [
+            "embed_stream_url",
+            "episode_link",
+            "episode_image",
+            "podcast_title",
+            "podcast_author"
+        ]
+    );
+    assert_eq!(episode["type"], "episodes");
+    assert_eq!(episode["podcast_author"], "Host");
+    assert_eq!(playable_ids(&app).await, [EPISODE, SONG]);
+
+    seed_plus().await;
+    assert!(playable_ids(&app).await.is_empty());
+    run("UPDATE songs SET is_public = true WHERE owner_id = 1").await;
+    assert_eq!(playable_ids(&app).await, [SONG]);
+    db::table("podcast_user")
+        .insert(values! { user_id: OTHER_USER, podcast_id: PODCAST })
+        .await
+        .unwrap();
+    assert_eq!(playable_ids(&app).await, [EPISODE, SONG]);
+}
+
+/// Songs `s1` to `s3` of user 1, the first played, favorited, rated and in a playlist.
+async fn seed_smart_library() {
+    for sql in [
+        "INSERT INTO songs (id, title, title_sort, length, lyrics, path, mtime, year, owner_id, \
+         album_name, created_at) VALUES \
+         ('s1', 'Alpha', 'Alpha', 100, '', '1', 1, 1968, 1, 'Bookends', '2025-01-02 23:00:00'), \
+         ('s2', 'Beta', 'Beta', 200, '', '2', 1, 1999, 1, 'Other', '2025-01-04 00:00:00'), \
+         ('s3', 'Gamma', 'Gamma', 300, '', '3', 1, NULL, 1, NULL, now() AT TIME ZONE 'UTC')",
+        "INSERT INTO interactions (id, user_id, song_id, play_count, last_played_at) \
+         VALUES (1, 1, 's1', 5, '2025-01-02 00:00:00')",
+        "INSERT INTO favorites (id, user_id, favoriteable_id) VALUES (1, 1, 's1')",
+        "INSERT INTO ratings (id, user_id, rateable_id, rateable_type, rating) \
+         VALUES (1, 1, 's1', 'playable', 4)",
+        "INSERT INTO genres (id, public_id, name) VALUES (1, 'g1', 'Rock')",
+        "INSERT INTO genre_song (song_id, genre_id) VALUES ('s1', 1)",
+        "INSERT INTO playlist_song (id, playlist_id, song_id, user_id) \
+         VALUES (1, '01a284c4-b0fc-73fb-b95b-45a16e67e4a7', 's1', 1)",
+        "INSERT INTO playlists (id, name) VALUES ('01a284c4-b0fc-73fb-b95b-45a16e67e4a8', 'Smart')",
+        "INSERT INTO playlist_user (user_id, playlist_id, role) \
+         VALUES (1, '01a284c4-b0fc-73fb-b95b-45a16e67e4a8', 'owner')",
+    ] {
+        run(sql).await;
+    }
+}
+
+const SMART_PLAYLIST: &str = "01a284c4-b0fc-73fb-b95b-45a16e67e4a8";
+
+/// Gives the smart playlist these groups of `[model, operator, value]` rules.
+async fn set_rules(groups: Value) {
+    let groups: Vec<Value> = groups
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rules| {
+            let rules: Vec<Value> = rules
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|rule| json!({ "model": rule[0], "operator": rule[1], "value": rule[2] }))
+                .collect();
+            json!({ "id": SONG, "rules": rules })
+        })
+        .collect();
+    let rules = Value::Array(groups).to_string();
+    db::query!("UPDATE playlists SET rules = {rules} WHERE id = {SMART_PLAYLIST}")
+        .update()
+        .await
+        .unwrap();
+}
+
+#[laravel::test(app = create)]
+async fn a_smart_playlist_plays_the_songs_its_rules_match(app: Application) {
+    seed_users().await;
+    seed_playlist().await;
+    seed_smart_library().await;
+    seed_embed(USER, "playlist", Some(SMART_PLAYLIST)).await;
+
+    for (groups, expected) in [
+        (json!([[["title", "is", ["ALPHA"]]]]), "s1"),
+        (json!([[["title", "contains", ["ET"]]]]), "s2"),
+        (
+            json!([
+                [["title", "beginsWith", ["g"]]],
+                [["title", "endsWith", ["HA"]]]
+            ]),
+            "s1 s3",
+        ),
+        (json!([[["album.name", "isNot", ["bookends"]]]]), "s2 s3"),
+        (json!([[["album.name", "notContain", ["book"]]]]), "s2 s3"),
+        (json!([[["year", "isBetween", [1960, "1970"]]]]), "s1"),
+        (json!([[["year", "isNotBetween", [1960, 1970]]]]), "s2 s3"),
+        (json!([[["year", "contains", ["99"]]]]), "s2"),
+        (
+            json!([[
+                ["length", "isGreaterThan", [100]],
+                ["length", "isLessThan", ["250.5"]]
+            ]]),
+            "s2",
+        ),
+        (json!([[["created_at", "is", ["2025-01-02"]]]]), "s1"),
+        (json!([[["created_at", "isNot", ["2025-01-02"]]]]), "s2 s3"),
+        (json!([[["created_at", "inLast", [7]]]]), "s3"),
+        (json!([[["created_at", "notInLast", ["7"]]]]), "s1 s2"),
+        (
+            json!([[["interactions.last_played_at", "notInLast", [7]]]]),
+            "s1 s2 s3",
+        ),
+        (
+            json!([[["interactions.play_count", "isGreaterThan", [4]]]]),
+            "s1",
+        ),
+        (json!([[["interactions.play_count", "is", [0]]]]), "s2 s3"),
+        (json!([[["genre", "is", ["rock"]]]]), "s1"),
+        (json!([[["genre", "isNot", ["rock"]]]]), "s2 s3"),
+        (json!([[["favorite", "is", [true]]]]), "s1"),
+        (json!([[["favorite", "is", [false]]]]), "s2 s3"),
+        (json!([[["rating", "isBetween", [3, 5]]]]), "s1"),
+        (json!([[["rating", "is", [0]]]]), "s2 s3"),
+        (json!([[["playlist", "is", [PLAYLIST]]]]), "s1"),
+        (json!([[["playlist", "isNot", [PLAYLIST]]]]), "s2 s3"),
+        (json!([[], [["title", "is", ["alpha"]]]]), "s1"),
+        (json!([[]]), "s1 s2 s3"),
+    ] {
+        set_rules(groups.clone()).await;
+        assert_eq!(playable_ids(&app).await.join(" "), expected, "{groups}");
+    }
+}
+
+#[laravel::test(app = create)]
+async fn a_smart_playlist_is_ordered_and_limited(app: Application) {
+    seed_users().await;
+    seed_playlist().await;
+    seed_smart_library().await;
+    seed_embed(USER, "playlist", Some(SMART_PLAYLIST)).await;
+    set_rules(json!([[]])).await;
+
+    for (order, limit, unit, expected) in [
+        (None, Some(2), Some("songs"), "s1 s2"),
+        (Some("title"), Some(5), Some("minutes"), "s1 s2"),
+        (Some("title"), Some(1), Some("hours"), "s1 s2 s3"),
+        (Some("recently_added"), None, None, "s3 s2 s1"),
+        (Some("least_played"), None, None, "s2 s3 s1"),
+        (Some("most_played"), None, None, "s1 s2 s3"),
+        (Some("recently_played"), None, None, "s1 s2 s3"),
+        (Some("least_recently_played"), None, None, "s2 s3 s1"),
+        (Some("highest_rated"), None, None, "s1 s2 s3"),
+    ] {
+        db::query!(
+            "UPDATE playlists SET smart_order = {order}, smart_limit = {limit}, \
+             smart_limit_unit = {unit} WHERE id = {SMART_PLAYLIST}"
+        )
+        .update()
+        .await
+        .unwrap();
+        assert_eq!(playable_ids(&app).await.join(" "), expected, "{order:?}");
+    }
+
+    run("UPDATE playlists SET smart_order = 'random'").await;
+    assert_eq!(playable_ids(&app).await.len(), 3);
+
+    run("UPDATE playlists SET smart_order = NULL").await;
+    run("INSERT INTO hidden_songs (id, user_id, song_id) VALUES (1, 1, 's2')").await;
+    assert_eq!(playable_ids(&app).await, ["s1", "s2", "s3"]);
+    seed_plus().await;
+    assert_eq!(playable_ids(&app).await, ["s1", "s3"]);
+}
+
+#[laravel::test(app = create)]
+async fn a_payload_is_not_found_once_its_owner_cannot_embed(app: Application) {
+    seed_users().await;
+    seed_library().await;
+    seed_playlist().await;
+    let path = payload_path(NO_OPTIONS);
+    db::table("playlist_user")
+        .insert(values! { user_id: OTHER_USER, playlist_id: PLAYLIST, role: "collaborator" })
+        .await
+        .unwrap();
+    seed_embed(OTHER_USER, "playlist", Some(PLAYLIST)).await;
+    payload(&app, &path).await.assert_status(200);
+
+    run("DELETE FROM playlist_user WHERE user_id = 2").await;
+    assert_exception(&payload(&app, &path).await, 404, NOT_FOUND);
+
+    run("DELETE FROM playlists").await;
+    assert_exception(&payload(&app, &path).await, 404, NOT_FOUND);
+
+    run("UPDATE embeds SET embeddable_type = 'favorites', embeddable_id = NULL").await;
+    payload(&app, &path).await.assert_status(200);
+    run("UPDATE roles SET name = 'guest' WHERE id = 2").await;
+    assert_exception(&payload(&app, &path).await, 404, NOT_FOUND);
+
+    run("UPDATE roles SET name = 'user' WHERE id = 2").await;
+    seed_plus().await;
+    for (embeddable_type, id) in [("playable", SONG), ("album", ALBUM), ("artist", ARTIST)] {
+        run("DELETE FROM embeds").await;
+        seed_embed(OTHER_USER, embeddable_type, Some(id)).await;
+        assert_exception(&payload(&app, &path).await, 404, NOT_FOUND);
+    }
+}
+
+#[laravel::test(app = create)]
+async fn unreadable_options_are_not_found(app: Application) {
+    seed_users().await;
+    seed_embed(USER, "favorites", None).await;
+
+    let unreadable = format!("/api/embeds/{EMBED}/unreadable");
+    for path in [
+        unreadable,
+        payload_path("s:3:\"cat\";"),
+        payload_path("cat"),
+    ] {
+        assert_exception(&payload(&app, &path).await, 404, UNREADABLE);
+    }
+    assert_exception(
+        &payload(&app, &payload_path(r#"a:1:{s:6:"layout";N;}"#)).await,
+        500,
+        SERVER_ERROR,
+    );
+}
+
+#[laravel::test(app = create_with_embeds_disabled)]
+async fn a_disabled_payload_is_not_found_after_a_missing_embed(app: Application) {
+    seed_users().await;
+    seed_embed(USER, "favorites", None).await;
+
+    let response = payload(&app, &payload_path(NO_OPTIONS)).await;
+    assert_exception(&response, 404, NOT_FOUND);
+    let missing = payload(&app, "/api/embeds/1/1").await;
+    assert!(missing.text().contains("No query results"));
 }
 
 #[laravel::test(app = create)]
