@@ -500,3 +500,44 @@ an estimate.
   (68 lines, no plan or step references); the old README is now `docs/development.md`, linked from the guide. Tag
   `v0.1.0` on `98ba82f` pushed after CI passed (runs `51842189063`, tag run `51842352481`); `cargo install --locked
   --git … --tag v0.1.0 futago-cli` installs. Step 9 done. Plan 6 is complete.
+
+# Plan 7: any agent for `futago port`
+
+`futago port` runs only Claude Code (`invoke_agent`, `crates/futago-cli/src/port.rs:599`): the `claude` command line
+(tool allow-list, `--mcp-config`, `--permission-mode`) and the reading of its JSON answer (`result`, `total_cost_usd`,
+`is_error`, `permission_denials`, the usage-limit message). The rest is already agent-neutral: the prompt asks for a
+final `FUTAGO_PORT_READY` / `FUTAGO_PORT_BLOCKED` / `FUTAGO_PORT_NEEDS_WORK` line, and futago itself runs Kekkai, the
+app's tests, `cargo fmt` and the convention checks after each attempt. Decisions (user, 2026-12-26): an `[agent]`
+section in the app config with built-in presets `claude` (default, behaviour unchanged), `codex` and `cursor-agent`,
+plus a `command` option for any other CLI (futago passes the prompt, the MCP config path and the database URLs, and
+reads the final `FUTAGO_PORT_*` line from its output; cost recorded only when the agent reports it). Paid runs allowed:
+one real `futago port` per new preset on one Chirper route, at most 3 attempts each, after a free `--dry-run`, with the
+estimate stated first. Same rules as Plan 6: one step per session, kekkai scope first, the full check list at the end
+of each step, held-out parity of the four apps held after any change to `crates/`. `codex` and `cursor-agent` are
+installed on this machine.
+
+## Step 1: Agent interface, Claude Code preset and `command`
+- Goal: an `[agent]` config section (`preset = "claude" | "codex" | "cursor-agent"`, or `command = [...]` with
+  `{prompt}` / `{prompt_file}` / `{mcp_config}` placeholders); `invoke_agent` split into one runner per preset behind
+  a common result (final text, success, optional cost, refused tools, usage limit). The `claude` preset keeps today's
+  flags and JSON reading; with no `[agent]` section nothing changes. The port report records the agent used.
+- Done when: an app config without `[agent]` produces the same `claude` command line as before (unit test); a
+  `command` agent is run and classified by its final line (unit test with a stub script); checks pass; `futago port
+  'GET /chirps' --dry-run` unchanged. `$0`.
+- Handoff:
+
+## Step 2: Codex and cursor-agent presets
+- Goal: the `codex` and `cursor-agent` presets: their non-interactive flags, how each is given the MCP servers
+  (phpgraph, bento, kekkai), how each limits tools and edits, and how its output gives the final text, errors and
+  cost. Read each CLI's `--help` and docs on the installed version; record the versions.
+- Done when: unit tests build each preset's command line and parse a recorded sample of its output; `docs/usage.md`
+  documents `[agent]`; checks pass. `$0`.
+- Handoff:
+
+## Step 3: Real runs and release
+- Goal: one real `futago port` per new preset on the same Chirper route (chosen in the step, a read route at parity
+  with Claude Code), after a `--dry-run`; estimate stated before each run. Then held-out replay and score.
+- Done when: each run's report and outcome are in `FINDINGS.md` "Plan 7, Step 3" (ready or not, attempts, cost when
+  known, hand edits); the four apps' held-out parity holds; CHANGELOG entry; the release version is decided with the
+  user (`0.2.0` proposed: new config section) and tagged after CI passes.
+- Handoff:
