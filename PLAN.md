@@ -588,4 +588,33 @@ installed on this machine.
 - Done when: each run's report and outcome are in `FINDINGS.md` "Plan 7, Step 3" (ready or not, attempts, cost when
   known, hand edits); the four apps' held-out parity holds; CHANGELOG entry; the release version is decided with the
   user (`0.2.0` proposed: new config section) and tagged after CI passes.
-- Handoff:
+- Handoff (interim, 2026-12-26, Claude `$0`; Codex and Cursor bill the user's plans, no USD reported):
+  - Route: Chirper `GET /dashboard` (Claude Code: 1 attempt, `$0.90`, `1/1` held-out). Commit `cdb3fff` (branch
+    `plan7-step3-codex`, from `main` `3ee3af0`) removes Claude's port so an agent can redo it. Temporary configs with
+    `[agent]` are kept outside the repo (an untracked config makes `futago port` refuse), in the session scratchpad:
+    recreate them as `futago.chirper.toml` plus `[agent] preset = "..."`.
+  - cursor-agent: **ready, 1 attempt**, report `.futago/ports/get-dashboard-1798276685727112.json`; output committed
+    unedited on branch `plan7-step3-cursor`. Handler, view, route, tests (chirper-next 207 pass, fmt, clippy). It
+    also changed shared views: `caller()|trim` in `dropdown_link`, `nav_link`, `responsive_nav_link`, and inlined
+    both "Log Out" links in `layouts/navigation.html` (Blade's `ENT_COMPAT` keeps `'` in `onclick`). Chirper
+    held-out `76/76`, coverage `84/85` (was `75/76`: it fixed the known slot-whitespace miss, which the user had
+    left open). Not merged: `main` keeps Claude's port; the user chooses whether to take the trim fix.
+  - Codex: 3 attempts, all `agent_error` "workspace routing discovery failed", diff empty, report
+    `.futago/ports/get-dashboard-1798276210019515.json`. Cause is the network, not futago: TLS to `chatgpt.com` is
+    reset on this machine (`curl` exit 35, `openssl` `errno=104`, IPv4 and IPv6), while `api.openai.com` and
+    `auth.openai.com` answer; a bare `codex exec "Reply OK"` fails the same way (one succeeded once at the start).
+  - Tool fixes (commit `fa4883b` on `plan7-step3-codex`, to bring to `main`): the port report's `cost_usd` and
+    `total_cost_usd` are `null` when the agent reports none (Claude unchanged), messages say "cost not reported by
+    the agent", the usage-limit message names the agent; the cursor-agent preset removes the `.cursor/` it created;
+    `scripts/port-batch.sh` reads a null cost as `?`. Workspace 237 tests, clippy, fmt pass.
+  - 2026-12-26, second session: `chatgpt.com` still reset. User's decision: no real Codex run; check the preset
+    against the codex-cli 0.180.0 source and docs, cover it with tests, then wait for users' issues. Done: all
+    flags, config keys and `--json` shapes confirmed; one fix, each MCP server `required = true` (Codex skipped a
+    server that failed to start); tests use the source's shapes; README/usage note; FINDINGS "Plan 7, Step 3"; CHANGELOG
+    "Unreleased". Held-out after the tool fixes: Ping CRM `82/82`, RealWorld `58/58`, koel `311/645` (unchanged);
+    237 tests, clippy, fmt pass. Commit on `plan7-step3-codex`.
+  - Pending (the user): release version (`0.2.0` proposed); whether to take cursor-agent's `caller()|trim` fix from
+    `plan7-step3-cursor`. Bring to `main` only `fa4883b` and this step's commit, **not `cdb3fff`** (it removes
+    Claude's `GET /dashboard` port). App lockfiles still say `futago-diff 0.1.0`: bump them in the release commit.
+  - Next action: with the user's answers, cherry-pick onto `main`, set the version, CHANGELOG heading, push, tag
+    after CI passes.

@@ -364,9 +364,12 @@ fn codex_command(
                 toml_edit::Value::InlineTable(table)
             ));
         }
+        // `codex exec` cancels approval prompts, and skips a server that fails to start unless
+        // it is required.
         overrides.push(format!(
             "mcp_servers.{name}.default_tools_approval_mode=\"approve\""
         ));
+        overrides.push(format!("mcp_servers.{name}.required=true"));
         for value in overrides {
             command.arg("-c").arg(value);
         }
@@ -838,11 +841,15 @@ pub(crate) mod tests {
                 "-c",
                 "mcp_servers.phpgraph.default_tools_approval_mode=\"approve\"",
                 "-c",
+                "mcp_servers.phpgraph.required=true",
+                "-c",
                 "mcp_servers.kekkai.command=\"sh\"",
                 "-c",
                 "mcp_servers.kekkai.args=[\"-c\", \"kekkai serve\"]",
                 "-c",
                 "mcp_servers.kekkai.default_tools_approval_mode=\"approve\"",
+                "-c",
+                "mcp_servers.kekkai.required=true",
                 "-c",
                 "mcp_servers.bento.command=\"bento-mcp\"",
                 "-c",
@@ -851,6 +858,8 @@ pub(crate) mod tests {
                 "mcp_servers.bento.env={ RUST_LOG = \"warn\" }",
                 "-c",
                 "mcp_servers.bento.default_tools_approval_mode=\"approve\"",
+                "-c",
+                "mcp_servers.bento.required=true",
                 "Port GET /chirps.",
             ]
         );
@@ -863,7 +872,7 @@ pub(crate) mod tests {
 
     #[test]
     fn reads_the_codex_json_events() {
-        // `codex exec --json` events, in the shapes codex-cli 0.180.0 prints.
+        // `codex exec --json` events, in the shapes of codex-cli 0.180.0 (`exec/src/exec_events.rs`).
         let ready = [
             r#"{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}"#,
             r#"{"type":"turn.started"}"#,
@@ -871,8 +880,9 @@ pub(crate) mod tests {
             r#"{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"bash -lc 'cargo test'","aggregated_output":"","exit_code":null,"status":"in_progress"}}"#,
             r#"{"type":"error","message":"Reconnecting... 1/5"}"#,
             r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -lc 'cargo test'","aggregated_output":"test result: ok","exit_code":0,"status":"completed"}}"#,
-            r#"{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"Ported GET /chirps.\nFUTAGO_PORT_READY"}}"#,
-            r#"{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"Running the tests now.","phase":"commentary"}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"Ported GET /chirps.\nFUTAGO_PORT_READY","phase":"final_answer"}}"#,
+            r#"{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"cache_write_input_tokens":0,"output_tokens":122,"reasoning_output_tokens":64}}"#,
         ]
         .join("\n");
         let result = codex_result(true, &ready, "");
@@ -887,15 +897,17 @@ pub(crate) mod tests {
         let limited = [
             r#"{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}"#,
             r#"{"type":"turn.started"}"#,
-            r#"{"type":"error","message":"You've hit your usage limit. Try again at 3:05 PM."}"#,
-            r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit. Try again at 3:05 PM."}}"#,
+            r#"{"type":"error","message":"You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:05 PM."}"#,
+            r#"{"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:05 PM."}}"#,
         ]
         .join("\n");
         let result = codex_result(false, &limited, "");
         assert!(!result.answered && result.usage_limit);
         assert_eq!(
             result.error_detail.as_deref(),
-            Some("You've hit your usage limit. Try again at 3:05 PM.")
+            Some(
+                "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:05 PM."
+            )
         );
 
         let result = codex_result(false, "", "Error: Not logged in\n");

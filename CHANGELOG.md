@@ -2,6 +2,22 @@
 
 All notable changes to futago are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- `[agent]` in the app config: `futago port` runs Claude Code (default, unchanged), Codex (`preset = "codex"`),
+  cursor-agent (`preset = "cursor-agent"`) or any other CLI (`command`). See [`docs/usage.md`](docs/usage.md).
+
+### Changed
+
+- The port report's `cost_usd` and `total_cost_usd` are `null` when the agent reports no cost.
+
+### Known limits
+
+- The `codex` preset is built from the codex-cli 0.180.0 source and is covered by tests only: no real port has run
+  with it yet.
+
 ## 0.1.1 - 2026-12-25
 
 ### Added

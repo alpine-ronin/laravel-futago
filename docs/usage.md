@@ -156,10 +156,11 @@ futago itself checks Kekkai's scope, the tests, `cargo fmt` and the conventions 
 | Preset | Runs | MCP servers | Limits | Cost in the report |
 |---|---|---|---|---|
 | `claude` | `claude --print --output-format json` | `--mcp-config`, `--strict-mcp-config` | tool allow-list (edits, `cargo`, `kekkai`, `phpgraph`, `npm`, `git diff`/`status`), Kekkai hooks | yes |
-| `codex` | `codex exec --json --sandbox workspace-write` | `-c mcp_servers.<name>.*` overrides, tools approved | writes only in the repository and `CARGO_HOME`; network on (Postgres) | no (tokens only) |
+| `codex` | `codex exec --json --sandbox workspace-write` | `-c mcp_servers.<name>.*` overrides, tools approved, each server required (Codex stops if one fails to start) | writes only in the repository and `CARGO_HOME`; network on (Postgres) | no (tokens only) |
 | `cursor-agent` | `cursor-agent --print --output-format json --trust --approve-mcps` | `.cursor/mcp.json`, written for the call | `.cursor/cli.json` permissions (read, write, `cargo`, `kekkai`, `phpgraph`, `npm`, the three MCP servers) | no |
 | `command` | the given command line | `{mcp_config}`, a Claude Code-format file | none of its own | no |
 
+The `codex` preset follows codex-cli 0.180.0 and has not had a real port yet: report problems as issues.
 Codex and cursor-agent also load the MCP servers of the user's own config (`~/.codex/config.toml`,
 `~/.cursor/mcp.json`). The cursor-agent preset writes `.cursor/mcp.json` and `.cursor/cli.json` at the repository root
 for each call and removes them after; it stops if either already exists. A `command` agent's standard output is its
