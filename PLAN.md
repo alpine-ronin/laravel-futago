@@ -524,7 +524,29 @@ installed on this machine.
 - Done when: an app config without `[agent]` produces the same `claude` command line as before (unit test); a
   `command` agent is run and classified by its final line (unit test with a stub script); checks pass; `futago port
   'GET /chirps' --dry-run` unchanged. `$0`.
-- Handoff:
+- Handoff (2026-12-26, `$0`; plan total `$0`):
+  - New `crates/futago-cli/src/agent.rs`: `Agent::load()` reads `[agent]` from the active config (`preset =
+    "claude"`, or `command = [...]`; both, an empty `command`, or a `command` without `{prompt}` / `{prompt_file}`
+    is refused; unknown keys refused). No `[agent]` = `Agent::Claude`. `Agent::run(&AgentRequest)` returns an
+    `AgentResult { text, answered, cost_usd, refused_tools, usage_limit, error_detail }`. The Claude runner keeps
+    the exact flags (`claude_command`) and JSON reading (`ClaudeResponse`, `is_usage_limit` moved here). The
+    `command` runner fills `{prompt}`, `{prompt_file}` (written to `.futago/ports/<slug>-<run>.prompt.md` only when
+    used), `{mcp_config}`; sets `DATABASE_URL`, `FUTAGO_TEST_DATABASE_URL`, `PATH` like Claude; stdout is the answer,
+    no cost, stderr kept as `error_detail` on failure (appended to the attempt's feedback only for `agent_error`).
+  - `port.rs`: `invoke_agent`, `parse_agent_response`, `refused_tools`, `ClaudeResponse` gone; `agent_outcome(&AgentResult)`
+    classifies the same way (`pub(crate)` with `AgentOutcome`, for the agent tests). Port report gains `"agent"`
+    (`"claude"` or `"command: <program>"`). `agent.rs` added to `RUNNER_PATHS` (4 entries).
+  - Presets `codex` / `cursor-agent` are not accepted yet (`unknown variant`): Step 2 adds the `Preset` variants
+    with their runners in `agent.rs`, beside `claude_command`.
+  - Tests: `without_agent_section_runs_claude_with_the_previous_flags` (literal argv), `checks_the_agent_section`,
+    `fills_the_command_placeholders`, `runs_a_command_agent_with_the_prompt_file_and_database` (stub script:
+    ready, blocked, agent error). futago-cli `104` tests pass; build, clippy, fmt, workspace tests pass.
+  - Real run: `FUTAGO_CONFIG=futago.chirper.toml futago port 'GET /chirps' --dry-run` output byte-identical between
+    the previous release binary and the new one; an `[agent] preset = "codex"` config fails before any work.
+  - Not done: no non-dry-run `futago port` with a stub `command` agent (it would redeclare the session's Kekkai
+    scope); held-out replays of the four apps not re-run (only the port path changed, no proxy, replay or template
+    code) — Step 3 runs them.
+  - Next action: Step 2, read `codex --help` / `cursor-agent --help` (record versions), add both presets.
 
 ## Step 2: Codex and cursor-agent presets
 - Goal: the `codex` and `cursor-agent` presets: their non-interactive flags, how each is given the MCP servers

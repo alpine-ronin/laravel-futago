@@ -3,6 +3,7 @@ use std::{env, fs, path::Path, process::Command, time::SystemTime};
 use anyhow::{Context, ensure};
 use futago_graph::{PhpGraph, RouteAnalysis, plan_routes};
 
+mod agent;
 mod app;
 mod assess;
 mod commands;

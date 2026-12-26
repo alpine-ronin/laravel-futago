@@ -8,9 +8,10 @@ use std::{
 
 use anyhow::{Context, bail, ensure};
 use futago_graph::{PhpGraph, RouteAnalysis, plan_routes};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::{
+    agent::{Agent, AgentRequest, AgentResult},
     app::{AppConfig, AuthMode, Frontend},
     inline_route::InlineRoute,
 };
@@ -18,7 +19,8 @@ use crate::{
 const ATTEMPT_CAP: usize = 3;
 const PORT_ARTIFACTS: &str = ".futago/ports";
 const MAX_FEEDBACK_CHARS: usize = 8_000;
-const RUNNER_PATHS: [&str; 3] = [
+const RUNNER_PATHS: [&str; 4] = [
+    "crates/futago-cli/src/agent.rs",
     "crates/futago-cli/src/commands.rs",
     "crates/futago-cli/src/main.rs",
     "crates/futago-cli/src/port.rs",
@@ -27,6 +29,7 @@ const RUNNER_PATHS: [&str; 3] = [
 pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
     let root = env::current_dir().context("could not determine the current directory")?;
     let app = AppConfig::load()?;
+    let agent = Agent::load()?;
     // Both stop a port before any LLM spend: the agent and the checks run `cargo` and the tests.
     let cargo = crate::environment::cargo_program()?;
     let test_database_url = test_database_url(&root, &app)?;
@@ -91,8 +94,11 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
         .unwrap_or(&diff_path)
         .display()
         .to_string();
+    let prompt_file = crate::agent::prompt_file(&artifact_directory, &slug, &run_id.to_string());
+    let path = path_with_cargo(&cargo)?;
     let mut report = PortRunReport {
         route: route.to_owned(),
+        agent: agent.name(),
         run_id: run_id.to_string(),
         status: "in_progress".to_owned(),
         attempt_cap: ATTEMPT_CAP,
@@ -118,20 +124,33 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
             attempt,
             previous_feedback.as_deref(),
         );
-        let invocation = invoke_agent(&root, &mcp_config, &prompt, &test_database_url, &cargo);
+        let invocation = agent.run(&AgentRequest {
+            root: &root,
+            prompt: &prompt,
+            prompt_file: &prompt_file,
+            mcp_config: &mcp_config,
+            test_database_url: &test_database_url,
+            path: path.clone(),
+        });
         let (mut attempt_report, outcome) = match invocation {
-            Ok((process_succeeded, response)) => {
-                let outcome = agent_outcome(process_succeeded, &response);
-                let mut feedback = response.result.clone();
-                let refused = refused_tools(&response);
-                if !refused.is_empty() {
-                    feedback.push_str(&format!("\nClaude Code refused: {}", refused.join(", ")));
+            Ok(response) => {
+                let outcome = agent_outcome(&response);
+                let mut feedback = response.text.clone();
+                if !response.refused_tools.is_empty() {
+                    feedback.push_str(&format!(
+                        "\nClaude Code refused: {}",
+                        response.refused_tools.join(", ")
+                    ));
+                }
+                if let (AgentOutcome::AgentError, Some(detail)) = (outcome, &response.error_detail)
+                {
+                    feedback.push_str(&format!("\nAgent error output:\n{detail}"));
                 }
                 (
                     PortAttemptReport {
                         attempt,
                         status: outcome.status().to_owned(),
-                        cost_usd: response.total_cost_usd.unwrap_or_default(),
+                        cost_usd: response.cost_usd.unwrap_or_default(),
                         response: feedback,
                     },
                     outcome,
@@ -596,52 +615,6 @@ fn changed_runner_paths(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
     Ok(changed_paths)
 }
 
-fn invoke_agent(
-    root: &Path,
-    mcp_config: &Path,
-    prompt: &str,
-    test_database_url: &str,
-    cargo: &Path,
-) -> anyhow::Result<(bool, ClaudeResponse)> {
-    let output = Command::new("claude")
-        .current_dir(root)
-        .arg("--print")
-        .arg(prompt)
-        .arg("--mcp-config")
-        .arg(mcp_config)
-        .args([
-            "--output-format",
-            "json",
-            "--permission-mode",
-            "acceptEdits",
-            "--permission-prompts",
-            "none",
-            "--strict-mcp-config",
-            "--allowedTools",
-            "Read",
-            "Edit",
-            "Write",
-            "Bash(cargo *)",
-            "Bash(kekkai *)",
-            "Bash(phpgraph *)",
-            "Bash(npm *)",
-            "Bash(git diff *)",
-            "Bash(git status *)",
-            "Glob",
-            "Grep",
-            "mcp__phpgraph__*",
-            "mcp__bento__*",
-            "mcp__kekkai__*",
-        ])
-        .env("DATABASE_URL", test_database_url)
-        .env("FUTAGO_TEST_DATABASE_URL", test_database_url)
-        .env("PATH", path_with_cargo(cargo)?)
-        .output()
-        .context("could not run Claude Code; install `claude` and authenticate it")?;
-    let response = parse_agent_response(&String::from_utf8_lossy(&output.stdout))?;
-    Ok((output.status.success(), response))
-}
-
 // The repository's `.mcp.json` serves Ping CRM; the agent must see the configured pair instead.
 fn write_mcp_config(root: &Path, app: &AppConfig, directory: &Path) -> anyhow::Result<PathBuf> {
     let base_path = root.join(".mcp.json");
@@ -973,17 +946,10 @@ fn agent_prompt(
     )
 }
 
-fn parse_agent_response(output: &str) -> anyhow::Result<ClaudeResponse> {
-    let json_start = output
-        .find('{')
-        .context("Claude Code did not return JSON output")?;
-    serde_json::from_str(&output[json_start..]).context("could not parse Claude Code JSON output")
-}
-
-/// How one agent call ended, read only from its final marker line and Claude Code's own fields,
+/// How one agent call ended, read only from its final marker line and the agent's own fields,
 /// never from the prose: a reply that discusses rate limiting or scope is not blocked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AgentOutcome {
+pub(crate) enum AgentOutcome {
     Ready,
     NeedsIteration,
     Blocked,
@@ -1003,17 +969,16 @@ impl AgentOutcome {
     }
 }
 
-fn agent_outcome(process_succeeded: bool, response: &ClaudeResponse) -> AgentOutcome {
-    let answered = process_succeeded && !response.is_error;
-    if answered && is_ready(&response.result) {
+pub(crate) fn agent_outcome(response: &AgentResult) -> AgentOutcome {
+    if response.answered && is_ready(&response.text) {
         AgentOutcome::Ready
-    } else if is_usage_limit(answered, &response.result) {
+    } else if response.usage_limit {
         AgentOutcome::UsageLimit
-    } else if final_line(&response.result) == Some("FUTAGO_PORT_BLOCKED")
-        || !response.permission_denials.is_empty()
+    } else if final_line(&response.text) == Some("FUTAGO_PORT_BLOCKED")
+        || !response.refused_tools.is_empty()
     {
         AgentOutcome::Blocked
-    } else if answered {
+    } else if response.answered {
         AgentOutcome::NeedsIteration
     } else {
         AgentOutcome::AgentError
@@ -1030,34 +995,6 @@ fn final_line(response: &str) -> Option<&str> {
 
 fn is_ready(response: &str) -> bool {
     final_line(response) == Some("FUTAGO_PORT_READY")
-}
-
-/// Claude Code's own usage-limit answer ("You've hit your 5-hour limit · resets …", "Claude AI
-/// usage limit reached|…"): an error, or a one-line reply, never a line inside an agent's report.
-fn is_usage_limit(answered: bool, response: &str) -> bool {
-    let mut lines = response.lines().filter(|line| !line.trim().is_empty());
-    let Some(first) = lines.next() else {
-        return false;
-    };
-    let first = first.to_ascii_lowercase();
-    let names_limit = (first.contains("hit your") && first.contains("limit"))
-        || first.contains("usage limit reached");
-    names_limit && (!answered || lines.next().is_none())
-}
-
-/// The tools Claude Code refused in the call: its permission or scope errors, not the agent's.
-fn refused_tools(response: &ClaudeResponse) -> Vec<String> {
-    response
-        .permission_denials
-        .iter()
-        .map(|denial| {
-            denial
-                .get("tool_name")
-                .and_then(|name| name.as_str())
-                .unwrap_or("unknown tool")
-                .to_owned()
-        })
-        .collect()
 }
 
 fn save_artifacts(
@@ -1178,21 +1115,10 @@ fn pascal_case(value: &str) -> String {
         .collect()
 }
 
-#[derive(Debug, Deserialize)]
-struct ClaudeResponse {
-    #[serde(default)]
-    result: String,
-    #[serde(default)]
-    total_cost_usd: Option<f64>,
-    #[serde(default)]
-    is_error: bool,
-    #[serde(default)]
-    permission_denials: Vec<serde_json::Value>,
-}
-
 #[derive(Debug, Serialize)]
 struct PortRunReport {
     route: String,
+    agent: String,
     run_id: String,
     status: String,
     attempt_cap: usize,
@@ -1220,11 +1146,13 @@ mod tests {
 
     use futago_graph::{GraphNode, RouteAnalysis};
 
+    use crate::agent::tests::claude;
+
     use super::{
-        AgentOutcome, AppConfig, ClaudeResponse, agent_outcome, agent_prompt, blocking_changes,
+        AgentOutcome, AppConfig, agent_outcome, agent_prompt, blocking_changes,
         format_changed_files, handler_name, inertia_component_for_action, inertia_page_path,
-        is_ready, is_test_database_url, mcp_config_for_app, parse_agent_response, refused_tools,
-        route_scope, route_slug, unformatted_files,
+        is_ready, is_test_database_url, mcp_config_for_app, route_scope, route_slug,
+        unformatted_files,
     };
 
     fn route_analysis(route: &str, controller: &str, handler: &str) -> RouteAnalysis {
@@ -1390,14 +1318,16 @@ mod tests {
 
     #[test]
     fn parses_claude_cost_and_ready_marker() {
-        let response = parse_agent_response(
-            r#"{"result":"Reviewed the route.\nFUTAGO_PORT_READY","total_cost_usd":0.125,"is_error":false}"#,
-        )
-        .expect("parse Claude response");
+        let response = claude(
+            true,
+            "Reviewed the route.\nFUTAGO_PORT_READY",
+            false,
+            serde_json::json!([]),
+        );
 
-        assert_eq!(response.total_cost_usd, Some(0.125));
-        assert!(is_ready(&response.result));
-        assert!(!response.is_error);
+        assert_eq!(response.cost_usd, Some(1.0));
+        assert!(is_ready(&response.text));
+        assert!(response.answered);
     }
 
     #[test]
@@ -1422,17 +1352,26 @@ mod tests {
         assert!(blocking_changes(" M crates/futago-cli/src/port.rs\n").is_empty());
     }
 
-    fn claude_response(result: &str, is_error: bool, denials: serde_json::Value) -> ClaudeResponse {
-        parse_agent_response(
-            &serde_json::json!({
-                "result": result,
-                "total_cost_usd": 1.0,
-                "is_error": is_error,
-                "permission_denials": denials,
-            })
-            .to_string(),
-        )
-        .expect("parse Claude response")
+    type ClaudeAnswer = (&'static str, bool, serde_json::Value);
+
+    fn claude_response(
+        result: &'static str,
+        is_error: bool,
+        denials: serde_json::Value,
+    ) -> ClaudeAnswer {
+        (result, is_error, denials)
+    }
+
+    fn outcome(
+        process_succeeded: bool,
+        (result, is_error, denials): &ClaudeAnswer,
+    ) -> AgentOutcome {
+        agent_outcome(&claude(
+            process_succeeded,
+            result,
+            *is_error,
+            denials.clone(),
+        ))
     }
 
     #[test]
@@ -1443,17 +1382,14 @@ mod tests {
         let me_password = "`PUT /api/me/password` is ported to `apps/koel-next`.\n- **Duplicated code:** the password rules, leak check and cache reader are copied from other handlers, because those files are outside the declared scope.\n\nFUTAGO_PORT_READY";
         for reply in [embed_options, me_password] {
             let response = claude_response(reply, false, serde_json::json!([]));
-            assert_eq!(agent_outcome(true, &response), AgentOutcome::Ready);
+            assert_eq!(outcome(true, &response), AgentOutcome::Ready);
         }
         let needs_work = claude_response(
             "Rate limit and usage limit handling copied; the helper is outside the declared scope.\nFUTAGO_PORT_NEEDS_WORK",
             false,
             serde_json::json!([]),
         );
-        assert_eq!(
-            agent_outcome(true, &needs_work),
-            AgentOutcome::NeedsIteration
-        );
+        assert_eq!(outcome(true, &needs_work), AgentOutcome::NeedsIteration);
     }
 
     #[test]
@@ -1463,18 +1399,21 @@ mod tests {
             false,
             serde_json::json!([]),
         );
-        assert_eq!(agent_outcome(true, &marked), AgentOutcome::Blocked);
+        assert_eq!(outcome(true, &marked), AgentOutcome::Blocked);
 
         let refused = claude_response(
             "The test needs a fix.\nFUTAGO_PORT_NEEDS_WORK",
             false,
             serde_json::json!([{"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {}}]),
         );
-        assert_eq!(agent_outcome(true, &refused), AgentOutcome::Blocked);
-        assert_eq!(refused_tools(&refused), ["Bash"]);
+        assert_eq!(outcome(true, &refused), AgentOutcome::Blocked);
+        assert_eq!(
+            claude(true, refused.0, refused.1, refused.2.clone()).refused_tools,
+            ["Bash"]
+        );
 
         let failed = claude_response("The process crashed", true, serde_json::json!([]));
-        assert_eq!(agent_outcome(false, &failed), AgentOutcome::AgentError);
+        assert_eq!(outcome(false, &failed), AgentOutcome::AgentError);
     }
 
     #[test]
@@ -1482,17 +1421,14 @@ mod tests {
         let limit = "You've hit your 5-hour limit · resets 12:30pm (Europe/Paris)";
         for (succeeded, is_error) in [(true, false), (true, true), (false, false)] {
             let response = claude_response(limit, is_error, serde_json::json!([]));
-            assert_eq!(
-                agent_outcome(succeeded, &response),
-                AgentOutcome::UsageLimit
-            );
+            assert_eq!(outcome(succeeded, &response), AgentOutcome::UsageLimit);
         }
         let legacy = claude_response(
             "Claude AI usage limit reached|1798014576",
             true,
             serde_json::json!([]),
         );
-        assert_eq!(agent_outcome(false, &legacy), AgentOutcome::UsageLimit);
+        assert_eq!(outcome(false, &legacy), AgentOutcome::UsageLimit);
         assert_eq!(AgentOutcome::UsageLimit.status(), "usage_limit");
 
         let report = claude_response(
@@ -1500,7 +1436,7 @@ mod tests {
             false,
             serde_json::json!([]),
         );
-        assert_eq!(agent_outcome(true, &report), AgentOutcome::NeedsIteration);
+        assert_eq!(outcome(true, &report), AgentOutcome::NeedsIteration);
     }
 
     #[test]
