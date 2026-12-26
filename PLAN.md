@@ -618,8 +618,6 @@ installed on this machine.
     version `0.2.0` in `Cargo.toml`, lockfiles (root and apps), `install.sh`, `docs/usage.md`, CHANGELOG heading.
     237 tests, clippy, fmt, Kekkai pass. Branches `plan7-step3-*` are local only and can be deleted.
 - Handoff (final, 2026-12-26): **done.** `main` pushed (`b0f1265`), CI passed, tag `v0.2.0` pushed, GitHub release
-  published with Linux x86_64/aarch64 and macOS x86_64 binaries; `install.sh 0.2.0` installs and runs on Linux.
-  macOS aarch64 is missing: its job was cancelled twice, "not acquired by Runner" (GitHub's macOS arm64 capacity,
-  not the build). To add it later: `gh run rerun 51958952142 --failed` (the release job updates the existing
-  release). Codex preset has had no real port (chatgpt.com unreachable here): wait for users' issues. Plan 7 is
+  published with all four binaries (Linux and macOS, x86_64 and aarch64); macOS aarch64 came from a rerun, its
+  runner was unavailable twice. `install.sh 0.2.0` installs and runs on Linux. Codex preset has had no real port (chatgpt.com unreachable here): wait for users' issues. Plan 7 is
   finished; local branches `plan7-step3-codex` and `plan7-step3-cursor` can be deleted.
