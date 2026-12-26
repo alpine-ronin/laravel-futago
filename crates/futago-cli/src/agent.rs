@@ -1,7 +1,7 @@
 //! The coding agent `futago port` runs, read from the configuration's `[agent]` table.
 //!
 //! Without `[agent]` it is Claude Code with the flags the port has always used. Each agent has its
-//! own runner; all of them return an [`AgentResult`], which the port classifies by its final line.
+//! own runner (`claude`, `codex`, `cursor-agent` or a `command`); all of them return an [`AgentResult`], which the port classifies by its final line.
 
 use std::{
     ffi::OsString,
@@ -23,6 +23,10 @@ pub(crate) enum Agent {
     /// Claude Code (`claude --print`), the default.
     #[default]
     Claude,
+    /// OpenAI Codex (`codex exec --json`).
+    Codex,
+    /// Cursor's agent CLI (`cursor-agent --print`).
+    Cursor,
     /// Any other command line, given the prompt through `{prompt}` or `{prompt_file}`.
     Command(Vec<String>),
 }
@@ -39,6 +43,8 @@ struct AgentSection {
 #[serde(rename_all = "kebab-case")]
 enum Preset {
     Claude,
+    Codex,
+    CursorAgent,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -98,6 +104,8 @@ impl Agent {
                 anyhow::bail!("give either `preset` or `command`, not both")
             }
             (Some(Preset::Claude) | None, None) => Ok(Self::Claude),
+            (Some(Preset::Codex), None) => Ok(Self::Codex),
+            (Some(Preset::CursorAgent), None) => Ok(Self::Cursor),
             (None, Some(command)) => {
                 ensure!(
                     command.first().is_some_and(|program| !program.is_empty()),
@@ -118,6 +126,8 @@ impl Agent {
     pub(crate) fn name(&self) -> String {
         match self {
             Self::Claude => "claude".to_owned(),
+            Self::Codex => "codex".to_owned(),
+            Self::Cursor => "cursor-agent".to_owned(),
             Self::Command(command) => format!("command: {}", command[0]),
         }
     }
@@ -130,6 +140,34 @@ impl Agent {
                     .context("could not run Claude Code; install `claude` and authenticate it")?;
                 let response = parse_claude_response(&String::from_utf8_lossy(&output.stdout))?;
                 Ok(claude_result(output.status.success(), response))
+            }
+            Self::Codex => {
+                let servers = mcp_servers(request.mcp_config)?;
+                let cargo_home = cargo_home();
+                let command = codex_command(request, &servers, cargo_home.as_deref())?;
+                let output = with_environment(command, request)
+                    .output()
+                    .context("could not run Codex; install `codex` and log in")?;
+                Ok(codex_result(
+                    output.status.success(),
+                    &String::from_utf8_lossy(&output.stdout),
+                    &String::from_utf8_lossy(&output.stderr),
+                ))
+            }
+            Self::Cursor => {
+                let files = write_cursor_files(request.root, request.mcp_config)?;
+                let output = with_environment(cursor_command(request), request).output();
+                for file in &files {
+                    fs::remove_file(file)
+                        .with_context(|| format!("could not remove {}", file.display()))?;
+                }
+                let output =
+                    output.context("could not run Cursor; install `cursor-agent` and log in")?;
+                Ok(cursor_result(
+                    output.status.success(),
+                    &String::from_utf8_lossy(&output.stdout),
+                    &String::from_utf8_lossy(&output.stderr),
+                ))
             }
             Self::Command(command) => {
                 if command.iter().any(|arg| arg.contains(PROMPT_FILE)) {
@@ -243,6 +281,254 @@ fn is_usage_limit(answered: bool, response: &str) -> bool {
     names_limit && (!answered || lines.next().is_none())
 }
 
+/// The `mcpServers` futago wrote for this port (phpgraph, bento, kekkai), in Claude Code's format.
+fn mcp_servers(path: &Path) -> anyhow::Result<serde_json::Map<String, serde_json::Value>> {
+    let source =
+        fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))?;
+    let mut config: serde_json::Value = serde_json::from_str(&source)
+        .with_context(|| format!("could not parse {}", path.display()))?;
+    match config.get_mut("mcpServers").map(serde_json::Value::take) {
+        Some(serde_json::Value::Object(servers)) => Ok(servers),
+        _ => anyhow::bail!("{} has no `mcpServers`", path.display()),
+    }
+}
+
+/// Cargo writes its registry and locks under `CARGO_HOME`, outside Codex's writable workspace.
+fn cargo_home() -> Option<PathBuf> {
+    std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".cargo")))
+        .filter(|path| path.is_dir())
+}
+
+/// `codex exec` has no MCP config file flag: each server becomes `-c mcp_servers.<name>.*` overrides.
+/// The workspace-write sandbox keeps edits in the repository; network access is on because the app's
+/// tests reach Postgres on `127.0.0.1`.
+fn codex_command(
+    request: &AgentRequest<'_>,
+    servers: &serde_json::Map<String, serde_json::Value>,
+    cargo_home: Option<&Path>,
+) -> anyhow::Result<Command> {
+    let mut command = Command::new("codex");
+    command
+        .args(["exec", "--json", "--sandbox", "workspace-write"])
+        .args(["-c", "sandbox_workspace_write.network_access=true"])
+        .arg("--cd")
+        .arg(request.root);
+    if let Some(cargo_home) = cargo_home {
+        command.arg("--add-dir").arg(cargo_home);
+    }
+    for (name, server) in servers {
+        ensure!(
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+            "MCP server name `{name}` cannot be a Codex config key"
+        );
+        let program = server
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .with_context(|| format!("MCP server `{name}` has no `command`"))?;
+        let mut overrides = vec![format!(
+            "mcp_servers.{name}.command={}",
+            toml_edit::Value::from(program)
+        )];
+        let strings = |key: &str| -> Vec<String> {
+            server
+                .get(key)
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|value| value.as_str().map(str::to_owned))
+                .collect()
+        };
+        let args = strings("args");
+        if !args.is_empty() {
+            overrides.push(format!(
+                "mcp_servers.{name}.args={}",
+                toml_edit::Value::Array(args.into_iter().collect())
+            ));
+        }
+        if let Some(env) = server.get("env").and_then(serde_json::Value::as_object)
+            && !env.is_empty()
+        {
+            let table: toml_edit::InlineTable = env
+                .iter()
+                .filter_map(|(key, value)| Some((key.as_str(), value.as_str()?)))
+                .collect();
+            overrides.push(format!(
+                "mcp_servers.{name}.env={}",
+                toml_edit::Value::InlineTable(table)
+            ));
+        }
+        overrides.push(format!(
+            "mcp_servers.{name}.default_tools_approval_mode=\"approve\""
+        ));
+        for value in overrides {
+            command.arg("-c").arg(value);
+        }
+    }
+    command.arg(request.prompt);
+    Ok(command)
+}
+
+/// Reads `codex exec --json` events: the last `agent_message` item is the answer, and a
+/// `turn.failed` (or an `error` event with no later answer) is the failure.
+fn codex_result(process_succeeded: bool, stdout: &str, stderr: &str) -> AgentResult {
+    let mut text = String::new();
+    let mut failure = None;
+    let mut last_error = None;
+    for line in stdout.lines() {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let message = |value: &serde_json::Value| {
+            value
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        match event.get("type").and_then(serde_json::Value::as_str) {
+            Some("item.completed") => {
+                let item = &event["item"];
+                let kind = item.get("type").or_else(|| item.get("item_type"));
+                if kind.and_then(serde_json::Value::as_str) == Some("agent_message")
+                    && let Some(answer) = item.get("text").and_then(serde_json::Value::as_str)
+                {
+                    answer.clone_into(&mut text);
+                }
+            }
+            Some("turn.failed") => {
+                failure =
+                    Some(message(&event["error"]).unwrap_or_else(|| "turn failed".to_owned()));
+            }
+            Some("error") => last_error = message(&event),
+            _ => {}
+        }
+    }
+    let answered = process_succeeded && failure.is_none();
+    let stderr = stderr.trim();
+    let error_detail = (!answered)
+        .then(|| {
+            failure
+                .or(last_error)
+                .or_else(|| (!stderr.is_empty()).then(|| stderr.to_owned()))
+        })
+        .flatten();
+    AgentResult {
+        usage_limit: is_usage_limit(answered, error_detail.as_deref().unwrap_or(&text)),
+        text,
+        answered,
+        cost_usd: None,
+        refused_tools: Vec::new(),
+        error_detail,
+    }
+}
+
+/// The tools the cursor-agent preset allows, as `.cursor/cli.json` permissions: the same set as
+/// Claude Code's allow-list, where a shell rule names a whole command (so no `git`).
+const CURSOR_PERMISSIONS: &str = r#"{
+  "permissions": {
+    "allow": [
+      "Read(**)",
+      "Write(**)",
+      "Shell(cargo)",
+      "Shell(kekkai)",
+      "Shell(phpgraph)",
+      "Shell(npm)",
+      "Mcp(phpgraph:*)",
+      "Mcp(bento:*)",
+      "Mcp(kekkai:*)"
+    ],
+    "deny": []
+  }
+}
+"#;
+
+/// `cursor-agent` reads MCP servers and permissions only from `.cursor/` in the workspace (or the
+/// user's home): futago writes both for the call and removes them after. It refuses to replace
+/// the user's own files.
+fn write_cursor_files(root: &Path, mcp_config: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let directory = root.join(".cursor");
+    let mcp = directory.join("mcp.json");
+    let cli = directory.join("cli.json");
+    for path in [&mcp, &cli] {
+        ensure!(
+            !path.exists(),
+            "{} exists; the cursor-agent preset writes its own for each call, move it aside",
+            path.display()
+        );
+    }
+    fs::create_dir_all(&directory)
+        .with_context(|| format!("could not create {}", directory.display()))?;
+    fs::copy(mcp_config, &mcp).with_context(|| format!("could not write {}", mcp.display()))?;
+    if let Err(error) = fs::write(&cli, CURSOR_PERMISSIONS) {
+        fs::remove_file(&mcp).with_context(|| format!("could not remove {}", mcp.display()))?;
+        return Err(error).with_context(|| format!("could not write {}", cli.display()));
+    }
+    Ok(vec![mcp, cli])
+}
+
+fn cursor_command(request: &AgentRequest<'_>) -> Command {
+    let mut command = Command::new("cursor-agent");
+    command
+        .args([
+            "--print",
+            "--output-format",
+            "json",
+            "--trust",
+            "--approve-mcps",
+        ])
+        .arg("--workspace")
+        .arg(request.root)
+        .arg(request.prompt);
+    command
+}
+
+/// Reads `cursor-agent --print --output-format json`: one `{"type":"result", ...}` object, whose
+/// `result` is the answer. Without it the call failed, and its output explains why.
+fn cursor_result(process_succeeded: bool, stdout: &str, stderr: &str) -> AgentResult {
+    #[derive(Deserialize)]
+    struct CursorResponse {
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(default)]
+        result: String,
+        #[serde(default)]
+        is_error: bool,
+    }
+    let response = stdout
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<CursorResponse>(line.trim()).ok())
+        .find(|response| response.kind == "result");
+    let detail = || {
+        let output = if stderr.trim().is_empty() {
+            stdout
+        } else {
+            stderr
+        };
+        Some(output.trim().to_owned()).filter(|output| !output.is_empty())
+    };
+    let (text, answered, error_detail) = match response {
+        Some(response) => {
+            let answered = process_succeeded && !response.is_error;
+            let error_detail = if answered { None } else { detail() };
+            (response.result, answered, error_detail)
+        }
+        None => (String::new(), false, detail()),
+    };
+    AgentResult {
+        usage_limit: is_usage_limit(answered, error_detail.as_deref().unwrap_or(&text)),
+        text,
+        answered,
+        cost_usd: None,
+        refused_tools: Vec::new(),
+        error_detail,
+    }
+}
+
 fn command_line(command: &[String], request: &AgentRequest<'_>) -> Command {
     let prompt_file = request.prompt_file.display().to_string();
     let mcp_config = request.mcp_config.display().to_string();
@@ -283,8 +569,9 @@ pub(crate) mod tests {
     };
 
     use super::{
-        Agent, AgentRequest, AgentResult, claude_command, claude_result, command_line,
-        parse_claude_response,
+        Agent, AgentRequest, AgentResult, CURSOR_PERMISSIONS, claude_command, claude_result,
+        codex_command, codex_result, command_line, cursor_command, cursor_result, mcp_servers,
+        parse_claude_response, write_cursor_files,
     };
     use crate::port::{AgentOutcome, agent_outcome};
 
@@ -460,5 +747,197 @@ pub(crate) mod tests {
         assert!(!result.answered);
         assert_eq!(result.error_detail.as_deref(), Some("model crashed"));
         assert_eq!(agent_outcome(&result), AgentOutcome::AgentError);
+    }
+
+    fn args(command: &std::process::Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// The MCP config `futago port` writes, in Claude Code's format.
+    const MCP_CONFIG: &str = r#"{"mcpServers": {
+        "phpgraph": {"command": "phpgraph", "args": ["serve", "/repo/apps/chirper-legacy"]},
+        "kekkai": {"command": "sh", "args": ["-c", "kekkai serve"]},
+        "bento": {"type": "stdio", "command": "bento-mcp", "args": ["--project", "/repo/apps/chirper-next"], "env": {"RUST_LOG": "warn"}}
+    }}"#;
+
+    #[test]
+    fn reads_the_codex_and_cursor_presets() {
+        let codex = Agent::from_toml("[agent]\npreset = \"codex\"\n").unwrap();
+        assert_eq!(
+            (codex.clone(), codex.name().as_str()),
+            (Agent::Codex, "codex")
+        );
+        let cursor = Agent::from_toml("[agent]\npreset = \"cursor-agent\"\n").unwrap();
+        assert_eq!(
+            (cursor.clone(), cursor.name().as_str()),
+            (Agent::Cursor, "cursor-agent")
+        );
+    }
+
+    #[test]
+    fn gives_codex_the_mcp_servers_as_config_overrides() {
+        let directory = env::temp_dir().join(format!("futago-codex-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let mcp_config = directory.join("mcp.json");
+        fs::write(&mcp_config, MCP_CONFIG).unwrap();
+        let servers = mcp_servers(&mcp_config).unwrap();
+        let prompt_file = PathBuf::from("/repo/.futago/ports/prompt.md");
+        let command = codex_command(
+            &request(Path::new("/repo"), &prompt_file),
+            &servers,
+            Some(Path::new("/home/dev/.cargo")),
+        )
+        .unwrap();
+        assert_eq!(command.get_program(), "codex");
+        assert_eq!(
+            args(&command),
+            [
+                "exec",
+                "--json",
+                "--sandbox",
+                "workspace-write",
+                "-c",
+                "sandbox_workspace_write.network_access=true",
+                "--cd",
+                "/repo",
+                "--add-dir",
+                "/home/dev/.cargo",
+                "-c",
+                "mcp_servers.phpgraph.command=\"phpgraph\"",
+                "-c",
+                "mcp_servers.phpgraph.args=[\"serve\", \"/repo/apps/chirper-legacy\"]",
+                "-c",
+                "mcp_servers.phpgraph.default_tools_approval_mode=\"approve\"",
+                "-c",
+                "mcp_servers.kekkai.command=\"sh\"",
+                "-c",
+                "mcp_servers.kekkai.args=[\"-c\", \"kekkai serve\"]",
+                "-c",
+                "mcp_servers.kekkai.default_tools_approval_mode=\"approve\"",
+                "-c",
+                "mcp_servers.bento.command=\"bento-mcp\"",
+                "-c",
+                "mcp_servers.bento.args=[\"--project\", \"/repo/apps/chirper-next\"]",
+                "-c",
+                "mcp_servers.bento.env={ RUST_LOG = \"warn\" }",
+                "-c",
+                "mcp_servers.bento.default_tools_approval_mode=\"approve\"",
+                "Port GET /chirps.",
+            ]
+        );
+
+        let mut odd = servers.clone();
+        odd.insert("my server".to_owned(), serde_json::json!({"command": "x"}));
+        assert!(codex_command(&request(Path::new("/repo"), &prompt_file), &odd, None).is_err());
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn reads_the_codex_json_events() {
+        // `codex exec --json` events, in the shapes codex-cli 0.180.0 prints.
+        let ready = [
+            r#"{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}"#,
+            r#"{"type":"turn.started"}"#,
+            r#"{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"**Reading the route**"}}"#,
+            r#"{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"bash -lc 'cargo test'","aggregated_output":"","exit_code":null,"status":"in_progress"}}"#,
+            r#"{"type":"error","message":"Reconnecting... 1/5"}"#,
+            r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -lc 'cargo test'","aggregated_output":"test result: ok","exit_code":0,"status":"completed"}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"Ported GET /chirps.\nFUTAGO_PORT_READY"}}"#,
+            r#"{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122}}"#,
+        ]
+        .join("\n");
+        let result = codex_result(true, &ready, "");
+        assert_eq!(result.text, "Ported GET /chirps.\nFUTAGO_PORT_READY");
+        assert!(result.answered && !result.usage_limit);
+        assert_eq!(
+            (result.cost_usd, result.error_detail.as_deref()),
+            (None, None)
+        );
+        assert_eq!(agent_outcome(&result), AgentOutcome::Ready);
+
+        let limited = [
+            r#"{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}"#,
+            r#"{"type":"turn.started"}"#,
+            r#"{"type":"error","message":"You've hit your usage limit. Try again at 3:05 PM."}"#,
+            r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit. Try again at 3:05 PM."}}"#,
+        ]
+        .join("\n");
+        let result = codex_result(false, &limited, "");
+        assert!(!result.answered && result.usage_limit);
+        assert_eq!(
+            result.error_detail.as_deref(),
+            Some("You've hit your usage limit. Try again at 3:05 PM.")
+        );
+
+        let result = codex_result(false, "", "Error: Not logged in\n");
+        assert!(!result.answered && !result.usage_limit);
+        assert_eq!(result.error_detail.as_deref(), Some("Error: Not logged in"));
+        assert_eq!(agent_outcome(&result), AgentOutcome::AgentError);
+    }
+
+    #[test]
+    fn runs_cursor_with_its_result_object() {
+        let prompt_file = PathBuf::from("/repo/.futago/ports/prompt.md");
+        let command = cursor_command(&request(Path::new("/repo"), &prompt_file));
+        assert_eq!(command.get_program(), "cursor-agent");
+        assert_eq!(
+            args(&command),
+            [
+                "--print",
+                "--output-format",
+                "json",
+                "--trust",
+                "--approve-mcps",
+                "--workspace",
+                "/repo",
+                "Port GET /chirps.",
+            ]
+        );
+
+        // The object cursor-agent 2026.11.13 writes for `--output-format json`.
+        let ready = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":81234,"duration_api_ms":81234,"result":"Ported GET /chirps.\nFUTAGO_PORT_BLOCKED","session_id":"c6b62c6f-7ead-4fd6-9922-e952131177ff","request_id":"9f3b1a52-2d0c-4a4e-8d0e-5f2c1c7d9a10"}"#;
+        let result = cursor_result(true, &format!("{ready}\n"), "");
+        assert_eq!(result.text, "Ported GET /chirps.\nFUTAGO_PORT_BLOCKED");
+        assert!(result.answered && result.error_detail.is_none());
+        assert_eq!(agent_outcome(&result), AgentOutcome::Blocked);
+
+        let result = cursor_result(false, "", "Error: You've hit your usage limit\n");
+        assert!(!result.answered && result.usage_limit);
+        let result = cursor_result(
+            false,
+            "",
+            "Authentication required. Run `cursor-agent login`.\n",
+        );
+        assert!(!result.answered && !result.usage_limit);
+        assert_eq!(
+            result.error_detail.as_deref(),
+            Some("Authentication required. Run `cursor-agent login`.")
+        );
+        assert_eq!(agent_outcome(&result), AgentOutcome::AgentError);
+    }
+
+    #[test]
+    fn writes_the_cursor_files_and_keeps_the_users_own() {
+        let (directory, _) = stub_agent("true");
+        let mcp_config = directory.join("mcp.json");
+        fs::write(&mcp_config, MCP_CONFIG).unwrap();
+        let files = write_cursor_files(&directory, &mcp_config).unwrap();
+        assert_eq!(
+            files,
+            [
+                directory.join(".cursor/mcp.json"),
+                directory.join(".cursor/cli.json")
+            ]
+        );
+        assert_eq!(fs::read_to_string(&files[0]).unwrap(), MCP_CONFIG);
+        assert_eq!(fs::read_to_string(&files[1]).unwrap(), CURSOR_PERMISSIONS);
+        serde_json::from_str::<serde_json::Value>(CURSOR_PERMISSIONS).unwrap();
+
+        assert!(write_cursor_files(&directory, &mcp_config).is_err());
+        assert_eq!(fs::read_to_string(&files[0]).unwrap(), MCP_CONFIG);
+        fs::remove_dir_all(&directory).unwrap();
     }
 }

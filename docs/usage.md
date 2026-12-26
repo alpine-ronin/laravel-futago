@@ -12,8 +12,9 @@ record how each part was built and measured.
 - Git, Node.js and npm (the setup scripts build the apps' front-end assets).
 - [phpgraph](https://github.com/alpine-ronin/phpgraph) `2.6` or later on `PATH`: `plan`, `assess`, `corpus` and
   `port` read its graph of the PHP code.
-- For `futago port` only: [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude`, authenticated),
-  Kekkai (`kekkai`) and `bento-mcp` on `PATH`. A port calls a paid model.
+- For `futago port` only: a coding agent, authenticated (by default [Claude Code](https://docs.claude.com/en/docs/claude-code),
+  `claude`; see ["Choose the agent"](#choose-the-agent)), Kekkai (`kekkai`) and `bento-mcp` on `PATH`. A port calls a
+  paid model.
 
 `scripts/check-prereqs.sh` checks them all and names what is missing.
 
@@ -136,6 +137,34 @@ scripts/replay-held-out.sh
 
 `port-batch.sh` commits each ready route and resets the others; it stops at the cap, on a usage limit, or when the
 disk runs low. See ["Batches and held-out replay"](development.md#batches-and-held-out-replay).
+
+#### Choose the agent
+
+The port runs Claude Code unless the app's config has an `[agent]` section:
+
+```toml
+[agent]
+preset = "codex"            # "claude" (default), "codex" or "cursor-agent"
+# or any other CLI; {prompt} or {prompt_file} is required, {mcp_config} is optional:
+# command = ["my-agent", "run", "--mcp", "{mcp_config}", "{prompt_file}"]
+```
+
+Every agent gets the same prompt, the phpgraph, bento and Kekkai MCP servers, `DATABASE_URL` set to the test
+database, and must end its answer with a `FUTAGO_PORT_READY`, `FUTAGO_PORT_BLOCKED` or `FUTAGO_PORT_NEEDS_WORK` line.
+futago itself checks Kekkai's scope, the tests, `cargo fmt` and the conventions after each attempt, whatever the agent.
+
+| Preset | Runs | MCP servers | Limits | Cost in the report |
+|---|---|---|---|---|
+| `claude` | `claude --print --output-format json` | `--mcp-config`, `--strict-mcp-config` | tool allow-list (edits, `cargo`, `kekkai`, `phpgraph`, `npm`, `git diff`/`status`), Kekkai hooks | yes |
+| `codex` | `codex exec --json --sandbox workspace-write` | `-c mcp_servers.<name>.*` overrides, tools approved | writes only in the repository and `CARGO_HOME`; network on (Postgres) | no (tokens only) |
+| `cursor-agent` | `cursor-agent --print --output-format json --trust --approve-mcps` | `.cursor/mcp.json`, written for the call | `.cursor/cli.json` permissions (read, write, `cargo`, `kekkai`, `phpgraph`, `npm`, the three MCP servers) | no |
+| `command` | the given command line | `{mcp_config}`, a Claude Code-format file | none of its own | no |
+
+Codex and cursor-agent also load the MCP servers of the user's own config (`~/.codex/config.toml`,
+`~/.cursor/mcp.json`). The cursor-agent preset writes `.cursor/mcp.json` and `.cursor/cli.json` at the repository root
+for each call and removes them after; it stops if either already exists. A `command` agent's standard output is its
+answer; a non-zero exit is an agent error, reported with its standard error. The port report's `"agent"` names the
+agent used.
 
 ### Replay and score
 

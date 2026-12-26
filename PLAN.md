@@ -554,7 +554,33 @@ installed on this machine.
   cost. Read each CLI's `--help` and docs on the installed version; record the versions.
 - Done when: unit tests build each preset's command line and parse a recorded sample of its output; `docs/usage.md`
   documents `[agent]`; checks pass. `$0`.
-- Handoff:
+- Handoff: (2026-12-26, `$0`; plan total `$0`):
+  - Versions: `codex-cli 0.180.0`, `cursor-agent 2026.11.13-eacade1`. Facts from `--help`, the official Codex docs,
+    the CLIs' own code (codex binary strings, cursor-agent's JS bundle) and free probes (`codex mcp list -c ...`,
+    `cursor-agent mcp list` in a scratch dir); no model was called. Cursor's docs URLs now redirect to docs.grok.com
+    and were not read.
+  - `agent.rs`: `Agent::Codex` (`preset = "codex"`) runs `codex exec --json --sandbox workspace-write -c
+    sandbox_workspace_write.network_access=true --cd <root> [--add-dir <CARGO_HOME>]`, each server of futago's
+    `mcp.json` as `-c mcp_servers.<name>.{command,args,env}` plus `default_tools_approval_mode="approve"`, prompt last.
+    `codex_result` reads JSONL: last `item.completed` `agent_message` (`type` or `item_type`) is the text;
+    `turn.failed` = failure; transient `error` events ignored if the turn finishes. `Agent::Cursor`
+    (`preset = "cursor-agent"`) writes `<root>/.cursor/mcp.json` (copy of futago's) and `.cursor/cli.json`
+    (`CURSOR_PERMISSIONS`: `Read(**)`, `Write(**)`, `Shell(cargo|kekkai|phpgraph|npm)`, `Mcp(phpgraph|bento|kekkai:*)`),
+    refuses if either exists, removes both after the call; runs `cursor-agent --print --output-format json --trust
+    --approve-mcps --workspace <root> <prompt>`; `cursor_result` reads the `{"type":"result",...,"result","is_error"}`
+    object (shape copied from the bundle). Neither reports USD: `cost_usd = None`; no refused-tool list for either;
+    usage limit = `is_usage_limit` on the error text. `/.cursor/` added to `.gitignore` (Kekkai sees untracked files).
+  - Tests (5 new, futago-cli `109`): presets parsed; codex argv with MCP overrides; codex events (ready, usage
+    limit, not logged in); cursor argv and result (blocked, usage limit, auth error); cursor files written and the
+    user's own kept. The samples are built from the CLIs' formats, not recorded from a paid run: Step 3's real runs
+    validate them (record a real output then and adjust the parsers if they differ).
+  - `docs/usage.md`: "Choose the agent" under "Port a route" (config, preset table, limits). fmt, clippy, workspace
+    tests pass; `futago port 'GET /chirps' --dry-run` (chirper) byte-identical for default, `codex`, `cursor-agent`.
+  - Open for Step 3: Codex's `workspace-write` sandbox and Cursor's default sandbox may still block `cargo` or
+    Postgres; both also load the user's own MCP servers (no strict flag). `port.rs` feedback still says "Claude Code
+    refused" (only Claude fills refused tools).
+  - Next action: Step 3, pick the Chirper read route, `--dry-run`, state the estimate, get the user's yes, then one
+    real `futago port` with `preset = "codex"`.
 
 ## Step 3: Real runs and release
 - Goal: one real `futago port` per new preset on the same Chirper route (chosen in the step, a read route at parity

@@ -11,3 +11,4 @@ graph.json
 /apps/chirper-legacy/
 .env.testing
 /apps/koel-legacy/
+/.cursor/
