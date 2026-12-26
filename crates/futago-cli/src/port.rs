@@ -102,7 +102,7 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
         run_id: run_id.to_string(),
         status: "in_progress".to_owned(),
         attempt_cap: ATTEMPT_CAP,
-        total_cost_usd: 0.0,
+        total_cost_usd: None,
         attempts: Vec::new(),
         diff_path: relative_diff_path,
     };
@@ -150,7 +150,7 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
                     PortAttemptReport {
                         attempt,
                         status: outcome.status().to_owned(),
-                        cost_usd: response.cost_usd.unwrap_or_default(),
+                        cost_usd: response.cost_usd,
                         response: feedback,
                     },
                     outcome,
@@ -160,7 +160,7 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
                 PortAttemptReport {
                     attempt,
                     status: AgentOutcome::AgentError.status().to_owned(),
-                    cost_usd: 0.0,
+                    cost_usd: agent.reports_cost().then_some(0.0),
                     response: format!("{error:#}"),
                 },
                 AgentOutcome::AgentError,
@@ -195,7 +195,9 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
         let blocked = outcome == AgentOutcome::Blocked;
         let usage_limit = outcome == AgentOutcome::UsageLimit;
 
-        report.total_cost_usd += attempt_report.cost_usd;
+        if let Some(cost) = attempt_report.cost_usd {
+            report.total_cost_usd = Some(report.total_cost_usd.unwrap_or_default() + cost);
+        }
         report.attempts.push(attempt_report.clone());
         save_artifacts(&report_path, &diff_path, &report, "")?;
         let diff = collect_diff(&root, &targets).with_context(|| {
@@ -215,9 +217,9 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
 
         if ready {
             println!(
-                "Ready for human review: {route} ({} attempt(s), ${:.6} total).\nDiff: {}\nReport: {}",
+                "Ready for human review: {route} ({} attempt(s), {}).\nDiff: {}\nReport: {}",
                 report.attempts.len(),
-                report.total_cost_usd,
+                cost_total(report.total_cost_usd),
                 diff_path.display(),
                 report_path.display()
             );
@@ -225,9 +227,10 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
         }
         if usage_limit {
             bail!(
-                "Claude usage limit reached porting {route}: {}; stop the batch and rerun after it resets (${:.6} total); report: {}",
+                "{} usage limit reached porting {route}: {}; stop the batch and rerun after it resets ({}); report: {}",
+                report.agent,
                 attempt_report.response.trim(),
-                report.total_cost_usd,
+                cost_total(report.total_cost_usd),
                 report_path.display()
             );
         }
@@ -238,10 +241,10 @@ pub(crate) async fn run_port(route: &str, dry_run: bool) -> anyhow::Result<()> {
     }
 
     bail!(
-        "{route} did not become ready after {} attempt(s) ({}; ${:.6} total); last diff: {}; report: {}",
+        "{route} did not become ready after {} attempt(s) ({}; {}); last diff: {}; report: {}",
         report.attempts.len(),
         report.status,
-        report.total_cost_usd,
+        cost_total(report.total_cost_usd),
         diff_path.display(),
         report_path.display()
     )
@@ -1122,7 +1125,8 @@ struct PortRunReport {
     run_id: String,
     status: String,
     attempt_cap: usize,
-    total_cost_usd: f64,
+    /// `None` (JSON `null`) when the agent reports no cost (Codex, Cursor, a `command` agent).
+    total_cost_usd: Option<f64>,
     attempts: Vec<PortAttemptReport>,
     diff_path: String,
 }
@@ -1131,8 +1135,15 @@ struct PortRunReport {
 struct PortAttemptReport {
     attempt: usize,
     status: String,
-    cost_usd: f64,
+    cost_usd: Option<f64>,
     response: String,
+}
+
+fn cost_total(cost: Option<f64>) -> String {
+    cost.map_or_else(
+        || "cost not reported by the agent".to_owned(),
+        |cost| format!("${cost:.6} total"),
+    )
 }
 
 #[cfg(test)]
@@ -1149,10 +1160,10 @@ mod tests {
     use crate::agent::tests::claude;
 
     use super::{
-        AgentOutcome, AppConfig, agent_outcome, agent_prompt, blocking_changes,
-        format_changed_files, handler_name, inertia_component_for_action, inertia_page_path,
-        is_ready, is_test_database_url, mcp_config_for_app, route_scope, route_slug,
-        unformatted_files,
+        AgentOutcome, AppConfig, PortAttemptReport, agent_outcome, agent_prompt, blocking_changes,
+        cost_total, format_changed_files, handler_name, inertia_component_for_action,
+        inertia_page_path, is_ready, is_test_database_url, mcp_config_for_app, route_scope,
+        route_slug, unformatted_files,
     };
 
     fn route_analysis(route: &str, controller: &str, handler: &str) -> RouteAnalysis {
@@ -1800,5 +1811,19 @@ class ExampleController
     #[test]
     fn creates_a_filesystem_safe_route_slug() {
         assert_eq!(route_slug("GET /contacts"), "get-contacts");
+    }
+
+    #[test]
+    fn records_no_cost_for_an_agent_that_reports_none() {
+        let attempt = PortAttemptReport {
+            attempt: 1,
+            status: "ready".to_owned(),
+            cost_usd: None,
+            response: String::new(),
+        };
+        let json = serde_json::to_value(&attempt).unwrap();
+        assert!(json["cost_usd"].is_null());
+        assert_eq!(cost_total(None), "cost not reported by the agent");
+        assert_eq!(cost_total(Some(0.9)), "$0.900000 total");
     }
 }

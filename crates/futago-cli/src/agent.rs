@@ -122,6 +122,11 @@ impl Agent {
         }
     }
 
+    /// Only Claude Code reports its cost in USD.
+    pub(crate) fn reports_cost(&self) -> bool {
+        matches!(self, Self::Claude)
+    }
+
     /// The name the port report records.
     pub(crate) fn name(&self) -> String {
         match self {
@@ -157,10 +162,7 @@ impl Agent {
             Self::Cursor => {
                 let files = write_cursor_files(request.root, request.mcp_config)?;
                 let output = with_environment(cursor_command(request), request).output();
-                for file in &files {
-                    fs::remove_file(file)
-                        .with_context(|| format!("could not remove {}", file.display()))?;
-                }
+                files.remove()?;
                 let output =
                     output.context("could not run Cursor; install `cursor-agent` and log in")?;
                 Ok(cursor_result(
@@ -449,7 +451,27 @@ const CURSOR_PERMISSIONS: &str = r#"{
 /// `cursor-agent` reads MCP servers and permissions only from `.cursor/` in the workspace (or the
 /// user's home): futago writes both for the call and removes them after. It refuses to replace
 /// the user's own files.
-fn write_cursor_files(root: &Path, mcp_config: &Path) -> anyhow::Result<Vec<PathBuf>> {
+struct CursorFiles {
+    written: Vec<PathBuf>,
+    /// `.cursor/` when futago created it, removed with the files.
+    created_directory: Option<PathBuf>,
+}
+
+impl CursorFiles {
+    fn remove(&self) -> anyhow::Result<()> {
+        for file in &self.written {
+            fs::remove_file(file)
+                .with_context(|| format!("could not remove {}", file.display()))?;
+        }
+        if let Some(directory) = &self.created_directory {
+            fs::remove_dir(directory)
+                .with_context(|| format!("could not remove {}", directory.display()))?;
+        }
+        Ok(())
+    }
+}
+
+fn write_cursor_files(root: &Path, mcp_config: &Path) -> anyhow::Result<CursorFiles> {
     let directory = root.join(".cursor");
     let mcp = directory.join("mcp.json");
     let cli = directory.join("cli.json");
@@ -460,6 +482,7 @@ fn write_cursor_files(root: &Path, mcp_config: &Path) -> anyhow::Result<Vec<Path
             path.display()
         );
     }
+    let created_directory = (!directory.exists()).then(|| directory.clone());
     fs::create_dir_all(&directory)
         .with_context(|| format!("could not create {}", directory.display()))?;
     fs::copy(mcp_config, &mcp).with_context(|| format!("could not write {}", mcp.display()))?;
@@ -467,7 +490,10 @@ fn write_cursor_files(root: &Path, mcp_config: &Path) -> anyhow::Result<Vec<Path
         fs::remove_file(&mcp).with_context(|| format!("could not remove {}", mcp.display()))?;
         return Err(error).with_context(|| format!("could not write {}", cli.display()));
     }
-    Ok(vec![mcp, cli])
+    Ok(CursorFiles {
+        written: vec![mcp, cli],
+        created_directory,
+    })
 }
 
 fn cursor_command(request: &AgentRequest<'_>) -> Command {
@@ -924,13 +950,18 @@ pub(crate) mod tests {
         let (directory, _) = stub_agent("true");
         let mcp_config = directory.join("mcp.json");
         fs::write(&mcp_config, MCP_CONFIG).unwrap();
-        let files = write_cursor_files(&directory, &mcp_config).unwrap();
+        let cursor_files = write_cursor_files(&directory, &mcp_config).unwrap();
+        let files = &cursor_files.written;
         assert_eq!(
             files,
-            [
+            &[
                 directory.join(".cursor/mcp.json"),
                 directory.join(".cursor/cli.json")
             ]
+        );
+        assert_eq!(
+            cursor_files.created_directory,
+            Some(directory.join(".cursor"))
         );
         assert_eq!(fs::read_to_string(&files[0]).unwrap(), MCP_CONFIG);
         assert_eq!(fs::read_to_string(&files[1]).unwrap(), CURSOR_PERMISSIONS);
@@ -938,6 +969,18 @@ pub(crate) mod tests {
 
         assert!(write_cursor_files(&directory, &mcp_config).is_err());
         assert_eq!(fs::read_to_string(&files[0]).unwrap(), MCP_CONFIG);
+
+        cursor_files.remove().unwrap();
+        assert!(!directory.join(".cursor").exists());
+
+        // A `.cursor/` the user already has is kept, with its other files.
+        fs::create_dir(directory.join(".cursor")).unwrap();
+        fs::write(directory.join(".cursor/rules.md"), "mine").unwrap();
+        let cursor_files = write_cursor_files(&directory, &mcp_config).unwrap();
+        assert_eq!(cursor_files.created_directory, None);
+        cursor_files.remove().unwrap();
+        assert!(directory.join(".cursor/rules.md").exists());
+        assert!(!directory.join(".cursor/mcp.json").exists());
         fs::remove_dir_all(&directory).unwrap();
     }
 }

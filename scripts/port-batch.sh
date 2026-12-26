@@ -76,7 +76,8 @@ while IFS= read -r route || [[ -n $route ]]; do
     if [[ -n $report && -f $report ]]; then
         read -r status cost < <(python3 -I -c 'import json, sys
 r = json.load(open(sys.argv[1]))
-print(r.get("status", "unknown"), "%.6f" % r.get("total_cost_usd", 0))' "$report")
+cost = r.get("total_cost_usd")
+print(r.get("status", "unknown"), "?" if cost is None else "%.6f" % cost)' "$report")
     fi
 
     if [[ $rc -eq 0 ]]; then
