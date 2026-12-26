@@ -4,7 +4,7 @@
 # a clone of the repository (see docs/usage.md).
 #
 #   curl -fsSL https://raw.githubusercontent.com/alpine-ronin/laravel-futago/main/install.sh | sh                  latest release
-#   curl -fsSL https://raw.githubusercontent.com/alpine-ronin/laravel-futago/main/install.sh | sh -s -- 0.1.1     a given release
+#   curl -fsSL https://raw.githubusercontent.com/alpine-ronin/laravel-futago/main/install.sh | sh -s -- 0.2.0     a given release
 #
 # The version can also come from FUTAGO_VERSION; FUTAGO_INSTALL_DIR=/usr/local/bin installs elsewhere. Running the
 # script again updates futago.

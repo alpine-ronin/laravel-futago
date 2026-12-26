@@ -27,11 +27,11 @@ release, checked against its SHA-256, in `~/.local/bin`:
 curl -fsSL https://raw.githubusercontent.com/alpine-ronin/laravel-futago/main/install.sh | sh
 ```
 
-`sh -s -- 0.1.1` installs a given release, `FUTAGO_INSTALL_DIR=/usr/local/bin` installs elsewhere, and running the
+`sh -s -- 0.2.0` installs a given release, `FUTAGO_INSTALL_DIR=/usr/local/bin` installs elsewhere, and running the
 script again updates futago. On another system, build it from source:
 
 ```sh
-cargo install --locked --git https://github.com/alpine-ronin/laravel-futago --tag v0.1.1 futago-cli
+cargo install --locked --git https://github.com/alpine-ronin/laravel-futago --tag v0.2.0 futago-cli
 ```
 
 Commands run from the root of a clone of this repository: it holds the compose file, the setup scripts and patches,

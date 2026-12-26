@@ -613,8 +613,8 @@ installed on this machine.
     server that failed to start); tests use the source's shapes; README/usage note; FINDINGS "Plan 7, Step 3"; CHANGELOG
     "Unreleased". Held-out after the tool fixes: Ping CRM `82/82`, RealWorld `58/58`, koel `311/645` (unchanged);
     237 tests, clippy, fmt pass. Commit on `plan7-step3-codex`.
-  - Pending (the user): release version (`0.2.0` proposed); whether to take cursor-agent's `caller()|trim` fix from
-    `plan7-step3-cursor`. Bring to `main` only `fa4883b` and this step's commit, **not `cdb3fff`** (it removes
-    Claude's `GET /dashboard` port). App lockfiles still say `futago-diff 0.1.0`: bump them in the release commit.
-  - Next action: with the user's answers, cherry-pick onto `main`, set the version, CHANGELOG heading, push, tag
-    after CI passes.
+  - Decisions (user): version `0.2.0`; take the trim fix. On `main`: `fa4883b` and the step commit cherry-picked
+    (`cdb3fff` left out), the four shared views from `plan7-step3-cursor` (Chirper 206 tests, held-out `76/76`),
+    version `0.2.0` in `Cargo.toml`, lockfiles (root and apps), `install.sh`, `docs/usage.md`, CHANGELOG heading.
+    237 tests, clippy, fmt, Kekkai pass. Branches `plan7-step3-*` are local only and can be deleted.
+  - Next action: push `main`, wait for CI, tag `v0.2.0` and push the tag (the release workflow builds the binaries).

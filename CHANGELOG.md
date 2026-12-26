@@ -2,7 +2,7 @@
 
 All notable changes to futago are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.2.0 - 2026-12-26
 
 ### Added
 
